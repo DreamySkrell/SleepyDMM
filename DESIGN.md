@@ -20,7 +20,9 @@ Update it when a decision changes or a roadmap item is done.
 
 - **Web/WASM build.** Dropped: SpacemanDMM's preprocessor needs a real file system, and loading a
   whole codebase in a browser is impractical. Windows desktop only.
-- **Byte-exact round-trip.** See [Saving](#saving-and-keys).
+- **Byte-exact round-trip of every possible input.** For example, classic (non-TGM) maps are saved
+  as TGM. Unchanged Aurora maps do round-trip byte-identical, and must keep doing so (see
+  [Saving](#saving-and-keys)).
 - **Runtime fidelity.** We render compile-time vars only (`icon`, `icon_state`, `dir`, `pixel_x/y`,
   `layer`, `plane`, `color`, `alpha`). Smoothing, overlays and anything set in `Initialize()` are not
   shown. StrongDMM has the same limit, and it is fine for editing maps.
@@ -32,7 +34,8 @@ Update it when a decision changes or a roadmap item is done.
 | Decision | Reason |
 |---|---|
 | Rust + egui/eframe | Simple immediate-mode UI. Move map rendering to a custom wgpu paint callback only if egui meshes prove too slow. |
-| SpacemanDMM (git dependency) for `.dm`, `.dmi` and `.dmm` | Mature and used by StrongDMM. We do not write our own parsers. Pinned to the same rev as Aurora's `rust/bapi` (`6c5a751`) so both tools behave the same; bump on purpose. |
+| SpacemanDMM (git dependency) for parsing `.dm`, `.dmi` and `.dmm` | Mature and used by StrongDMM. We do not write our own parsers. Pinned to the same rev as Aurora's `rust/bapi` (`6c5a751`) so both tools behave the same; bump on purpose. |
+| Our own TGM writer (a port of SpacemanDMM's `save_tgm`) | SpacemanDMM's writer can't keep the key length, and its value formatting corrupts some maps. See [Saving](#saving-and-keys). |
 | GPL-3.0 | SpacemanDMM and StrongDMM are GPL-3.0. |
 | Map model = grid of tiles that remember their original key | Gives minimal diffs. Taken from Aurora's mapmanip (see below). |
 | Every edit is a data value (`Op`) | One code path for UI, undo/redo, CLI, scripts and tests. |
@@ -67,33 +70,56 @@ headless.
 `sleepydmm-map` starts from Aurora's mapmanip core (`Aurora.3/rust/bapi/src/mapmanip/core/`). Its
 author is this project's author, and it was copied in with permission.
 
-- `Tile { key_suggestion: dmm::Key, prefabs: Vec<dmm::Prefab> }`: a tile's contents plus the key it
-  had when loaded.
+- `Tile { key_suggestion: Option<TileKey>, prefabs: Vec<dmm::Prefab> }`: a tile's contents plus
+  the key it had when loaded. `TileKey` is our own key index type, because `dmm::Key` is opaque.
 - `TileGrid`: a flat `Vec<Tile>` indexed by 1-based `Coord3` (matching in-game and StrongDMM
-  coordinates).
-- `to_grid_map` turns a SpacemanDMM `dmm::Map` (key dictionary + key grid) into a `TileGrid`;
-  `to_dict_map` turns it back.
+  coordinates). Out-of-bounds coordinates return `None` rather than wrapping.
+- `GridMap`: the grid plus what saving needs from the source file: key length, source dictionary,
+  line ending and value spellings. `GridMap::from_file` loads through SpacemanDMM's `dmm::Map`.
 
 ### Saving and keys
 
-Goal: no functional change, minimal diff. Byte-exactness is not a goal.
+Goal: no functional change, and the smallest possible diff.
 
-On save, `to_dict_map` assigns keys like this:
-1. If a tile's prefabs are unchanged from its `key_suggestion` entry, keep that key.
-2. Otherwise, if another key already has exactly these prefabs, reuse it.
-3. Otherwise, allocate a new unused key, deterministically.
-4. Drop keys that no tile uses.
+Result: all 351 Aurora maps load and save **byte-identical**.
 
-Keep the existing key length. Growing it rekeys the whole map, so only do that when keys run out, and
-warn when it happens.
+**Keys** (`assign_keys`). Tiles are visited in index order, so the result is deterministic:
+1. A tile whose prefabs still match the source dictionary's entry for its key keeps that key.
+   Duplicate dictionary entries (same prefabs under two keys) are kept as they are.
+2. Otherwise it reuses a key that already has exactly its prefabs.
+3. Otherwise it claims its own suggested key if no one has it yet. So when the only tile using a key
+   is edited, the key keeps its name and only its dictionary entry changes.
+4. Otherwise it gets the lowest free key.
+5. Keys no tile uses are dropped.
 
-SpacemanDMM writes the result (always TGM; Aurora maps are all TGM).
+Mapmanip's original `to_dict_map` gave a key to the first tile in grid order that claimed it. If an
+edited tile came first, every unchanged tile sharing that key got renamed. Steps 1–3 fix this.
 
-**Known noise:** SpacemanDMM parses var values into `Constant` and prints them back in its own style,
-so the first save of a map may reformat some var values. StrongDMM has the same behaviour. A corpus
-test measures this across all Aurora maps (see [Testing](#testing)).
+**Key length** never shrinks below the source file's. SpacemanDMM's `adjust_key_length` would shrink
+it, rewriting every key in a small map with 3-character keys, and its `key_length` is private. This
+is one reason we write files ourselves. The length grows only when keys run out, and then every key
+changes; that can't be avoided.
 
-To verify: compare these rules with StrongDMM's save code and match its behaviour where it differs.
+**Writing** (`write_tgm`) is a port of SpacemanDMM's `save_tgm`. It always writes TGM (Aurora maps
+are all TGM) and keeps the source file's line endings.
+
+**Var values.** SpacemanDMM's `Constant` `Display` cannot be used to write values:
+- Strings containing `\"` are written as `{"...\"..."}`. SpacemanDMM's own map reader reads the
+  `"}` as the end of the var block and corrupts the prefab. Three Aurora maps, including
+  `sccv_horizon.dmm`, hit this. Aurora's mapmanip uses the same writer, so it is affected too.
+- Floats are rounded to 6 significant digits (`1234567` becomes `1.23457e+006`).
+- Lists and numbers are respaced or reformatted (`list("a"="b")` becomes `list("a" = "b")`, and
+  `5000000` becomes `5e+006`).
+
+So:
+- `ValueSpellings` evaluates every TGM var line of the source file with SpacemanDMM (the same
+  evaluation its reader does) and remembers its text, keyed by var name and value. A saved value
+  equal to one in the file is written with the file's text.
+- Any other value (e.g. a new edit) goes through `format_value`. It writes strings in plain
+  `"..."` (they keep their escapes, so this is safe) and whole numbers exactly, and passes
+  everything else to `Display`.
+
+To verify: compare the key rules with StrongDMM's save code, and match it where it differs.
 
 ### Environment
 
@@ -146,19 +172,28 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
 - Every `Op` and tool has unit tests in its crate, including that applying the inverse restores the
   original state.
 - Small fixture maps live in the repo, under each crate's `tests/fixtures/`.
-- **Corpus test:** load and save every `.dmm` under an Aurora checkout, then check that the result
-  is functionally identical (tile by tile) and report how many maps and lines changed as text. It
-  runs only when the `SLEEPYDMM_AURORA_DIR` environment variable is set, so it is skipped elsewhere.
+- **Corpus test** (`crates/sleepydmm-map/tests/corpus.rs`): for every `.dmm` under an Aurora
+  checkout, (a) load, save and reload; it must be functionally identical (tile by tile), and text
+  changes are reported; (b) the same with value spellings removed, so every value goes through
+  `format_value`. It runs only when the `SLEEPYDMM_AURORA_DIR` environment variable is set, so it is
+  skipped elsewhere. It takes about a minute.
 - Environment loading is tested against the Aurora `.dme` the same way, opt-in.
 
 ## Roadmap
 
-### Stage 0 — foundations
-- [ ] Workspace skeleton under `crates/`, GPL-3.0 `LICENSE`, CI (fmt, clippy, test)
-- [ ] Copy mapmanip core into `sleepydmm-map`
-- [ ] Corpus round-trip test plus `sleepydmm roundtrip <path>` CLI; measure the var-formatting noise
-- [ ] Spike: load `aurorastation.dme` with dreammaker and time it
-- [ ] Spike: render the largest Aurora map in egui and check frame rate
+### Stage 0 — foundations (done)
+- [x] Workspace skeleton under `crates/`, GPL-3.0 `LICENSE`, CI (fmt, clippy, test)
+- [x] Copy mapmanip core into `sleepydmm-map`
+- [x] Corpus round-trip test plus `sleepydmm roundtrip <path>` CLI. Result: 351/351 Aurora maps
+  byte-identical (see [Saving](#saving-and-keys) for what that needed).
+- [x] Spike: load `aurorastation.dme` with dreammaker (`sleepydmm env-info`). Result: about 2.6 s
+  in a release build, 37,588 types (2,834 areas, 511 turfs, 21,394 objs, 415 mobs), 128 parser
+  diagnostics. Fast enough for a background thread with a progress indicator.
+- [x] Spike: render the largest Aurora map in egui (`sleepydmm-app --map <dmm> --bench 4`, generated
+  atlas, one cached mesh per 16×16 chunk, cloned and transformed each frame). Result on
+  `sccv_horizon.dmm` (255×255×4): a whole z-level on screen is 146k quads at 48 fps (21 ms);
+  1:1 zoom is about 1000 fps. egui is good enough. If zoomed-out speed matters later: skip
+  small objects when zoomed out, or keep meshes on the GPU with a wgpu paint callback.
 
 ### Stage 1 — map core and CLI
 - [ ] Ops, transactions, undo/redo, all tested
@@ -201,7 +236,5 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
 
 - Exact StrongDMM save semantics (key generation, cleaning unused keys, any var sanitising). Read its
   source before stage 1 key-assignment work.
-- How much var formatting noise SpacemanDMM introduces on Aurora maps (answered by the stage 0 corpus
-  test).
 - Contents of the codebase config beyond the obvious (walls, pipes, cables, decals). Grows with
   stage 6 features.

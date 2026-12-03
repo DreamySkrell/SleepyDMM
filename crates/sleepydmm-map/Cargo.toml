@@ -1,0 +1,17 @@
+[package]
+name = "sleepydmm-map"
+description = "SleepyDMM map model: load, edit and save .dmm maps with minimal diffs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+dmm-tools.workspace = true
+dreammaker.workspace = true
+similar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+walkdir.workspace = true

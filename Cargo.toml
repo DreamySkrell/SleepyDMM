@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+# SpacemanDMM, pinned to the same rev as Aurora's rust/bapi. Bump on purpose only.
+dmm-tools = { git = "https://github.com/SpaceManiac/SpacemanDMM", rev = "6c5a751516ae0e8add4b2aa4388a1e84e96e7082", package = "dmm-tools" }
+dreammaker = { git = "https://github.com/SpaceManiac/SpacemanDMM", rev = "6c5a751516ae0e8add4b2aa4388a1e84e96e7082", package = "dreammaker" }
+
+sleepydmm-map = { path = "crates/sleepydmm-map" }
+sleepydmm-env = { path = "crates/sleepydmm-env" }
+sleepydmm-core = { path = "crates/sleepydmm-core" }
+
+clap = { version = "4.6", features = ["derive"] }
+eframe = "0.38"
+eyre = "0.6"
+similar = "3.2"
+tempfile = "3.27"
+thiserror = "2.0"
+walkdir = "2.5"
+
+[profile.dev]
+# SpacemanDMM's parsers are painfully slow unoptimised.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,16 @@
+[package]
+name = "sleepydmm-app"
+description = "SleepyDMM map editor GUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sleepydmm-app"
+path = "src/main.rs"
+
+[dependencies]
+sleepydmm-core.workspace = true
+eframe.workspace = true
+eyre.workspace = true

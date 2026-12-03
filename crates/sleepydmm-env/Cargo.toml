@@ -1,0 +1,11 @@
+[package]
+name = "sleepydmm-env"
+description = "SleepyDMM environment: loads a DM codebase (.dme) and its atom types."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+dreammaker.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+# Map fixtures must reach the tests byte-for-byte, never line-ending converted.
+*.dmm -text
+*.dmi binary
+*.png binary

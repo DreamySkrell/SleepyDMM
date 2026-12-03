@@ -1,0 +1,39 @@
+//MAP CONVERTED BY dmm2tgm.py THIS HEADER COMMENT PREVENTS RECONVERSION, DO NOT REMOVE
+"aaa" = (
+/turf/simulated/floor,
+/area/hall)
+"aab" = (
+/obj/structure/cable{
+	icon_state = "0-4"
+	},
+/turf/simulated/floor,
+/area/hall)
+"aac" = (
+/obj/item/thing{
+	name = "thing";
+	pixel_x = -9
+	},
+/turf/simulated/floor,
+/area/hall)
+"aad" = (
+/turf/simulated/floor,
+/area/hall)
+"aae" = (
+/turf/simulated/wall,
+/area/hall)
+
+(1,1,1) = {"
+aae
+aae
+aae
+"}
+(2,1,1) = {"
+aae
+aab
+aaa
+"}
+(3,1,1) = {"
+aae
+aac
+aad
+"}

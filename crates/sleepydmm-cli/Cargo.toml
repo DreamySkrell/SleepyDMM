@@ -1,0 +1,18 @@
+[package]
+name = "sleepydmm-cli"
+description = "SleepyDMM command-line tool for scripted map operations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sleepydmm"
+path = "src/main.rs"
+
+[dependencies]
+sleepydmm-map.workspace = true
+sleepydmm-env.workspace = true
+clap.workspace = true
+eyre.workspace = true
+walkdir.workspace = true

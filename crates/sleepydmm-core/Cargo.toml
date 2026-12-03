@@ -1,0 +1,11 @@
+[package]
+name = "sleepydmm-core"
+description = "SleepyDMM editor core: operations, undo/redo, selection and tools, without UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sleepydmm-map.workspace = true
+sleepydmm-env.workspace = true

@@ -9,13 +9,16 @@ the same commit.
 ## Rules
 
 - **Do not reopen settled decisions** (DESIGN.md, "Key decisions" and "Non-goals"): no web/WASM
-  build, no hand-written `.dmm`/`.dm`/`.dmi` parsers (use SpacemanDMM), no byte-exact round-trip goal.
+  build, no hand-written `.dmm`/`.dm`/`.dmi` parsers (use SpacemanDMM).
 - **Headless first.** Map and editing logic goes in `sleepydmm-map`/`sleepydmm-env`/`sleepydmm-core`,
   never in `sleepydmm-app`. The app only turns input into core calls and draws core output.
 - **Every edit is an `Op`/`Transaction`** applied through core. No mutating map state any other way.
 - **Every op and tool gets tests**, including that undoing restores the original state.
-- **Minimal diffs:** any change to saving must keep the corpus round-trip test passing and must not
-  increase the number of changed lines.
+- **Minimal diffs:** any change to saving must keep the corpus round-trip test passing. Currently
+  all 351 Aurora maps round-trip byte-identical, and that must stay true.
+- **Never write var values with SpacemanDMM's `Constant` `Display`, or maps with its
+  `Map::to_writer`.** They corrupt strings containing `\"` and shrink key lengths. Use
+  `sleepydmm_map::format_value` and `GridMap::save` (DESIGN.md, "Saving and keys").
 - **Codebase-specific behaviour** (wall types, pipes, decals, ...) belongs in `configs/aurora.toml`,
   not hardcoded in Rust.
 - **Match StrongDMM** for parity features. When unsure how StrongDMM behaves, read its source
@@ -33,11 +36,19 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-Corpus tests (all Aurora maps and the `.dme`) run only when the Aurora checkout path is set.
+The corpus test (all Aurora maps, about a minute) runs only when the Aurora checkout path is set.
 On this machine that is:
 
 ```
-SLEEPYDMM_AURORA_DIR=D:/Git/Aurora.3 cargo test
+SLEEPYDMM_AURORA_DIR=D:/Git/Aurora.3 cargo test -p sleepydmm-map --test corpus -- --nocapture
+```
+
+Tools:
+
+```
+cargo run -p sleepydmm-cli -- roundtrip -v <file.dmm or dir>   # report save diffs; --write to apply
+cargo run --release -p sleepydmm-cli -- env-info D:/Git/Aurora.3/aurorastation.dme
+cargo run --release -p sleepydmm-app -- --map <file.dmm> [--bench 4]   # render spike
 ```
 
 ## Useful local paths (author's machine)
