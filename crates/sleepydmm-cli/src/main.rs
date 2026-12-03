@@ -33,6 +33,20 @@ enum Command {
     EnvInfo {
         /// The .dme file.
         dme: PathBuf,
+        /// Also print every var of this type (e.g. /obj/machinery/door), with its value.
+        #[arg(long = "type", short = 't')]
+        type_path: Option<String>,
+    },
+    /// Check that every atom in some maps can be drawn: report unknown types, missing icons or
+    /// icon states, and render vars the parser can't evaluate.
+    EnvCheck {
+        /// The .dme file.
+        dme: PathBuf,
+        /// A .dmm file, or a directory to search for .dmm files (*.mapmanipout.dmm is skipped).
+        maps: PathBuf,
+        /// List at most this many entries per problem.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
     /// Set a var on every instance of a type.
     SetVar {
@@ -121,7 +135,8 @@ fn main() -> eyre::Result<ExitCode> {
             write,
             verbose,
         } => roundtrip(&path, write, verbose),
-        Command::EnvInfo { dme } => env_info(&dme),
+        Command::EnvInfo { dme, type_path } => env_info(&dme, type_path.as_deref()),
+        Command::EnvCheck { dme, maps, limit } => env_check(&dme, &maps, limit),
         Command::SetVar {
             target,
             name,
@@ -368,7 +383,7 @@ fn find_maps(path: &Path) -> eyre::Result<Vec<PathBuf>> {
     Ok(maps)
 }
 
-fn env_info(dme: &Path) -> eyre::Result<ExitCode> {
+fn env_info(dme: &Path, type_path: Option<&str>) -> eyre::Result<ExitCode> {
     let env = sleepydmm_env::Environment::load(dme)?;
     let stats = env.stats();
     println!("loaded {} in {:.2?}", dme.display(), env.load_time);
@@ -376,6 +391,118 @@ fn env_info(dme: &Path) -> eyre::Result<ExitCode> {
     println!(
         "types: {} (areas {}, turfs {}, objs {}, mobs {})",
         stats.types, stats.areas, stats.turfs, stats.objs, stats.mobs
+    );
+    println!(
+        "default turf: {}, default area: {}",
+        env.default_turf().as_deref().unwrap_or("(none)"),
+        env.default_area().as_deref().unwrap_or("(none)")
+    );
+    match sleepydmm_env::CodebaseConfig::for_dme(dme) {
+        Some(config) => println!("codebase config: {}", config.name),
+        None => println!("codebase config: none for this .dme"),
+    }
+    let Some(type_path) = type_path else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let Some(ty) = env.find(type_path) else {
+        bail!("no type {type_path} in this environment");
+    };
+    println!();
+    println!("{type_path}");
+    if let Some(parent) = env.parent(ty) {
+        let parent = env.path(parent);
+        println!(
+            "  path parent: {}",
+            if parent.is_empty() { "(root)" } else { parent }
+        );
+    }
+    println!("  children: {}", env.children(ty).len());
+    for name in env.var_names(ty) {
+        let value = match env.type_var(ty, name) {
+            sleepydmm_env::VarValue::Value(value) => sleepydmm_map::format_value(value),
+            sleepydmm_env::VarValue::NotConstant => "(not constant)".to_owned(),
+            sleepydmm_env::VarValue::Missing => continue,
+        };
+        println!("  {name} = {value}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn env_check(dme: &Path, maps: &Path, limit: usize) -> eyre::Result<ExitCode> {
+    let env = sleepydmm_env::Environment::load(dme)?;
+    println!("loaded {} in {:.2?}", dme.display(), env.load_time);
+    let paths = find_maps(maps)?;
+    let mut loaded = Vec::new();
+    for path in &paths {
+        loaded.push(
+            GridMap::from_file(path).wrap_err_with(|| format!("loading {}", path.display()))?,
+        );
+    }
+    let start = std::time::Instant::now();
+    let mut sprites = sleepydmm_env::SpriteAtlas::new(env.root_dir(), 4096);
+    let prefabs = loaded
+        .iter()
+        .flat_map(|map| map.grid().tiles())
+        .flat_map(|tile| &tile.prefabs);
+    let report = sleepydmm_env::check_prefabs(&env, &mut sprites, prefabs);
+    println!(
+        "checked {} distinct prefabs from {} maps in {:.2?}: {} icon files, {} atlas pages",
+        report.prefabs,
+        paths.len(),
+        start.elapsed(),
+        sprites.icons().len(),
+        sprites.atlas().pages().len()
+    );
+    println!(
+        "drawn {}, no icon {}, placeholder {}",
+        report.drawn,
+        report.no_icon,
+        report.placeholders()
+    );
+
+    let list = |title: String, items: Vec<String>| {
+        println!("{title}");
+        for item in items.iter().take(limit) {
+            println!("  {item}");
+        }
+        if items.len() > limit {
+            println!("  ... and {} more", items.len() - limit);
+        }
+    };
+    let types = |types: &std::collections::BTreeSet<String>| {
+        let mut text: Vec<&str> = types.iter().map(String::as_str).take(3).collect();
+        if types.len() > 3 {
+            text.push("...");
+        }
+        text.join(", ")
+    };
+    list(
+        format!("unknown types: {}", report.unknown_types.len()),
+        report.unknown_types.iter().cloned().collect(),
+    );
+    list(
+        format!("missing or unreadable icons: {}", report.bad_icons.len()),
+        report
+            .bad_icons
+            .iter()
+            .map(|(icon, on)| format!("{icon} ({})", types(on)))
+            .collect(),
+    );
+    list(
+        format!("missing icon states: {}", report.missing_states.len()),
+        report
+            .missing_states
+            .iter()
+            .map(|((icon, state), on)| format!("{icon} \"{state}\" ({})", types(on)))
+            .collect(),
+    );
+    list(
+        format!("non-constant render vars: {}", report.not_constant.len()),
+        report
+            .not_constant
+            .iter()
+            .map(|(name, on)| format!("{name}: {} types ({})", on.len(), types(on)))
+            .collect(),
     );
     Ok(ExitCode::SUCCESS)
 }

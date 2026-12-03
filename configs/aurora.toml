@@ -1,0 +1,12 @@
+# SleepyDMM codebase config for Aurora (https://github.com/Aurorastation/Aurora.3).
+#
+# Codebase-specific rules live here rather than in code. The format is described in
+# crates/sleepydmm-env/src/config.rs; sections are added as features need them.
+
+# Format version. SleepyDMM refuses configs of a version it doesn't know.
+version = 1
+
+name = "Aurora"
+
+# The config is picked for an environment whose .dme has this file name.
+dme = "aurorastation.dme"

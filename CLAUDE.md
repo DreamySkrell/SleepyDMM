@@ -40,11 +40,13 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-The corpus test (all Aurora maps, about a minute) runs only when the Aurora checkout path is set.
+The corpus test (all Aurora maps, about a minute) and the Aurora environment test run only when
+the Aurora checkout path is set.
 On this machine that is:
 
 ```
 SLEEPYDMM_AURORA_DIR=D:/Git/Aurora.3 cargo test -p sleepydmm-map --test corpus -- --nocapture
+SLEEPYDMM_AURORA_DIR=D:/Git/Aurora.3 cargo test -p sleepydmm-env --test aurora -- --nocapture
 ```
 
 Tools:
@@ -53,8 +55,9 @@ Tools:
 cargo run -p sleepydmm-cli -- roundtrip -v <file.dmm or dir>   # report save diffs; --write to apply
 cargo run -p sleepydmm-cli -- set-var|remove-var|replace|delete <file.dmm or dir> -t <type> [--subtypes] [--dry-run] ...
 cargo run -p sleepydmm-cli -- diff <before.dmm> <after.dmm>      # tile-by-tile, keys ignored
-cargo run --release -p sleepydmm-cli -- env-info D:/Git/Aurora.3/aurorastation.dme
-cargo run --release -p sleepydmm-app -- --map <file.dmm> [--bench 4]   # render spike
+cargo run --release -p sleepydmm-cli -- env-info D:/Git/Aurora.3/aurorastation.dme [-t <type>]   # stats; a type's vars
+cargo run --release -p sleepydmm-cli -- env-check D:/Git/Aurora.3/aurorastation.dme D:/Git/Aurora.3/maps   # can every atom be drawn
+cargo run --release -p sleepydmm-app -- --dme <file.dme> --map <file.dmm> [--bench 4]   # render spike
 ```
 
 ## Useful local paths (author's machine)

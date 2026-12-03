@@ -1,15 +1,15 @@
 //! SleepyDMM GUI.
 //!
-//! For now this is only the stage 0 render spike: it draws every prefab of a map as a textured
-//! quad (colour from a generated atlas, no real icons yet) using cached per-chunk egui meshes,
-//! to check that egui can render the largest maps fast enough.
+//! For now this is only the render spike: it loads a codebase, draws every prefab of a map with its
+//! real sprite (packed into `sleepydmm_env`'s atlas) using cached per-chunk egui meshes, to check
+//! that egui can render the largest maps fast enough.
 //!
 //! ```text
-//! sleepydmm-app --map <file.dmm>              interactive: drag to pan, scroll to zoom, PgUp/PgDn for z
-//! sleepydmm-app --map <file.dmm> --bench 5    vsync off; prints frame rates zoomed-to-fit and at 1:1, then exits
+//! sleepydmm-app --dme <file.dme> --map <file.dmm>              interactive: drag to pan, scroll to zoom, PgUp/PgDn for z
+//! sleepydmm-app --dme <file.dme> --map <file.dmm> --bench 5    vsync off; prints frame rates zoomed-to-fit and at 1:1, then exits
 //! ```
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,28 +19,34 @@ use eframe::egui::{
     TextureOptions, Vec2, emath::TSTransform,
 };
 use eyre::eyre;
-use sleepydmm_core::map::{Coord3, GridMap};
+use sleepydmm_core::env::{AtlasSlot, DrawOrder, Environment, SpriteAtlas};
+use sleepydmm_core::map::{Coord3, GridMap, Prefab};
 
 /// World size of one tile, in points at zoom 1.
 const TILE: f32 = 32.0;
 /// Chunk size in tiles. Each chunk is one cached mesh.
 const CHUNK: i32 = 16;
-/// The atlas is ATLAS_CELLS x ATLAS_CELLS cells of 32x32 pixels.
-const ATLAS_CELLS: usize = 32;
+/// Atlas page size in pixels.
+const ATLAS_PAGE: u32 = 4096;
 
 struct Args {
+    dme: Option<PathBuf>,
     map: Option<PathBuf>,
     bench_secs: Option<f32>,
 }
 
 fn parse_args() -> eyre::Result<Args> {
     let mut args = Args {
+        dme: None,
         map: None,
         bench_secs: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--dme" => {
+                args.dme = Some(it.next().ok_or_else(|| eyre!("--dme needs a path"))?.into())
+            }
             "--map" => {
                 args.map = Some(it.next().ok_or_else(|| eyre!("--map needs a path"))?.into())
             }
@@ -54,14 +60,19 @@ fn parse_args() -> eyre::Result<Args> {
     if args.bench_secs.is_some() && args.map.is_none() {
         return Err(eyre!("--bench needs --map"));
     }
+    if args.map.is_some() && args.dme.is_none() {
+        return Err(eyre!("--map needs --dme"));
+    }
     Ok(args)
 }
 
 fn main() -> eyre::Result<()> {
     let args = parse_args()?;
 
-    let map = match &args.map {
-        Some(path) => {
+    let loaded = match (&args.dme, &args.map) {
+        (Some(dme), Some(path)) => {
+            let env = Environment::load(dme)?;
+            println!("loaded {} in {:.2?}", dme.display(), env.load_time);
             let start = Instant::now();
             let map = GridMap::from_file(path)?;
             println!(
@@ -70,9 +81,9 @@ fn main() -> eyre::Result<()> {
                 map.size(),
                 start.elapsed()
             );
-            Some(map)
+            Some((env, map))
         }
-        None => None,
+        _ => None,
     };
 
     let mut options = eframe::NativeOptions {
@@ -88,9 +99,8 @@ fn main() -> eyre::Result<()> {
         "SleepyDMM",
         options,
         Box::new(move |cc| {
-            let atlas = make_atlas(&cc.egui_ctx);
             Ok(Box::new(SpikeApp {
-                view: map.map(|map| MapView::new(map, atlas)),
+                view: loaded.map(|(env, map)| MapView::new(&cc.egui_ctx, env, map)),
                 bench: bench_secs.map(Bench::new),
                 last_frame: Instant::now(),
                 frame_ms: 0.0,
@@ -100,56 +110,63 @@ fn main() -> eyre::Result<()> {
     .map_err(|e| eyre!("{e}"))
 }
 
-/// A generated texture atlas: each cell has its own colour, a border and a diagonal, so drawing
-/// samples a real texture like icons will.
-fn make_atlas(ctx: &egui::Context) -> TextureHandle {
-    let side = ATLAS_CELLS * 32;
-    let mut rgba = vec![0u8; side * side * 4];
-    for cell in 0..ATLAS_CELLS * ATLAS_CELLS {
-        let (cx, cy) = (cell % ATLAS_CELLS, cell / ATLAS_CELLS);
-        let base = [
-            (cell * 97 % 200 + 40) as u8,
-            (cell * 57 % 200 + 40) as u8,
-            (cell * 31 % 200 + 40) as u8,
-        ];
-        for py in 0..32 {
-            for px in 0..32 {
-                let edge = px == 0 || py == 0 || px == 31 || py == 31 || px == py;
-                let shade = if edge { 2 } else { 1 };
-                let i = ((cy * 32 + py) * side + cx * 32 + px) * 4;
-                rgba[i] = base[0] / shade;
-                rgba[i + 1] = base[1] / shade;
-                rgba[i + 2] = base[2] / shade;
-                rgba[i + 3] = 255;
-            }
-        }
-    }
-    let image = ColorImage::from_rgba_unmultiplied([side, side], &rgba);
-    ctx.load_texture("atlas", image, TextureOptions::NEAREST)
+/// How one prefab is drawn, worked out once per distinct prefab.
+#[derive(Clone, Copy)]
+struct Look {
+    order: DrawOrder,
+    slot: Option<AtlasSlot>,
+    offset: Vec2,
+    color: Color32,
 }
 
-fn atlas_uv(path: &str) -> Rect {
-    let mut hasher = DefaultHasher::new();
-    path.hash(&mut hasher);
-    let cell = hasher.finish() as usize % (ATLAS_CELLS * ATLAS_CELLS);
-    let step = 1.0 / ATLAS_CELLS as f32;
-    let min = Pos2::new(
-        (cell % ATLAS_CELLS) as f32 * step,
-        (cell / ATLAS_CELLS) as f32 * step,
-    );
-    Rect::from_min_size(min, Vec2::splat(step))
+/// One quad of a chunk, before sorting.
+struct Quad {
+    order: DrawOrder,
+    page: usize,
+    rect: Rect,
+    uv: Rect,
+    color: Color32,
 }
 
 struct Chunk {
     /// Bounds in world coordinates.
     bounds: Rect,
-    mesh: Arc<Mesh>,
+    /// Meshes in draw order; consecutive quads on the same atlas page share one.
+    meshes: Vec<Arc<Mesh>>,
     quads: usize,
 }
 
+/// How a prefab looks, from the cache or worked out now.
+fn look(
+    env: &Environment,
+    sprites: &mut SpriteAtlas,
+    looks: &mut HashMap<String, Look>,
+    prefab: &Prefab,
+) -> Look {
+    let key = prefab.to_string();
+    if let Some(&look) = looks.get(&key) {
+        return look;
+    }
+    let vars = env.render_vars(prefab);
+    let [r, g, b, a] = vars.color;
+    let look = Look {
+        order: vars.draw_order(&prefab.path),
+        slot: sprites.slot(&vars).slot(),
+        offset: Vec2::new(vars.offset_x as f32, -vars.offset_y as f32),
+        color: Color32::from_rgba_unmultiplied(r, g, b, a),
+    };
+    looks.insert(key, look);
+    look
+}
+
 struct MapView {
+    env: Environment,
     map: GridMap,
-    atlas: TextureHandle,
+    sprites: SpriteAtlas,
+    /// Keyed by the prefab's text form, since `Prefab` isn't `Hash`.
+    looks: HashMap<String, Look>,
+    /// One texture per atlas page.
+    textures: Vec<TextureHandle>,
     z: i32,
     chunks: Vec<Chunk>,
     /// Screen position of the world origin, relative to the view's top-left.
@@ -159,68 +176,116 @@ struct MapView {
 }
 
 impl MapView {
-    fn new(map: GridMap, atlas: TextureHandle) -> MapView {
+    fn new(ctx: &egui::Context, env: Environment, map: GridMap) -> MapView {
+        let sprites = SpriteAtlas::new(env.root_dir(), ATLAS_PAGE);
         let mut view = MapView {
+            env,
             map,
-            atlas,
+            sprites,
+            looks: HashMap::new(),
+            textures: Vec::new(),
             z: 1,
             chunks: Vec::new(),
             pan: Vec2::ZERO,
             zoom: 1.0,
             needs_fit: true,
         };
-        view.build_chunks();
+        view.build_chunks(ctx);
         view
     }
 
-    fn build_chunks(&mut self) {
+    /// Uploads the atlas pages that changed: new pages whole, others just the changed region.
+    fn upload_atlas(&mut self, ctx: &egui::Context) {
+        let size = ATLAS_PAGE as usize;
+        for (page, region) in self.sprites.take_dirty() {
+            let pixels = self.sprites.atlas().pages()[page].pixels();
+            if page >= self.textures.len() {
+                let image = ColorImage::from_rgba_unmultiplied([size, size], pixels);
+                let name = format!("atlas-{page}");
+                self.textures
+                    .push(ctx.load_texture(name, image, TextureOptions::NEAREST));
+                continue;
+            }
+            let (x, y) = (region.x as usize, region.y as usize);
+            let (w, h) = (region.width as usize, region.height as usize);
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for row in y..y + h {
+                let start = (row * size + x) * 4;
+                rgba.extend_from_slice(&pixels[start..start + w * 4]);
+            }
+            let image = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            self.textures[page].set_partial([x, y], image, TextureOptions::NEAREST);
+        }
+    }
+
+    fn build_chunks(&mut self, ctx: &egui::Context) {
         let start = Instant::now();
         let size = self.map.size();
-        let world_y = |y: i32| (size.y - y) as f32 * TILE;
+        let tile_bottom = |y: i32| (size.y - y + 1) as f32 * TILE;
+        let page_size = ATLAS_PAGE;
         self.chunks.clear();
+        let mut chunks = Vec::new();
         for cy in 0..(size.y + CHUNK - 1) / CHUNK {
             for cx in 0..(size.x + CHUNK - 1) / CHUNK {
-                let mut mesh = Mesh::with_texture(self.atlas.id());
-                let mut quads = 0;
-                let mut bounds = Rect::NOTHING;
-                for y in (cy * CHUNK + 1)..=((cy + 1) * CHUNK).min(size.y) {
+                let mut quads = Vec::new();
+                // Rows from the top, so that at equal order southern atoms cover northern ones.
+                for y in ((cy * CHUNK + 1)..=((cy + 1) * CHUNK).min(size.y)).rev() {
                     for x in (cx * CHUNK + 1)..=((cx + 1) * CHUNK).min(size.x) {
                         let tile = self.map.grid().get(Coord3::new(x, y, self.z)).unwrap();
-                        let rect = Rect::from_min_size(
-                            Pos2::new((x - 1) as f32 * TILE, world_y(y)),
-                            Vec2::splat(TILE),
-                        );
-                        bounds = bounds.union(rect);
-                        // Map order is objs.., turf, area: draw turf first, objs on top,
-                        // area last as a faint overlay.
-                        for prefab in tile.prefabs.iter().rev() {
-                            let is_area = prefab.path.starts_with("/area");
-                            if is_area {
-                                continue;
-                            }
-                            mesh.add_rect_with_uv(rect, atlas_uv(&prefab.path), Color32::WHITE);
-                            quads += 1;
-                        }
-                        if let Some(area) = tile.get_area() {
-                            let faint = Color32::from_rgba_premultiplied(40, 40, 40, 40);
-                            mesh.add_rect_with_uv(rect, atlas_uv(&area.path), faint);
-                            quads += 1;
+                        for prefab in &tile.prefabs {
+                            let look = look(&self.env, &mut self.sprites, &mut self.looks, prefab);
+                            let Some(slot) = look.slot else { continue };
+                            let min = Pos2::new(
+                                (x - 1) as f32 * TILE,
+                                tile_bottom(y) - slot.height as f32,
+                            ) + look.offset;
+                            let [u0, v0, u1, v1] = slot.uv(page_size);
+                            quads.push(Quad {
+                                order: look.order,
+                                page: slot.page,
+                                rect: Rect::from_min_size(
+                                    min,
+                                    Vec2::new(slot.width as f32, slot.height as f32),
+                                ),
+                                uv: Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
+                                color: look.color,
+                            });
                         }
                     }
                 }
-                self.chunks.push(Chunk {
-                    bounds,
-                    mesh: Arc::new(mesh),
-                    quads,
-                });
+                // Stable, so equal orders keep tile and map order.
+                quads.sort_by_key(|quad| quad.order);
+                chunks.push(quads);
             }
+        }
+        self.upload_atlas(ctx);
+        for quads in chunks {
+            let mut bounds = Rect::NOTHING;
+            let mut meshes: Vec<Mesh> = Vec::new();
+            let mut last_page = None;
+            for quad in &quads {
+                if last_page != Some(quad.page) {
+                    meshes.push(Mesh::with_texture(self.textures[quad.page].id()));
+                    last_page = Some(quad.page);
+                }
+                let mesh = meshes.last_mut().expect("pushed above");
+                mesh.add_rect_with_uv(quad.rect, quad.uv, quad.color);
+                bounds = bounds.union(quad.rect);
+            }
+            self.chunks.push(Chunk {
+                bounds,
+                meshes: meshes.into_iter().map(Arc::new).collect(),
+                quads: quads.len(),
+            });
         }
         let quads: usize = self.chunks.iter().map(|c| c.quads).sum();
         println!(
-            "built {} chunks, {quads} quads for z={} in {:.2?}",
+            "built {} chunks, {quads} quads for z={} in {:.2?} ({} icon files, {} atlas pages)",
             self.chunks.len(),
             self.z,
-            start.elapsed()
+            start.elapsed(),
+            self.sprites.icons().len(),
+            self.textures.len(),
         );
     }
 
@@ -267,11 +332,11 @@ impl MapView {
         let z_levels = self.map.size().z;
         if up && self.z < z_levels {
             self.z += 1;
-            self.build_chunks();
+            self.build_chunks(ui.ctx());
         }
         if down && self.z > 1 {
             self.z -= 1;
-            self.build_chunks();
+            self.build_chunks(ui.ctx());
         }
 
         let to_screen = TSTransform::new(rect.min.to_vec2() + self.pan, self.zoom);
@@ -281,9 +346,11 @@ impl MapView {
         let mut drawn = 0;
         for chunk in &self.chunks {
             if chunk.bounds.intersects(visible_world) {
-                let mut mesh = (*chunk.mesh).clone();
-                mesh.transform(to_screen);
-                painter.add(Shape::mesh(mesh));
+                for mesh in &chunk.meshes {
+                    let mut mesh = (**mesh).clone();
+                    mesh.transform(to_screen);
+                    painter.add(Shape::mesh(mesh));
+                }
                 drawn += chunk.quads;
             }
         }
@@ -328,7 +395,7 @@ impl eframe::App for SpikeApp {
         self.frame_ms = self.frame_ms * 0.9 + dt.as_secs_f32() * 1000.0 * 0.1;
 
         let Some(view) = &mut self.view else {
-            ui.label("SleepyDMM render spike. Run with --map <file.dmm>.");
+            ui.label("SleepyDMM render spike. Run with --dme <file.dme> --map <file.dmm>.");
             return;
         };
 

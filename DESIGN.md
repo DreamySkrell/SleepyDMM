@@ -56,8 +56,9 @@ crates/
   sleepydmm-map    Map model (TileGrid of Tiles), load/save via SpacemanDMM dmm-tools,
                    key handling, Ops/Transactions and apply, tile-based diff, type-path
                    filters. No UI and no codebase knowledge.
-  sleepydmm-env    Loads a .dme with dreammaker: atom type tree, vars, icon lookups,
-                   .dmi loading. Loads codebase config.
+  sleepydmm-env    Loads a .dme with dreammaker: atom type tree, var lookup, render vars,
+                   .dmi loading, frame selection, the CPU side of the texture atlas,
+                   and the "can every map atom be drawn" check. Loads codebase config.
   sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, bulk
                    edits by type, selection, tools (place/fill/pick/delete...),
                    visibility filters, building the per-tile draw list.
@@ -146,13 +147,46 @@ To verify: compare the key rules with StrongDMM's save code, and match it where 
 
 ### Environment
 
-- `dreammaker` parses the `.dme` into an object tree. This is slow (seconds), so it runs on a
-  background thread with progress shown in the UI.
-- Extracted per atom type: path, parent, children, and vars with their inherited/declared values
-  (both raw text and parsed constants). The rendering vars are resolved up front.
-- Icons: `.dmi` files load lazily via SpacemanDMM's `dmi` support, are cached, and are packed into a
-  texture atlas for the GPU. The correct frame is picked from `icon_state` and `dir`, handling 1, 4
-  and 8 directions.
+- `dreammaker` parses the `.dme` into an object tree. This is slow (about 2.6 s for Aurora), so the
+  UI runs it on a background thread (`Environment` is `Send`). dreammaker has no progress callback,
+  so the UI can only show that it's busy.
+- `Environment` wraps the `ObjectTree` rather than copying it: `TypeId`, `find(path)`, `parent`,
+  `children` (sorted by name), `is_subtype`, `var_names`. The tree shown is the path tree; var
+  values are inherited along `parent_type`, as in DM.
+- Var lookup returns `VarValue::Value(&Constant)`, `NotConstant` (an expression the parser couldn't
+  evaluate, e.g. a proc call) or `Missing`. `instance_var` takes the prefab's own var first, then its
+  type's; an explicit `null` on the instance wins. A prefab whose type the codebase lacks has only
+  its own vars.
+- The default turf and area (for deleting turfs/areas, stage 4) come from `/world`'s `turf` and
+  `area` vars, not from config.
+- `RenderVars` (`render_vars(prefab)`): `icon`, `icon_state`, `dir`, offsets, `plane`, `layer`,
+  `color` and `alpha`, the type-unknown flag and which of them were not constant. Not-constant vars
+  read as unset, as in StrongDMM (it exports them as `"null"`). On all Aurora maps there are none.
+- Icons: `IconCache` loads `.dmi` files on first use (paths relative to the `.dme`'s folder) with
+  SpacemanDMM's `dmi` support, and remembers failures. Frame selection follows StrongDMM's
+  `dmicon/dmi.go`: the `icon_state`, else the `""` state, else the placeholder; `dir` in BYOND's
+  order (S, N, E, W, SE, SW, NE, NW), with south for any dir the state lacks (1-dir states, a
+  diagonal on a 4-dir state, no dir); always the first animation frame. A plain PNG is one frame.
+- Atlas: `Atlas` packs sprites onto square pages (4096 px) on the CPU, on shelves, with a 1 px
+  transparent gutter, and reports which region of which page changed. `SpriteAtlas` puts icons and
+  atlas together, packs each frame once when first drawn, and has a 32×32 placeholder (as
+  StrongDMM's). The app only uploads changed regions (egui `set_partial`). Lazy loading is a must:
+  Aurora has 2,116 `.dmi` files (66 MB of PNG), but all 351 maps together use 1,124 of them and fit
+  on 3 pages; Horizon's first z-level needs 226 files and one page.
+- `check_prefabs` resolves the sprite of every distinct prefab and reports unknown types, missing
+  icons, missing states and non-constant render vars (`sleepydmm env-check`). On all 351 Aurora maps:
+  41,860 distinct prefabs in 3.4 s, 99.6% drawn with their own sprite; the 172 placeholders are
+  stale map data (4 door `.dmi` files that no longer exist, 56 missing states, mostly on
+  `fake_object` decals) and 3 types that no longer exist.
+
+### Codebase config
+
+`configs/*.toml` are built into the program (`include_str!`). The one whose `dme` matches the
+loaded `.dme`'s file name (case ignored) is used; a file can also be loaded explicitly to try
+changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
+`version` other than the one the build reads. For now a config only has `version`, `name` and
+`dme`; sections (walls, pipes, decals, default visibility filters...) are added with the features
+that use them.
 
 ### Operations and undo
 
@@ -186,8 +220,18 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 
 ### Rendering
 
-- `sleepydmm-core` produces a draw list per tile: sprite, offset, color/alpha, and sort key
-  (plane, layer, type order: area, turf, obj, mob). It is pure data and can be tested.
+- `sleepydmm-core` produces a draw list per tile: sprite, offset, color/alpha, and sort key. It is
+  pure data and can be tested.
+- Draw order (`RenderVars::draw_order`) follows StrongDMM (`unit.go`, `countLayer`): plane, then
+  layer (with BYOND's special offsets above 5000 removed), then objs above mobs above the rest. Ties
+  keep tile order (rows from the top, so southern atoms cover northern ones) and map order.
+  StrongDMM adds these up into one number, `plane * 10000 + layer * 1000 + 100 (obj) or 10 (mob)`,
+  so an obj at layer 3 ties a turf at 3.1 and draws over a mob at 3.05; we compare them in turn.
+- Placement, as StrongDMM: a sprite's bottom-left is at the tile's bottom-left (icons bigger than
+  32×32 grow up and right), moved by `pixel_x + pixel_w + step_x` and `pixel_y + pixel_z + step_y`.
+- Colour: `color` (`#rgb`, `#rrggbb`, DM's named colours; colour matrices are ignored) tints the
+  sprite and `alpha` sets its opacity. StrongDMM applies `alpha` only when `color` is set, which
+  looks like a bug; we always apply it.
 - `sleepydmm-app` turns draw lists into egui meshes using a texture atlas, with one cached mesh per
   chunk (e.g. 16×16 tiles) that is rebuilt only when the chunk changes.
 - Visibility filters hide by type path, e.g. all `/area`. They are a view setting and never change the
@@ -226,7 +270,12 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
   grid line out and one dictionary entry plus one grid line in. It runs only when the
   `SLEEPYDMM_AURORA_DIR` environment variable is set, so it is skipped elsewhere. It takes about a
   minute.
-- Environment loading is tested against the Aurora `.dme` the same way, opt-in.
+- Environment tests (`sleepydmm-env/tests/environment.rs`) write a tiny codebase to a temp folder:
+  DM code covering inheritance, `parent_type`, defines and non-constant vars, and `.dmi` files
+  generated with `lodepng` whose frames each have their own colour, so tests can check which frame
+  was picked and that the atlas holds its pixels.
+- `sleepydmm-env/tests/aurora.rs` loads the Aurora `.dme` and checks a map's sprites, opt-in with
+  the same `SLEEPYDMM_AURORA_DIR`. For every map, run `sleepydmm env-check`.
 
 ## Roadmap
 
@@ -253,10 +302,13 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
   directory, write nothing if any map fails, and have `--dry-run`. Editing a map and reversing the
   edit saves it byte-identical.
 
-### Stage 2 — environment
-- [ ] Atom type tree and var resolution
-- [ ] `.dmi` loading, icon frame selection, texture atlas
-- [ ] `configs/aurora.toml` format and loading
+### Stage 2 — environment (done)
+- [x] Atom type tree and var resolution
+- [x] `.dmi` loading, icon frame selection, texture atlas. Result: `env-check` draws 99.6% of the
+  41,860 distinct prefabs on all Aurora maps (the rest is stale map data). The render spike
+  (`sleepydmm-app --dme ... --map ...`) now draws real sprites: Horizon z=1 builds in 0.36 s
+  (loading 226 icon files) and draws at 56 fps zoomed out, about 1,160 fps at 1:1.
+- [x] `configs/aurora.toml` format and loading
 
 ### Stage 3 — viewer
 - [ ] Four-panel layout, open environment, open maps in tabs
