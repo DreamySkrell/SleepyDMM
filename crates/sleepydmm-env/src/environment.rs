@@ -202,6 +202,11 @@ impl Environment {
         VarValue::Missing
     }
 
+    /// True if the type itself declares or sets the var, rather than inheriting it.
+    pub fn sets_var(&self, id: TypeId, name: &str) -> bool {
+        self.ty(id).vars.contains_key(name)
+    }
+
     /// A var's value on a map instance: its own value if the prefab sets it, otherwise its type's.
     /// A prefab whose type the codebase doesn't have only has its own vars.
     pub fn instance_var<'a>(&'a self, prefab: &'a Prefab, name: &str) -> VarValue<'a> {

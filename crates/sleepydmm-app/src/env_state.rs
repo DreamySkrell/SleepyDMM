@@ -1,0 +1,146 @@
+//! A loaded environment plus what drawing it needs: the look cache and its atlas textures.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions,
+};
+use sleepydmm_core::env::{CodebaseConfig, Environment};
+use sleepydmm_core::view::{Look, LookCache};
+
+/// Atlas page size in pixels; 4096 is safe on any GPU egui runs on.
+pub const ATLAS_PAGE: u32 = 4096;
+
+pub struct EnvState {
+    pub env: Environment,
+    pub config: Option<CodebaseConfig>,
+    pub looks: LookCache,
+    /// One texture per atlas page.
+    textures: Vec<TextureHandle>,
+    /// `.dmm` files under the environment's folder, found when first asked for.
+    available_maps: Option<Vec<PathBuf>>,
+}
+
+impl EnvState {
+    pub fn new(env: Environment) -> EnvState {
+        let config = CodebaseConfig::for_dme(env.dme());
+        let looks = LookCache::new(&env, ATLAS_PAGE);
+        EnvState {
+            env,
+            config,
+            looks,
+            textures: Vec::new(),
+            available_maps: None,
+        }
+    }
+
+    /// Uploads the atlas pages that changed since the last call: new pages whole, others just the
+    /// changed region. Call after using `looks` and before using textures.
+    pub fn sync_textures(&mut self, ctx: &egui::Context) {
+        let size = ATLAS_PAGE as usize;
+        for (page, region) in self.looks.take_dirty() {
+            let pixels = self.looks.sprites().atlas().pages()[page].pixels();
+            if page >= self.textures.len() {
+                let image = ColorImage::from_rgba_unmultiplied([size, size], pixels);
+                let name = format!("atlas-{page}");
+                self.textures
+                    .push(ctx.load_texture(name, image, TextureOptions::NEAREST));
+                continue;
+            }
+            let (x, y) = (region.x as usize, region.y as usize);
+            let (w, h) = (region.width as usize, region.height as usize);
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for row in y..y + h {
+                let start = (row * size + x) * 4;
+                rgba.extend_from_slice(&pixels[start..start + w * 4]);
+            }
+            let image = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            self.textures[page].set_partial([x, y], image, TextureOptions::NEAREST);
+        }
+    }
+
+    /// The texture of an atlas page. The page must have been synced.
+    pub fn texture(&self, page: usize) -> TextureId {
+        self.textures[page].id()
+    }
+
+    /// An image of a type's default look, `size` points square, or `None` if it has no icon.
+    pub fn type_icon(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        size: f32,
+    ) -> Option<egui::Image<'static>> {
+        let look = self.looks.type_look(&self.env, path);
+        self.icon_of(ctx, look, size)
+    }
+
+    /// An image of a look, `size` points square, or `None` if it draws nothing.
+    pub fn icon_of(
+        &mut self,
+        ctx: &egui::Context,
+        look: Look,
+        size: f32,
+    ) -> Option<egui::Image<'static>> {
+        let slot = look.slot?;
+        self.sync_textures(ctx);
+        let [u0, v0, u1, v1] = look.uv;
+        let [r, g, b, a] = look.color;
+        Some(
+            egui::Image::new((self.texture(slot.page), egui::vec2(size, size)))
+                .uv(Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)))
+                .tint(Color32::from_rgba_unmultiplied(r, g, b, a))
+                .fit_to_exact_size(egui::vec2(size, size)),
+        )
+    }
+
+    /// Every `.dmm` under the environment's folder, sorted, relative paths first-found.
+    pub fn available_maps(&mut self) -> &[PathBuf] {
+        let root = self.env.root_dir().to_owned();
+        self.available_maps.get_or_insert_with(|| {
+            let mut found = Vec::new();
+            find_maps(&root, &mut found);
+            found.sort();
+            found
+        })
+    }
+
+    pub fn name(&self) -> String {
+        match &self.config {
+            Some(config) => config.name.clone(),
+            None => file_name(self.env.dme()),
+        }
+    }
+}
+
+/// Collects `.dmm` files under `dir`, skipping hidden folders (such as `.git`) and
+/// `node_modules`.
+fn find_maps(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if !name.starts_with('.') && name != "node_modules" {
+                find_maps(&path, found);
+            }
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dmm"))
+        {
+            found.push(path);
+        }
+    }
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}

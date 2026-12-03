@@ -1,0 +1,273 @@
+//! Chunk cache tests, with a fake look per type path so no codebase is needed.
+
+use std::time::Duration;
+
+use sleepydmm_env::{AtlasSlot, DrawOrder};
+use sleepydmm_map::{Coord3, GridMap, Prefab, Transaction};
+
+use super::*;
+use crate::Document;
+
+/// Draws each type as a 32×32 sprite whose atlas x tells which type it is; `/obj` above `/turf`
+/// above `/area`. `/obj/big` is 64×64 and `/obj/offset` is moved by (5, 7). `/obj/none` has no
+/// icon.
+fn fake_look(prefab: &Prefab) -> Look {
+    let path = prefab.path.as_str();
+    let (plane, layer, kind) = if path.starts_with("/obj") {
+        (0, 3.0, 2)
+    } else if path.starts_with("/turf") {
+        (0, 2.0, 0)
+    } else {
+        (0, 1.0, 0)
+    };
+    let size = if path == "/obj/big" { 64 } else { 32 };
+    let x = path.bytes().map(u32::from).sum::<u32>();
+    let slot = (path != "/obj/none").then_some(AtlasSlot {
+        page: 0,
+        x,
+        y: 0,
+        width: size,
+        height: size,
+    });
+    Look {
+        order: DrawOrder { plane, layer, kind },
+        slot,
+        uv: [x as f32, 0.0, 0.0, 0.0],
+        offset: if path == "/obj/offset" {
+            [5, 7]
+        } else {
+            [0, 0]
+        },
+        color: [255; 4],
+    }
+}
+
+fn uv_of(path: &str) -> f32 {
+    fake_look(&Prefab::from_path(path)).uv[0]
+}
+
+fn floor_map(size: Coord3) -> GridMap {
+    GridMap::new(
+        size,
+        vec![
+            Prefab::from_path("/turf/floor"),
+            Prefab::from_path("/area/a"),
+        ],
+    )
+}
+
+fn everywhere() -> Rect {
+    Rect::from_min_size(Point::new(-1e6, -1e6), Point::new(2e6, 2e6))
+}
+
+fn build_all(cache: &mut ChunkCache, map: &GridMap, z: i32, visibility: &Visibility) {
+    let result = cache.update(
+        map,
+        z,
+        everywhere(),
+        visibility,
+        Duration::MAX,
+        &mut fake_look,
+    );
+    assert!(!result.pending);
+}
+
+#[test]
+fn quads_are_placed_and_sorted() {
+    let mut map = floor_map(Coord3::new(3, 3, 1));
+    let mut tx = Transaction::new();
+    // Map order on a tile is movables, turf, area; draw order must put the area first.
+    tx.set_tile(
+        Coord3::new(2, 2, 1),
+        vec![
+            Prefab::from_path("/obj/offset"),
+            Prefab::from_path("/turf/floor"),
+            Prefab::from_path("/area/a"),
+        ],
+    );
+    tx.set_tile(
+        Coord3::new(1, 1, 1),
+        vec![
+            Prefab::from_path("/obj/big"),
+            Prefab::from_path("/obj/none"),
+            Prefab::from_path("/turf/floor"),
+            Prefab::from_path("/area/a"),
+        ],
+    );
+    map.apply(tx).unwrap();
+
+    let chunk = build_chunk(
+        &map,
+        ChunkId { z: 1, cx: 0, cy: 0 },
+        &Visibility::new(),
+        7,
+        &mut fake_look,
+    );
+    assert_eq!(chunk.version, 7);
+    // 9 areas, 9 turfs, 2 drawn objs (`/obj/none` has no sprite).
+    assert_eq!(chunk.quads.len(), 20);
+    let kinds: Vec<f32> = chunk.quads.iter().map(|q| q.uv[0]).collect();
+    let area = uv_of("/area/a");
+    let turf = uv_of("/turf/floor");
+    assert!(kinds[..9].iter().all(|&k| k == area));
+    assert!(kinds[9..18].iter().all(|&k| k == turf));
+
+    // Objs: rows from the top, so (2,2) comes before (1,1).
+    let offset = chunk.quads[18];
+    assert_eq!(offset.uv[0], uv_of("/obj/offset"));
+    // Tile (2,2) of a 3-high map: x from 32, bottom at 64; moved right 5 and up 7.
+    assert_eq!(offset.rect.min, Point::new(37.0, 64.0 - 32.0 - 7.0));
+    let big = chunk.quads[19];
+    assert_eq!(big.uv[0], uv_of("/obj/big"));
+    // Tile (1,1): bottom-left at (0, 96); a 64×64 sprite grows up and right.
+    assert_eq!(big.rect.min, Point::new(0.0, 32.0));
+    assert_eq!(big.rect.max, Point::new(64.0, 96.0));
+
+    assert_eq!(chunk.bounds.min, Point::new(0.0, 0.0));
+    assert_eq!(chunk.bounds.max, Point::new(96.0, 96.0));
+}
+
+#[test]
+fn hidden_types_leave_no_quads() {
+    let map = floor_map(Coord3::new(4, 4, 1));
+    let mut visibility = Visibility::new();
+    visibility.toggle("/area");
+    let id = ChunkId { z: 1, cx: 0, cy: 0 };
+    let chunk = build_chunk(&map, id, &visibility, 0, &mut fake_look);
+    assert_eq!(chunk.quads.len(), 16);
+    assert!(chunk.quads.iter().all(|q| q.uv[0] == uv_of("/turf/floor")));
+
+    visibility.toggle("/turf");
+    let chunk = build_chunk(&map, id, &visibility, 0, &mut fake_look);
+    assert!(chunk.quads.is_empty());
+    assert_eq!(chunk.bounds, Rect::NOTHING);
+}
+
+#[test]
+fn chunk_layout() {
+    let size = Coord3::new(40, 20, 2);
+    let cache = ChunkCache::new(size);
+    assert_eq!(cache.ids(1).count(), 3 * 2);
+    assert_eq!(
+        ChunkCache::chunk_of(Coord3::new(17, 16, 2)),
+        ChunkId { z: 2, cx: 1, cy: 0 }
+    );
+    // The last column is 8 tiles wide; the top row is 4 tiles high and at the top of the world.
+    let area = cache.tile_area(ChunkId { z: 1, cx: 2, cy: 1 });
+    assert_eq!(area.min, Point::new(32.0 * 32.0, 0.0));
+    assert_eq!(area.max, Point::new(40.0 * 32.0, 4.0 * 32.0));
+    let area = cache.tile_area(ChunkId { z: 1, cx: 0, cy: 0 });
+    assert_eq!(area.min, Point::new(0.0, 4.0 * 32.0));
+    assert_eq!(area.max, Point::new(16.0 * 32.0, 20.0 * 32.0));
+}
+
+#[test]
+fn builds_lazily_near_the_view() {
+    let map = floor_map(Coord3::new(100, 100, 2));
+    let mut cache = ChunkCache::new(map.size());
+    let visibility = Visibility::new();
+    // A view of the top-left 2×2 tiles.
+    let view = Rect::from_min_size(Point::ZERO, Point::new(64.0, 64.0));
+    let result = cache.update(&map, 1, view, &visibility, Duration::MAX, &mut fake_look);
+    assert!(!result.pending);
+    // The chunk under the view plus its neighbours within the margin, on z 1 only.
+    let built: Vec<ChunkId> = cache.ids(1).filter(|&id| cache.get(id).is_some()).collect();
+    assert_eq!(built.len(), result.built);
+    assert!(result.built >= 1 && result.built < cache.ids(1).count());
+    assert!(cache.ids(2).all(|id| cache.get(id).is_none()));
+    // Top-left chunk: x from 1, y at the top.
+    assert!(built.contains(&ChunkId { z: 1, cx: 0, cy: 6 }));
+    assert_eq!(cache.visible(1, view).count(), 1);
+
+    // A zero budget still builds one chunk per call, and reports the rest as pending.
+    let everything = everywhere();
+    let result = cache.update(
+        &map,
+        1,
+        everything,
+        &visibility,
+        Duration::ZERO,
+        &mut fake_look,
+    );
+    assert_eq!(result.built, 1);
+    assert!(result.pending);
+    build_all(&mut cache, &map, 1, &visibility);
+    assert!(cache.ids(1).all(|id| !cache.is_dirty(id)));
+}
+
+#[test]
+fn edits_dirty_their_chunks() {
+    let mut doc = Document::new(floor_map(Coord3::new(40, 40, 1)));
+    let mut cache = ChunkCache::new(doc.map().size());
+    let visibility = Visibility::new();
+    build_all(&mut cache, doc.map(), 1, &visibility);
+    let versions = |cache: &ChunkCache| -> Vec<u64> {
+        cache
+            .ids(1)
+            .map(|id| cache.get(id).unwrap().version)
+            .collect()
+    };
+    let before = versions(&cache);
+
+    let mut tx = Transaction::new();
+    let coord = Coord3::new(20, 5, 1);
+    tx.set_tile(
+        coord,
+        vec![
+            Prefab::from_path("/obj/big"),
+            Prefab::from_path("/turf/floor"),
+            Prefab::from_path("/area/a"),
+        ],
+    );
+    let changes = doc.apply("place", tx).unwrap();
+    cache.invalidate(doc.map(), &changes);
+    let dirty: Vec<ChunkId> = cache.ids(1).filter(|&id| cache.is_dirty(id)).collect();
+    assert_eq!(dirty, vec![ChunkCache::chunk_of(coord)]);
+    // Out of date, but still drawn until rebuilt.
+    assert!(cache.get(dirty[0]).is_some());
+
+    build_all(&mut cache, doc.map(), 1, &visibility);
+    let after = versions(&cache);
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|&i| before[i] != after[i])
+        .collect();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(cache.get(dirty[0]).unwrap().quads.len(), 16 * 16 * 2 + 1);
+
+    // Undoing dirties the same chunk and restores its quads.
+    let changes = doc.undo().unwrap();
+    cache.invalidate(doc.map(), &changes);
+    assert!(cache.is_dirty(dirty[0]));
+    build_all(&mut cache, doc.map(), 1, &visibility);
+    assert_eq!(cache.get(dirty[0]).unwrap().quads.len(), 16 * 16 * 2);
+}
+
+#[test]
+fn filter_and_resize_rebuild_everything() {
+    let mut doc = Document::new(floor_map(Coord3::new(20, 20, 1)));
+    let mut cache = ChunkCache::new(doc.map().size());
+    let mut visibility = Visibility::new();
+    build_all(&mut cache, doc.map(), 1, &visibility);
+
+    visibility.toggle("/area");
+    // Dirty only once the cache sees the new filter; old quads stay until then.
+    build_all(&mut cache, doc.map(), 1, &visibility);
+    for id in cache.ids(1) {
+        let chunk = cache.get(id).unwrap();
+        assert!(chunk.quads.iter().all(|q| q.uv[0] != uv_of("/area/a")));
+    }
+
+    let mut tx = Transaction::new();
+    tx.push(sleepydmm_map::Op::Resize {
+        size: Coord3::new(40, 20, 1),
+        fill: vec![
+            Prefab::from_path("/turf/floor"),
+            Prefab::from_path("/area/a"),
+        ],
+    });
+    let changes = doc.apply("resize", tx).unwrap();
+    cache.invalidate(doc.map(), &changes);
+    assert_eq!(cache.size(), Coord3::new(40, 20, 1));
+    assert_eq!(cache.ids(1).count(), 3 * 2);
+    assert!(cache.ids(1).all(|id| cache.get(id).is_none()));
+}

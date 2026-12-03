@@ -232,10 +232,15 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 - Colour: `color` (`#rgb`, `#rrggbb`, DM's named colours; colour matrices are ignored) tints the
   sprite and `alpha` sets its opacity. StrongDMM applies `alpha` only when `color` is set, which
   looks like a bug; we always apply it.
-- `sleepydmm-app` turns draw lists into egui meshes using a texture atlas, with one cached mesh per
-  chunk (e.g. 16×16 tiles) that is rebuilt only when the chunk changes.
+- `sleepydmm-app` turns chunk quads into egui meshes using the texture atlas, cached per chunk
+  version, and adds them to a map layer transformed by `set_transform_layer`.
 - Visibility filters hide by type path, e.g. all `/area`. They are a view setting and never change the
   map.
+  One filter for the whole app, as StrongDMM's `PathsFilter`; hiding a type hides its subtypes.
+  Rules are stored only for toggled paths, and a lookup walks up the path to the nearest rule.
+- Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
+  dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
+  of the tiles in `Changes`; a visibility change dirties all of them.
 
 ### UI layout (as in StrongDMM)
 
@@ -311,9 +316,17 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
 - [x] `configs/aurora.toml` format and loading
 
 ### Stage 3 — viewer
-- [ ] Four-panel layout, open environment, open maps in tabs
-- [ ] Map rendering, pan/zoom, z-levels, hovered tile coordinates
-- [ ] Visibility filters (hide areas, by type)
+Implemented (core in `sleepydmm_core::view` and `inspect`, tested; app rewritten), **not yet checked
+by hand in the running app** nor re-benchmarked on Horizon. Tick each item once checked.
+- [ ] Four-panel layout, open environment, open maps in tabs (background loading; maps need a
+  loaded environment, as in StrongDMM; File > Open Available Map lists the `.dmm` files under the
+  environment)
+- [ ] Map rendering, pan/zoom, z-levels, hovered tile coordinates (StrongDMM controls: middle
+  mouse or Space+drag pans, √2 zoom steps, Ctrl+Up/Down; chunks built lazily within a frame budget,
+  meshes drawn on a transformed egui layer without per-frame copies)
+- [ ] Multi-Z rendering (lower z-levels under a 35% shadow, Ctrl+0, on by default, as StrongDMM)
+- [ ] Visibility filters (View menu Ctrl+1..4, Show All; checkbox mode in the environment tree)
+- [ ] Read-only prefabs panel (variants of the selected type in open maps) and variables panel
 
 ### Stage 4 — editing at StrongDMM parity
 - [ ] Tools: add, fill, select, pick, delete, replace

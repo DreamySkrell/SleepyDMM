@@ -6,6 +6,8 @@
 
 pub mod bulk;
 mod document;
+pub mod inspect;
+pub mod view;
 
 pub use document::Document;
 

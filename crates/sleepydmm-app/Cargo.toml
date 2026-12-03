@@ -14,3 +14,4 @@ path = "src/main.rs"
 sleepydmm-core.workspace = true
 eframe.workspace = true
 eyre.workspace = true
+rfd.workspace = true

@@ -1,0 +1,89 @@
+//! How each distinct prefab is drawn, worked out once per environment and shared by every map.
+
+use std::collections::HashMap;
+
+use sleepydmm_env::{AtlasSlot, DrawOrder, Environment, Region, SpriteAtlas};
+use sleepydmm_map::Prefab;
+
+/// How one prefab is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub order: DrawOrder,
+    /// The sprite (or placeholder) in the atlas; `None` draws nothing.
+    pub slot: Option<AtlasSlot>,
+    /// Texture coordinates of `slot`: `[min_x, min_y, max_x, max_y]`.
+    pub uv: [f32; 4],
+    /// Offset in pixels: x to the right, y upwards (as `pixel_y`).
+    pub offset: [i32; 2],
+    /// Multiplied into the sprite, unpremultiplied RGBA.
+    pub color: [u8; 4],
+}
+
+/// The sprite atlas of an environment plus the look of every prefab drawn so far.
+pub struct LookCache {
+    sprites: SpriteAtlas,
+    page_size: u32,
+    /// Keyed by the prefab's text form, since `Prefab` isn't `Hash`.
+    looks: HashMap<String, Look>,
+}
+
+impl LookCache {
+    /// See [`SpriteAtlas::new`] for `page_size`.
+    pub fn new(env: &Environment, page_size: u32) -> LookCache {
+        LookCache {
+            sprites: SpriteAtlas::new(env.root_dir(), page_size),
+            page_size,
+            looks: HashMap::new(),
+        }
+    }
+
+    pub fn page_size(&self) -> u32 {
+        self.page_size
+    }
+
+    pub fn sprites(&self) -> &SpriteAtlas {
+        &self.sprites
+    }
+
+    pub fn sprites_mut(&mut self) -> &mut SpriteAtlas {
+        &mut self.sprites
+    }
+
+    /// Atlas pages changed since the last call, for the UI to upload.
+    pub fn take_dirty(&mut self) -> Vec<(usize, Region)> {
+        self.sprites.take_dirty()
+    }
+
+    /// How a prefab looks, packing its sprite into the atlas if it is new.
+    pub fn look(&mut self, env: &Environment, prefab: &Prefab) -> Look {
+        let key = prefab.to_string();
+        if let Some(&look) = self.looks.get(&key) {
+            return look;
+        }
+        let vars = env.render_vars(prefab);
+        let slot = self.sprites.slot(&vars).slot();
+        let look = Look {
+            order: vars.draw_order(&prefab.path),
+            slot,
+            uv: slot.map_or([0.0; 4], |slot| slot.uv(self.page_size)),
+            offset: [vars.offset_x, vars.offset_y],
+            color: vars.color,
+        };
+        self.looks.insert(key, look);
+        look
+    }
+
+    /// How a type looks with its default vars (for the environment tree).
+    pub fn type_look(&mut self, env: &Environment, path: &str) -> Look {
+        self.look(env, &Prefab::from_path(path))
+    }
+
+    /// Number of distinct prefabs looked up so far.
+    pub fn len(&self) -> usize {
+        self.looks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.looks.is_empty()
+    }
+}

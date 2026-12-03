@@ -1,0 +1,284 @@
+//! The map's draw list, cut into chunks of 16×16 tiles that are built when first seen and rebuilt
+//! only when their tiles change or the visibility filter does.
+//!
+//! A chunk holds sorted quads in world pixels: plain data, which the UI turns into meshes. A dirty
+//! chunk keeps its old quads until it is rebuilt, so the view never flashes empty, and chunks are
+//! rebuilt within a time budget per frame, visible ones only, so opening a large map or toggling a
+//! filter never stalls the UI.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use sleepydmm_map::{Changes, Coord3, GridMap, Prefab};
+
+use super::camera::{TILE_SIZE, tile_rect};
+use super::geom::{Point, Rect};
+use super::looks::Look;
+use super::visibility::Visibility;
+use sleepydmm_env::DrawOrder;
+
+/// Chunk size in tiles.
+pub const CHUNK_TILES: i32 = 16;
+
+/// How far outside the view (in world pixels) chunks are built, so that sprites bigger than a
+/// tile or offset by `pixel_x/y` are there when they reach into the view.
+const BUILD_MARGIN: f32 = CHUNK_TILES as f32 * TILE_SIZE;
+
+/// One textured rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quad {
+    /// Atlas page.
+    pub page: usize,
+    /// Where, in world pixels.
+    pub rect: Rect,
+    /// Texture coordinates `[min_x, min_y, max_x, max_y]`.
+    pub uv: [f32; 4],
+    /// Unpremultiplied RGBA tint.
+    pub color: [u8; 4],
+}
+
+/// The quads of one chunk, in draw order.
+#[derive(Debug, Clone)]
+pub struct Chunk {
+    pub quads: Vec<Quad>,
+    /// Union of the quads' rects; [`Rect::NOTHING`] if there are none.
+    pub bounds: Rect,
+    /// Unique to each build of any chunk, so the UI knows when to rebuild its mesh.
+    pub version: u64,
+}
+
+/// Which chunk; stable for a map size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChunkId {
+    pub z: i32,
+    /// Chunk column, from 0 at x = 1.
+    pub cx: i32,
+    /// Chunk row, from 0 at y = 1.
+    pub cy: i32,
+}
+
+#[derive(Debug, Default)]
+struct Slot {
+    chunk: Option<Chunk>,
+    dirty: bool,
+}
+
+/// What a call to [`ChunkCache::update`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateResult {
+    pub built: usize,
+    /// Chunks in the view are still out of date: call again next frame.
+    pub pending: bool,
+}
+
+/// Every chunk of a map, built lazily.
+#[derive(Debug)]
+pub struct ChunkCache {
+    size: Coord3,
+    columns: i32,
+    rows: i32,
+    slots: Vec<Slot>,
+    visibility_generation: Option<u64>,
+}
+
+/// Source of [`Chunk::version`]s: unique across caches, so a cache that starts over never reuses
+/// a version a UI has a mesh for.
+static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
+
+impl ChunkCache {
+    pub fn new(size: Coord3) -> ChunkCache {
+        let columns = (size.x + CHUNK_TILES - 1) / CHUNK_TILES;
+        let rows = (size.y + CHUNK_TILES - 1) / CHUNK_TILES;
+        let count = (columns * rows * size.z).max(0) as usize;
+        let mut slots = Vec::with_capacity(count);
+        slots.resize_with(count, || Slot {
+            chunk: None,
+            dirty: true,
+        });
+        ChunkCache {
+            size,
+            columns,
+            rows,
+            slots,
+            visibility_generation: None,
+        }
+    }
+
+    pub fn size(&self) -> Coord3 {
+        self.size
+    }
+
+    /// The chunk a tile is in.
+    pub fn chunk_of(coord: Coord3) -> ChunkId {
+        ChunkId {
+            z: coord.z,
+            cx: (coord.x - 1) / CHUNK_TILES,
+            cy: (coord.y - 1) / CHUNK_TILES,
+        }
+    }
+
+    fn index(&self, id: ChunkId) -> Option<usize> {
+        let inside = (1..=self.size.z).contains(&id.z)
+            && (0..self.columns).contains(&id.cx)
+            && (0..self.rows).contains(&id.cy);
+        inside.then(|| (((id.z - 1) * self.rows + id.cy) * self.columns + id.cx) as usize)
+    }
+
+    /// The world rectangle of a chunk's tiles (sprites can reach outside it).
+    pub fn tile_area(&self, id: ChunkId) -> Rect {
+        let x0 = id.cx * CHUNK_TILES + 1;
+        let y0 = id.cy * CHUNK_TILES + 1;
+        let x1 = ((id.cx + 1) * CHUNK_TILES).min(self.size.x);
+        let y1 = ((id.cy + 1) * CHUNK_TILES).min(self.size.y);
+        tile_rect(x0, y1, self.size).union(&tile_rect(x1, y0, self.size))
+    }
+
+    /// The built chunk, possibly out of date.
+    pub fn get(&self, id: ChunkId) -> Option<&Chunk> {
+        self.slots[self.index(id)?].chunk.as_ref()
+    }
+
+    /// True if the chunk must be (re)built before it is up to date.
+    pub fn is_dirty(&self, id: ChunkId) -> bool {
+        self.index(id).is_some_and(|index| self.slots[index].dirty)
+    }
+
+    /// Every chunk of a z-level.
+    pub fn ids(&self, z: i32) -> impl Iterator<Item = ChunkId> + use<> {
+        let (columns, rows) = (self.columns, self.rows);
+        (0..rows).flat_map(move |cy| (0..columns).map(move |cx| ChunkId { z, cx, cy }))
+    }
+
+    /// Built chunks of a z-level whose quads reach into `view` (world pixels).
+    pub fn visible(&self, z: i32, view: Rect) -> impl Iterator<Item = (ChunkId, &Chunk)> + '_ {
+        self.ids(z).filter_map(move |id| {
+            let chunk = self.get(id)?;
+            chunk.bounds.intersects(&view).then_some((id, chunk))
+        })
+    }
+
+    /// Marks the chunks an edit touched as out of date. After a resize or a whole-grid change
+    /// the cache starts over.
+    pub fn invalidate(&mut self, map: &GridMap, changes: &Changes) {
+        if changes.whole_map || map.size() != self.size {
+            *self = ChunkCache::new(map.size());
+            return;
+        }
+        for &coord in &changes.tiles {
+            if let Some(index) = self.index(Self::chunk_of(coord)) {
+                self.slots[index].dirty = true;
+            }
+        }
+    }
+
+    /// Marks every chunk out of date (they keep their quads until rebuilt).
+    pub fn invalidate_all(&mut self) {
+        for slot in &mut self.slots {
+            slot.dirty = true;
+        }
+    }
+
+    /// Rebuilds out-of-date chunks of z-level `z` near `view` (world pixels), until `budget` is
+    /// used up; at least one is built per call, so progress is always made.
+    pub fn update(
+        &mut self,
+        map: &GridMap,
+        z: i32,
+        view: Rect,
+        visibility: &Visibility,
+        budget: Duration,
+        look: &mut dyn FnMut(&Prefab) -> Look,
+    ) -> UpdateResult {
+        let start = Instant::now();
+        if self.visibility_generation != Some(visibility.generation()) {
+            self.visibility_generation = Some(visibility.generation());
+            self.invalidate_all();
+        }
+        let area = view.expand(BUILD_MARGIN);
+        let mut result = UpdateResult {
+            built: 0,
+            pending: false,
+        };
+        for id in self.ids(z) {
+            let Some(index) = self.index(id) else {
+                continue;
+            };
+            if !self.slots[index].dirty || !self.tile_area(id).intersects(&area) {
+                continue;
+            }
+            if result.built > 0 && start.elapsed() >= budget {
+                result.pending = true;
+                break;
+            }
+            let version = NEXT_VERSION.fetch_add(1, Ordering::Relaxed);
+            let chunk = build_chunk(map, id, visibility, version, look);
+            self.slots[index] = Slot {
+                chunk: Some(chunk),
+                dirty: false,
+            };
+            result.built += 1;
+        }
+        result
+    }
+}
+
+/// One quad before sorting.
+struct Unsorted {
+    order: DrawOrder,
+    quad: Quad,
+}
+
+/// Builds a chunk's quads: every visible prefab with a sprite, sorted by draw order. Ties keep
+/// tile order (rows from the top, so southern atoms cover northern ones) and map order.
+pub fn build_chunk(
+    map: &GridMap,
+    id: ChunkId,
+    visibility: &Visibility,
+    version: u64,
+    look: &mut dyn FnMut(&Prefab) -> Look,
+) -> Chunk {
+    let size = map.size();
+    let mut unsorted = Vec::new();
+    let x_range = (id.cx * CHUNK_TILES + 1)..=((id.cx + 1) * CHUNK_TILES).min(size.x);
+    let y_range = (id.cy * CHUNK_TILES + 1)..=((id.cy + 1) * CHUNK_TILES).min(size.y);
+    for y in y_range.rev() {
+        for x in x_range.clone() {
+            let Some(tile) = map.grid().get(Coord3::new(x, y, id.z)) else {
+                continue;
+            };
+            let bottom = tile_rect(x, y, size).max.y;
+            for prefab in &tile.prefabs {
+                if visibility.is_hidden(&prefab.path) {
+                    continue;
+                }
+                let look = look(prefab);
+                let Some(slot) = look.slot else { continue };
+                let (width, height) = (slot.width as f32, slot.height as f32);
+                let min = Point::new(
+                    (x - 1) as f32 * TILE_SIZE + look.offset[0] as f32,
+                    bottom - height - look.offset[1] as f32,
+                );
+                unsorted.push(Unsorted {
+                    order: look.order,
+                    quad: Quad {
+                        page: slot.page,
+                        rect: Rect::from_min_size(min, Point::new(width, height)),
+                        uv: look.uv,
+                        color: look.color,
+                    },
+                });
+            }
+        }
+    }
+    // Stable, so equal orders keep tile and map order.
+    unsorted.sort_by_key(|quad| quad.order);
+    let quads: Vec<Quad> = unsorted.into_iter().map(|quad| quad.quad).collect();
+    let bounds = quads
+        .iter()
+        .fold(Rect::NOTHING, |bounds, quad| bounds.union(&quad.rect));
+    Chunk {
+        quads,
+        bounds,
+        version,
+    }
+}

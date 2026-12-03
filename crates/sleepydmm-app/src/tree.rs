@@ -1,0 +1,213 @@
+//! The environment panel: the atom type tree, as StrongDMM's (`cpenvironment`).
+//!
+//! It shows `/area`, `/turf`, `/obj` and `/mob`, each type with its icon. Typing in the filter box
+//! turns it into a flat list of paths containing the text. In visibility mode each type has a
+//! checkbox that hides it (and its subtypes) on the map; a partly checked box means some subtype
+//! is hidden.
+//!
+//! The tree is flattened into rows and drawn with `show_rows`, so only rows on screen are laid out.
+
+use std::collections::HashSet;
+
+use eframe::egui::{self, TextEdit};
+use sleepydmm_core::env::TypeId;
+use sleepydmm_core::view::Visibility;
+
+use crate::env_state::EnvState;
+
+const ROOTS: [&str; 4] = ["/area", "/turf", "/obj", "/mob"];
+const ICON: f32 = 16.0;
+const INDENT: f32 = 14.0;
+
+#[derive(Default)]
+pub struct EnvTree {
+    filter: String,
+    /// Checkbox mode: toggle visibility instead of showing icons.
+    pub visibility_mode: bool,
+    expanded: HashSet<TypeId>,
+    /// Rows of the tree as expanded now: type and depth. `None` when it must be rebuilt.
+    rows: Option<Vec<(TypeId, usize)>>,
+    /// Every type under the roots, in tree order, for filtering.
+    all: Option<Vec<TypeId>>,
+    /// The filter text the `filtered` rows are for.
+    filtered: Option<(String, Vec<TypeId>)>,
+}
+
+impl EnvTree {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &mut EnvState,
+        visibility: &mut Visibility,
+        selected: &mut Option<String>,
+    ) {
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.filter)
+                    .hint_text("Filter types")
+                    .desired_width(ui.available_width() - 56.0),
+            );
+            ui.toggle_value(&mut self.visibility_mode, "👁")
+                .on_hover_text("Visibility: check types to show on the map");
+            if ui.button("⊟").on_hover_text("Collapse all").clicked() {
+                self.expanded.clear();
+                self.rows = None;
+            }
+        });
+        ui.separator();
+
+        let filter = self.filter.trim().to_owned();
+        let row_height = ui.spacing().interact_size.y.max(ICON + 2.0);
+        if filter.is_empty() {
+            let rows = self.rows.get_or_insert_with(|| {
+                let mut rows = Vec::new();
+                for root in ROOTS {
+                    if let Some(id) = env.env.find(root) {
+                        flatten(env, &self.expanded, id, 0, &mut rows);
+                    }
+                }
+                rows
+            });
+            let rows = rows.clone();
+            egui::ScrollArea::both().auto_shrink(false).show_rows(
+                ui,
+                row_height,
+                rows.len(),
+                |ui, range| {
+                    for &(id, depth) in &rows[range] {
+                        self.row(ui, env, visibility, selected, id, depth, false);
+                    }
+                },
+            );
+        } else {
+            if self
+                .filtered
+                .as_ref()
+                .is_none_or(|(text, _)| *text != filter)
+            {
+                let all = self.all.get_or_insert_with(|| {
+                    let mut all = Vec::new();
+                    for root in ROOTS {
+                        if let Some(id) = env.env.find(root) {
+                            descendants(env, id, &mut all);
+                        }
+                    }
+                    all
+                });
+                let matches = all
+                    .iter()
+                    .copied()
+                    .filter(|&id| env.env.path(id).contains(filter.as_str()))
+                    .collect();
+                self.filtered = Some((filter, matches));
+            }
+            let rows = self
+                .filtered
+                .as_ref()
+                .map(|(_, rows)| rows.clone())
+                .unwrap_or_default();
+            ui.weak(format!("{} types", rows.len()));
+            egui::ScrollArea::both().auto_shrink(false).show_rows(
+                ui,
+                row_height,
+                rows.len(),
+                |ui, range| {
+                    for &id in &rows[range] {
+                        self.row(ui, env, visibility, selected, id, 0, true);
+                    }
+                },
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn row(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &mut EnvState,
+        visibility: &mut Visibility,
+        selected: &mut Option<String>,
+        id: TypeId,
+        depth: usize,
+        full_path: bool,
+    ) {
+        let path = env.env.path(id).to_owned();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(depth as f32 * INDENT);
+            let has_children = !env.env.children(id).is_empty();
+            if !full_path {
+                if has_children {
+                    let open = self.expanded.contains(&id);
+                    let arrow = if open { "⏷" } else { "⏵" };
+                    if ui
+                        .add(egui::Button::new(arrow).frame(false).small())
+                        .clicked()
+                    {
+                        self.toggle(id);
+                    }
+                } else {
+                    ui.add_space(ICON);
+                }
+            }
+            if self.visibility_mode {
+                let visible = visibility.is_visible(&path);
+                let partly = visible && visibility.has_hidden_subtype(&path);
+                let mut checked = visible && !partly;
+                let checkbox = egui::Checkbox::without_text(&mut checked).indeterminate(partly);
+                if ui.add(checkbox).changed() {
+                    visibility.toggle(&path);
+                }
+            } else {
+                match env.type_icon(ui.ctx(), &path, ICON) {
+                    Some(image) => {
+                        ui.add(image);
+                    }
+                    None => ui.add_space(ICON),
+                }
+            }
+            let text = if full_path {
+                path.clone()
+            } else {
+                env.env.name(id).to_owned()
+            };
+            let is_selected = selected.as_deref() == Some(path.as_str());
+            let label = ui.selectable_label(is_selected, text);
+            if label.clicked() {
+                *selected = Some(path.clone());
+            }
+            if label.double_clicked() && has_children && !full_path {
+                self.toggle(id);
+            }
+        });
+    }
+
+    fn toggle(&mut self, id: TypeId) {
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
+        self.rows = None;
+    }
+}
+
+fn flatten(
+    env: &EnvState,
+    expanded: &HashSet<TypeId>,
+    id: TypeId,
+    depth: usize,
+    rows: &mut Vec<(TypeId, usize)>,
+) {
+    rows.push((id, depth));
+    if expanded.contains(&id) {
+        for &child in env.env.children(id) {
+            flatten(env, expanded, child, depth + 1, rows);
+        }
+    }
+}
+
+fn descendants(env: &EnvState, id: TypeId, out: &mut Vec<TypeId>) {
+    out.push(id);
+    for &child in env.env.children(id) {
+        descendants(env, child, out);
+    }
+}
