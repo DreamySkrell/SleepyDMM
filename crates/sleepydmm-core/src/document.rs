@@ -1,0 +1,409 @@
+//! An open map with its undo history.
+
+use std::path::{Path, PathBuf};
+
+use sleepydmm_map::{Changes, EditError, GridMap, MapError, Transaction};
+
+/// One undo (or redo) step: the transaction that reverses it, and a name for menus.
+#[derive(Clone, Debug)]
+struct Step {
+    /// Identifies the map state this step leads back to from. Used to tell whether the map
+    /// differs from the saved file.
+    id: u64,
+    name: String,
+    inverse: Transaction,
+}
+
+/// An open map: the map, the file it came from, and undo/redo history.
+///
+/// Every change goes through [`apply`](Document::apply) (one undo step per call) or through
+/// [`begin`](Document::begin), [`edit`](Document::edit) and [`commit`](Document::commit), which
+/// apply changes immediately but make one undo step of all of them. The latter is for tools that
+/// change the map while the mouse is dragged and finish on release, as StrongDMM does.
+#[derive(Debug)]
+pub struct Document {
+    map: GridMap,
+    path: Option<PathBuf>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    pending: Option<Step>,
+    next_id: u64,
+    /// The state id of the map when it was last loaded or saved. `None` if that state can no
+    /// longer be reached by undo/redo.
+    saved_state: Option<u64>,
+}
+
+impl Document {
+    /// A document for a map that has no file yet.
+    pub fn new(map: GridMap) -> Document {
+        Document {
+            map,
+            path: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            pending: None,
+            next_id: 1,
+            saved_state: Some(0),
+        }
+    }
+
+    pub fn open(path: &Path) -> Result<Document, MapError> {
+        let mut doc = Document::new(GridMap::from_file(path)?);
+        doc.path = Some(path.to_owned());
+        Ok(doc)
+    }
+
+    pub fn map(&self) -> &GridMap {
+        &self.map
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Saves to the document's file. Panics if it has none; use [`save_as`](Document::save_as).
+    pub fn save(&mut self) -> Result<(), MapError> {
+        let path = self
+            .path
+            .clone()
+            .expect("document has no file; use save_as");
+        self.save_as(&path)
+    }
+
+    /// Saves to `path`, which becomes the document's file. Commits an edit in progress first.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), MapError> {
+        self.commit();
+        self.map.save(path)?;
+        self.path = Some(path.to_owned());
+        self.saved_state = Some(self.state());
+        Ok(())
+    }
+
+    /// True if the map differs from its file (or, for a new map, has been edited).
+    pub fn is_modified(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| !p.inverse.is_empty())
+            || self.saved_state != Some(self.state())
+    }
+
+    /// Applies a transaction as one undo step named `name`. A transaction that changes nothing
+    /// adds no step. Commits an edit in progress first.
+    pub fn apply(&mut self, name: &str, transaction: Transaction) -> Result<Changes, EditError> {
+        self.commit();
+        let applied = self.map.apply(transaction)?;
+        if !applied.inverse.is_empty() {
+            let id = self.new_id();
+            self.push_undo(Step {
+                id,
+                name: name.to_owned(),
+                inverse: applied.inverse,
+            });
+        }
+        Ok(applied.changes)
+    }
+
+    /// Starts an edit that will become one undo step named `name`. Commits an edit in progress.
+    pub fn begin(&mut self, name: &str) {
+        self.commit();
+        let id = self.new_id();
+        self.pending = Some(Step {
+            id,
+            name: name.to_owned(),
+            inverse: Transaction::new(),
+        });
+    }
+
+    /// True while an edit started by [`begin`](Document::begin) is in progress.
+    pub fn is_editing(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Applies a transaction now, as part of the edit in progress. Panics if there is none.
+    pub fn edit(&mut self, transaction: Transaction) -> Result<Changes, EditError> {
+        assert!(self.pending.is_some(), "edit() without begin()");
+        let applied = self.map.apply(transaction)?;
+        let pending = self.pending.as_mut().expect("checked above");
+        // Later changes are undone first.
+        pending.inverse = applied.inverse.then(std::mem::take(&mut pending.inverse));
+        Ok(applied.changes)
+    }
+
+    /// Ends the edit in progress, making it one undo step if it changed anything.
+    /// Returns true if a step was added.
+    pub fn commit(&mut self) -> bool {
+        match self.pending.take() {
+            Some(step) if !step.inverse.is_empty() => {
+                self.push_undo(step);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Ends the edit in progress and reverts everything it changed.
+    pub fn cancel(&mut self) -> Changes {
+        match self.pending.take() {
+            Some(step) => self.revert(step.inverse),
+            None => Changes::default(),
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty() || self.pending.as_ref().is_some_and(|p| !p.inverse.is_empty())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.pending.is_none() && !self.redo.is_empty()
+    }
+
+    /// Name of the step [`undo`](Document::undo) would undo.
+    pub fn undo_name(&self) -> Option<&str> {
+        match &self.pending {
+            Some(p) if !p.inverse.is_empty() => Some(&p.name),
+            _ => self.undo.last().map(|s| s.name.as_str()),
+        }
+    }
+
+    /// Name of the step [`redo`](Document::redo) would redo.
+    pub fn redo_name(&self) -> Option<&str> {
+        self.redo.last().map(|s| s.name.as_str())
+    }
+
+    /// Undoes the last step (committing an edit in progress first). `None` if there is nothing
+    /// to undo.
+    pub fn undo(&mut self) -> Option<Changes> {
+        self.commit();
+        let step = self.undo.pop()?;
+        let applied = self
+            .map
+            .apply(step.inverse)
+            .expect("an undo step applies to the state it was made from");
+        self.redo.push(Step {
+            id: step.id,
+            name: step.name,
+            inverse: applied.inverse,
+        });
+        Some(applied.changes)
+    }
+
+    /// Redoes the last undone step. `None` if there is nothing to redo.
+    pub fn redo(&mut self) -> Option<Changes> {
+        self.commit();
+        let step = self.redo.pop()?;
+        let applied = self
+            .map
+            .apply(step.inverse)
+            .expect("a redo step applies to the state it was undone from");
+        self.undo.push(Step {
+            id: step.id,
+            name: step.name,
+            inverse: applied.inverse,
+        });
+        Some(applied.changes)
+    }
+
+    /// The id of the current map state: that of the last undo step, 0 for the state on loading.
+    fn state(&self) -> u64 {
+        self.undo.last().map_or(0, |s| s.id)
+    }
+
+    fn new_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn push_undo(&mut self, step: Step) {
+        // A new step makes the redo steps unreachable; if the saved state was among them, no
+        // undo/redo can get back to it.
+        if self
+            .saved_state
+            .is_some_and(|saved| self.redo.iter().any(|s| s.id == saved))
+        {
+            self.saved_state = None;
+        }
+        self.redo.clear();
+        self.undo.push(step);
+    }
+
+    fn revert(&mut self, inverse: Transaction) -> Changes {
+        self.map
+            .apply(inverse)
+            .expect("an inverse applies to the state it was made from")
+            .changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sleepydmm_map::{Coord3, Prefab};
+
+    fn prefabs(paths: &[&str]) -> Vec<Prefab> {
+        paths.iter().map(|&p| Prefab::from_path(p)).collect()
+    }
+
+    fn doc() -> Document {
+        Document::new(GridMap::new(
+            Coord3::new(3, 3, 1),
+            prefabs(&["/turf/floor", "/area/hall"]),
+        ))
+    }
+
+    fn set(coord: Coord3, path: &str) -> Transaction {
+        let mut tx = Transaction::new();
+        tx.set_tile(coord, prefabs(&[path, "/area/hall"]));
+        tx
+    }
+
+    fn turf_at(doc: &Document, coord: Coord3) -> &str {
+        &doc.map().grid().get(coord).unwrap().prefabs[0].path
+    }
+
+    const A: Coord3 = Coord3 { x: 1, y: 1, z: 1 };
+    const B: Coord3 = Coord3 { x: 2, y: 1, z: 1 };
+
+    #[test]
+    fn undo_and_redo_restore_states() {
+        let mut doc = doc();
+        doc.apply("first", set(A, "/turf/wall")).unwrap();
+        doc.apply("second", set(A, "/turf/space")).unwrap();
+        assert_eq!(doc.undo_name(), Some("second"));
+
+        let changes = doc.undo().unwrap();
+        assert_eq!(changes.tiles, vec![A]);
+        assert_eq!(turf_at(&doc, A), "/turf/wall");
+        doc.undo().unwrap();
+        assert_eq!(turf_at(&doc, A), "/turf/floor");
+        assert!(doc.undo().is_none());
+
+        assert_eq!(doc.redo_name(), Some("first"));
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        assert_eq!(turf_at(&doc, A), "/turf/space");
+        assert!(doc.redo().is_none());
+    }
+
+    #[test]
+    fn new_edit_clears_redo() {
+        let mut doc = doc();
+        doc.apply("first", set(A, "/turf/wall")).unwrap();
+        doc.undo();
+        assert!(doc.can_redo());
+        doc.apply("other", set(B, "/turf/wall")).unwrap();
+        assert!(!doc.can_redo());
+    }
+
+    #[test]
+    fn edits_that_change_nothing_add_no_step() {
+        let mut doc = doc();
+        doc.apply("noop", set(A, "/turf/floor")).unwrap();
+        assert!(!doc.can_undo());
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn failed_apply_changes_nothing() {
+        let mut doc = doc();
+        let bad = set(Coord3::new(9, 9, 9), "/turf/wall");
+        assert!(doc.apply("bad", bad).is_err());
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step() {
+        let mut doc = doc();
+        doc.begin("paint");
+        doc.edit(set(A, "/turf/wall")).unwrap();
+        doc.edit(set(B, "/turf/wall")).unwrap();
+        doc.edit(set(A, "/turf/space")).unwrap();
+        assert_eq!(turf_at(&doc, A), "/turf/space");
+        assert!(doc.is_modified());
+        assert_eq!(doc.undo_name(), Some("paint"));
+        assert!(doc.commit());
+
+        doc.undo().unwrap();
+        assert_eq!(turf_at(&doc, A), "/turf/floor");
+        assert_eq!(turf_at(&doc, B), "/turf/floor");
+        doc.redo().unwrap();
+        assert_eq!(turf_at(&doc, A), "/turf/space");
+        assert_eq!(turf_at(&doc, B), "/turf/wall");
+    }
+
+    #[test]
+    fn undo_during_a_drag_commits_it_first() {
+        let mut doc = doc();
+        doc.apply("first", set(B, "/turf/wall")).unwrap();
+        doc.begin("paint");
+        doc.edit(set(A, "/turf/wall")).unwrap();
+        doc.undo().unwrap();
+        assert!(!doc.is_editing());
+        assert_eq!(turf_at(&doc, A), "/turf/floor");
+        assert_eq!(turf_at(&doc, B), "/turf/wall");
+    }
+
+    #[test]
+    fn cancel_reverts_the_drag() {
+        let mut doc = doc();
+        doc.begin("paint");
+        doc.edit(set(A, "/turf/wall")).unwrap();
+        doc.edit(set(B, "/turf/wall")).unwrap();
+        let changes = doc.cancel();
+        assert_eq!(changes.tiles.len(), 2);
+        assert_eq!(turf_at(&doc, A), "/turf/floor");
+        assert!(!doc.can_undo());
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn empty_drag_adds_no_step() {
+        let mut doc = doc();
+        doc.begin("paint");
+        assert!(!doc.commit());
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn modified_tracks_the_saved_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.dmm");
+        let mut doc = doc();
+        assert!(!doc.is_modified());
+
+        doc.apply("first", set(A, "/turf/wall")).unwrap();
+        assert!(doc.is_modified());
+        doc.save_as(&path).unwrap();
+        assert!(!doc.is_modified());
+
+        doc.apply("second", set(B, "/turf/wall")).unwrap();
+        assert!(doc.is_modified());
+        doc.undo();
+        assert!(!doc.is_modified(), "back at the saved state");
+        doc.undo();
+        assert!(doc.is_modified());
+        doc.redo();
+        assert!(!doc.is_modified());
+
+        // Undo past the save, then make a new edit: the saved state is gone for good.
+        doc.undo();
+        doc.apply("other", set(B, "/turf/space")).unwrap();
+        assert!(doc.is_modified());
+        doc.undo();
+        assert!(doc.is_modified());
+    }
+
+    #[test]
+    fn open_and_save_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.dmm");
+        let mut doc = doc();
+        doc.apply("edit", set(A, "/turf/wall")).unwrap();
+        doc.save_as(&path).unwrap();
+
+        let mut reopened = Document::open(&path).unwrap();
+        assert_eq!(reopened.path(), Some(path.as_path()));
+        assert_eq!(turf_at(&reopened, A), "/turf/wall");
+        reopened.apply("edit", set(B, "/turf/wall")).unwrap();
+        reopened.save().unwrap();
+        assert!(!reopened.is_modified());
+    }
+}

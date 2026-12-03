@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use eyre::WrapErr;
+use clap::{Args, Parser, Subcommand};
+use eyre::{WrapErr, bail};
+use sleepydmm_core::bulk::{self, BulkError};
 use sleepydmm_map::roundtrip::{RoundtripReport, roundtrip_file};
+use sleepydmm_map::{Constant, GridMap, Prefab, Transaction, TypeFilter, diff_maps, parse_value};
 
 #[derive(Parser)]
 #[command(name = "sleepydmm", version, about = "SleepyDMM command-line tool")]
@@ -32,6 +34,84 @@ enum Command {
         /// The .dme file.
         dme: PathBuf,
     },
+    /// Set a var on every instance of a type.
+    SetVar {
+        #[command(flatten)]
+        target: Target,
+        /// Var name.
+        #[arg(long = "var")]
+        name: String,
+        /// The value, written as in a map file: 5, null, list(1, 2), "text" (with its quotes;
+        /// Windows PowerShell drops them unless written as '\"text\"', so prefer --string).
+        #[arg(long, allow_hyphen_values = true, required_unless_present = "string")]
+        value: Option<String>,
+        /// A string value, taken literally (no quotes needed). Note that Windows PowerShell 5.1
+        /// also drops double quotes inside the text; write them as \" there.
+        #[arg(long, allow_hyphen_values = true, conflicts_with = "value")]
+        string: Option<String>,
+    },
+    /// Remove a var from every instance of a type, so it takes the type's default value.
+    RemoveVar {
+        #[command(flatten)]
+        target: Target,
+        /// Var name.
+        #[arg(long = "var")]
+        name: String,
+    },
+    /// Change every instance of a type to another type, in place.
+    Replace {
+        #[command(flatten)]
+        target: Target,
+        /// The new type path. Must be the same kind of atom (movable, turf or area).
+        #[arg(long)]
+        to: String,
+        /// Drop the instances' vars instead of keeping them.
+        #[arg(long)]
+        drop_vars: bool,
+    },
+    /// Delete every instance of a type.
+    Delete {
+        #[command(flatten)]
+        target: Target,
+        /// The turf or area to put on tiles that lose their turf or area. Required when deleting
+        /// turfs or areas.
+        #[arg(long = "with")]
+        replacement: Option<String>,
+    },
+    /// Compare two maps tile by tile (keys are ignored). Exits with 1 if they differ.
+    Diff {
+        before: PathBuf,
+        after: PathBuf,
+        /// Show at most this many changed tiles.
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+}
+
+/// The maps and atoms an edit command works on.
+#[derive(Args)]
+struct Target {
+    /// A .dmm file, or a directory to search for .dmm files (*.mapmanipout.dmm is skipped).
+    path: PathBuf,
+    /// The type path to match, e.g. /obj/item/device.
+    #[arg(long = "type", short = 't')]
+    type_path: String,
+    /// Also match subtypes of the type.
+    #[arg(long)]
+    subtypes: bool,
+    /// Print the tile-by-tile changes instead of writing the maps.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+impl Target {
+    fn filter(&self) -> eyre::Result<TypeFilter> {
+        check_type_path(&self.type_path)?;
+        Ok(TypeFilter {
+            path: self.type_path.clone(),
+            subtypes: self.subtypes,
+        })
+    }
 }
 
 fn main() -> eyre::Result<ExitCode> {
@@ -42,7 +122,152 @@ fn main() -> eyre::Result<ExitCode> {
             verbose,
         } => roundtrip(&path, write, verbose),
         Command::EnvInfo { dme } => env_info(&dme),
+        Command::SetVar {
+            target,
+            name,
+            value,
+            string,
+        } => {
+            let filter = target.filter()?;
+            let value = match (value, string) {
+                (_, Some(text)) => string_value(&text),
+                (Some(value), None) => parse_value(&value)?,
+                (None, None) => unreachable!("clap requires one of them"),
+            };
+            edit_maps(&target, |map| {
+                Ok(bulk::set_var(map, &filter, &name, &value))
+            })
+        }
+        Command::RemoveVar { target, name } => {
+            let filter = target.filter()?;
+            edit_maps(&target, |map| Ok(bulk::remove_var(map, &filter, &name)))
+        }
+        Command::Replace {
+            target,
+            to,
+            drop_vars,
+        } => {
+            let filter = target.filter()?;
+            check_type_path(&to)?;
+            edit_maps(&target, |map| {
+                bulk::replace_type(map, &filter, &to, !drop_vars)
+            })
+        }
+        Command::Delete {
+            target,
+            replacement,
+        } => {
+            let filter = target.filter()?;
+            let replacement = match replacement {
+                Some(path) => {
+                    check_type_path(&path)?;
+                    Some(Prefab::from_path(path))
+                }
+                None => None,
+            };
+            edit_maps(&target, |map| {
+                bulk::delete_type(map, &filter, replacement.as_ref())
+            })
+        }
+        Command::Diff {
+            before,
+            after,
+            limit,
+        } => diff(&before, &after, limit),
     }
+}
+
+/// A string var value with exactly this text. Map files store strings with their escapes, so `\`
+/// and `"` are escaped.
+fn string_value(text: &str) -> Constant {
+    Constant::string(text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn check_type_path(path: &str) -> eyre::Result<()> {
+    if !path.starts_with('/') || path.contains(char::is_whitespace) {
+        bail!("`{path}` is not a type path (it should look like /obj/item)");
+    }
+    Ok(())
+}
+
+/// Applies an edit to every map of the target. Nothing is written if any map fails, so a
+/// directory is never left half edited.
+fn edit_maps(
+    target: &Target,
+    build: impl Fn(&GridMap) -> Result<Transaction, BulkError>,
+) -> eyre::Result<ExitCode> {
+    let maps = find_maps(&target.path)?;
+    let mut to_write: Vec<(&Path, String)> = Vec::new();
+    let mut errors = Vec::new();
+    let mut tiles_changed = 0;
+
+    for path in &maps {
+        let result = (|| -> eyre::Result<Option<(usize, String)>> {
+            let mut map = GridMap::from_file(path)?;
+            let before = target.dry_run.then(|| map.clone());
+            let applied = map.apply(build(&map)?)?;
+            if applied.changes.is_empty() {
+                return Ok(None);
+            }
+            if let Some(before) = before {
+                print!("{}", diff_maps(&before, &map));
+            }
+            Ok(Some((applied.changes.tiles.len(), map.to_tgm_string()?)))
+        })();
+        match result {
+            Ok(Some((tiles, text))) => {
+                println!("{tiles:>6} tiles  {}", path.display());
+                tiles_changed += tiles;
+                to_write.push((path, text));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                println!("ERROR  {}: {e}", path.display());
+                errors.push(path);
+            }
+        }
+    }
+
+    println!();
+    println!(
+        "{} maps: {} changed ({tiles_changed} tiles), {} failed",
+        maps.len(),
+        to_write.len(),
+        errors.len()
+    );
+    if !errors.is_empty() {
+        println!("Nothing was written.");
+        return Ok(ExitCode::FAILURE);
+    }
+    if target.dry_run {
+        println!("Dry run: nothing was written.");
+    } else {
+        for (path, text) in &to_write {
+            std::fs::write(path, text).wrap_err_with(|| format!("writing {}", path.display()))?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn diff(before: &Path, after: &Path, limit: usize) -> eyre::Result<ExitCode> {
+    let old = GridMap::from_file(before)?;
+    let new = GridMap::from_file(after)?;
+    let diff = diff_maps(&old, &new);
+    if diff.is_empty() {
+        println!("no differences");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if diff.size_before != diff.size_after {
+        println!("size {} -> {}", diff.size_before, diff.size_after);
+    }
+    for tile in diff.tiles.iter().take(limit) {
+        print!("{tile}");
+    }
+    if diff.tiles.len() > limit {
+        println!("... and {} more tiles", diff.tiles.len() - limit);
+    }
+    println!("{} tiles differ", diff.tiles.len());
+    Ok(ExitCode::from(1))
 }
 
 fn roundtrip(path: &Path, write: bool, verbose: bool) -> eyre::Result<ExitCode> {
@@ -153,4 +378,24 @@ fn env_info(dme: &Path) -> eyre::Result<ExitCode> {
         stats.types, stats.areas, stats.turfs, stats.objs, stats.mobs
     );
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_values_are_escaped_and_read_back() {
+        let value = string_value(r#"say "hi" \o/"#);
+        assert_eq!(value, Constant::string(r#"say \"hi\" \\o/"#));
+        let written = sleepydmm_map::format_value(&value);
+        assert_eq!(parse_value(&written).unwrap(), value);
+    }
+
+    #[test]
+    fn type_paths_are_checked() {
+        assert!(check_type_path("/obj/item").is_ok());
+        assert!(check_type_path("obj/item").is_err());
+        assert!(check_type_path("C:/Program Files/Git/obj").is_err());
+    }
 }

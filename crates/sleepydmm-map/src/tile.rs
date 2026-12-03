@@ -5,7 +5,7 @@
 
 use dmm_tools::dmm::{Coord3, Prefab};
 
-use crate::TileKey;
+use crate::{AtomKind, TileKey, atom_kind};
 
 /// One tile of a map: the prefabs on it, and the key it had in the file it came from.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,34 +27,43 @@ impl Tile {
 
     /// The first `/area` on the tile.
     pub fn get_area(&self) -> Option<&Prefab> {
-        self.prefabs.iter().find(|p| p.path.starts_with("/area/"))
+        self.prefabs
+            .iter()
+            .find(|p| atom_kind(&p.path) == AtomKind::Area)
     }
 
     /// Removes and returns the first `/area` on the tile; any other areas are removed too.
     pub fn remove_area(&mut self) -> Option<Prefab> {
         let area = self.get_area().cloned();
         if area.is_some() {
-            self.prefabs.retain(|p| !p.path.starts_with("/area/"));
+            self.prefabs
+                .retain(|p| atom_kind(&p.path) != AtomKind::Area);
         }
         area
     }
 
     /// The first `/turf` on the tile.
     pub fn get_turf(&self) -> Option<&Prefab> {
-        self.prefabs.iter().find(|p| p.path.starts_with("/turf/"))
+        self.prefabs
+            .iter()
+            .find(|p| atom_kind(&p.path) == AtomKind::Turf)
     }
 
     /// Removes and returns the first `/turf` on the tile; any other turfs are removed too.
     pub fn remove_turf(&mut self) -> Option<Prefab> {
         let turf = self.get_turf().cloned();
         if turf.is_some() {
-            self.prefabs.retain(|p| !p.path.starts_with("/turf/"));
+            self.prefabs
+                .retain(|p| atom_kind(&p.path) != AtomKind::Turf);
         }
         turf
     }
 }
 
 /// A flat grid of tiles addressed by 1-based `Coord3`, matching in-game and StrongDMM coordinates.
+///
+/// Outside this crate a grid can be built but not changed; a map's grid changes only through
+/// [`GridMap::apply`](crate::GridMap::apply).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileGrid {
     size: Coord3,
@@ -73,6 +82,15 @@ impl TileGrid {
             size,
             tiles: vec![tile; len],
         }
+    }
+
+    /// A grid of the given size with `tile(coord)` at each coordinate.
+    pub fn from_fn(size: Coord3, mut tile: impl FnMut(Coord3) -> Tile) -> TileGrid {
+        let mut grid = TileGrid::new(size, Tile::default());
+        for (i, slot) in grid.tiles.iter_mut().enumerate() {
+            *slot = tile(coord_at(size, i));
+        }
+        grid
     }
 
     /// The map size: x and y dimensions and the number of z-levels.
@@ -104,28 +122,15 @@ impl TileGrid {
     }
 
     pub fn coord_of(&self, index: usize) -> Coord3 {
-        let index = index as i32;
-        Coord3::new(
-            index % self.size.x + 1,
-            (index / self.size.x) % self.size.y + 1,
-            index / (self.size.x * self.size.y) + 1,
-        )
+        coord_at(self.size, index)
     }
 
     pub fn get(&self, coord: Coord3) -> Option<&Tile> {
         self.index_of(coord).map(|i| &self.tiles[i])
     }
 
-    pub fn get_mut(&mut self, coord: Coord3) -> Option<&mut Tile> {
+    pub(crate) fn get_mut(&mut self, coord: Coord3) -> Option<&mut Tile> {
         self.index_of(coord).map(|i| &mut self.tiles[i])
-    }
-
-    /// Replaces the tile at `coord`, returning the old one. Panics if `coord` is out of bounds.
-    pub fn set(&mut self, coord: Coord3, tile: Tile) -> Tile {
-        let index = self
-            .index_of(coord)
-            .unwrap_or_else(|| panic!("{coord} is outside the map ({})", self.size));
-        std::mem::replace(&mut self.tiles[index], tile)
     }
 
     /// All tiles with their coordinates, in index order.
@@ -141,9 +146,18 @@ impl TileGrid {
         &self.tiles
     }
 
-    pub fn tiles_mut(&mut self) -> &mut [Tile] {
+    pub(crate) fn tiles_mut(&mut self) -> &mut [Tile] {
         &mut self.tiles
     }
+}
+
+fn coord_at(size: Coord3, index: usize) -> Coord3 {
+    let index = index as i32;
+    Coord3::new(
+        index % size.x + 1,
+        (index / size.x) % size.y + 1,
+        index / (size.x * size.y) + 1,
+    )
 }
 
 #[cfg(test)]
@@ -175,13 +189,17 @@ mod tests {
     }
 
     #[test]
-    fn set_returns_old_tile() {
-        let mut grid = grid();
-        let coord = Coord3::new(2, 3, 2);
-        let tile = Tile::new(vec![Prefab::from_path("/turf/floor")]);
-        let old = grid.set(coord, tile.clone());
-        assert_eq!(old, Tile::default());
-        assert_eq!(grid.get(coord), Some(&tile));
+    fn from_fn_puts_each_tile_at_its_coordinate() {
+        let grid = TileGrid::from_fn(Coord3::new(2, 3, 2), |c| {
+            Tile::new(vec![Prefab::from_path(format!(
+                "/obj/t{}{}{}",
+                c.x, c.y, c.z
+            ))])
+        });
+        for (coord, tile) in grid.iter() {
+            let expected = format!("/obj/t{}{}{}", coord.x, coord.y, coord.z);
+            assert_eq!(tile.prefabs[0].path, expected);
+        }
     }
 
     #[test]

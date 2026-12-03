@@ -25,9 +25,12 @@ impl LineEnding {
 ///
 /// Unlike SpacemanDMM's `dmm::Map` (a key dictionary plus a grid of keys), each tile holds its
 /// prefabs directly, so tiles can be edited independently.
+///
+/// The grid can only be changed by applying a [`Transaction`](crate::Transaction) with
+/// [`GridMap::apply`], so every edit can be undone.
 #[derive(Clone, Debug)]
 pub struct GridMap {
-    pub grid: TileGrid,
+    pub(crate) grid: TileGrid,
     /// Key length of the source file. Saving never shrinks it, because shrinking rewrites every
     /// key in the file.
     pub key_length: u8,
@@ -42,13 +45,22 @@ pub struct GridMap {
 impl GridMap {
     /// A new map of the given size where every tile has `prefabs`.
     pub fn new(size: Coord3, prefabs: Vec<Prefab>) -> GridMap {
+        GridMap::from_grid(TileGrid::new(size, Tile::new(prefabs)))
+    }
+
+    /// A map with the given tiles and no source file.
+    pub fn from_grid(grid: TileGrid) -> GridMap {
         GridMap {
-            grid: TileGrid::new(size, Tile::new(prefabs)),
+            grid,
             key_length: 1,
             source_dictionary: BTreeMap::new(),
             line_ending: LineEnding::Lf,
             value_spellings: ValueSpellings::default(),
         }
+    }
+
+    pub fn grid(&self) -> &TileGrid {
+        &self.grid
     }
 
     pub fn size(&self) -> Coord3 {

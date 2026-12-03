@@ -82,7 +82,7 @@ pub fn roundtrip_file(path: &Path) -> Result<(RoundtripReport, String), MapError
         .take(SAMPLE_LINES)
         .map(|&coord| {
             let show = |m: &GridMap| {
-                let prefabs = &m.grid.get(coord).expect("coord in both maps").prefabs;
+                let prefabs = &m.grid().get(coord).expect("coord in both maps").prefabs;
                 prefabs
                     .iter()
                     .map(|p| p.to_string())
@@ -100,7 +100,7 @@ pub fn roundtrip_file(path: &Path) -> Result<(RoundtripReport, String), MapError
         .collect();
 
     let report = RoundtripReport {
-        tiles: map.grid.len(),
+        tiles: map.grid().len(),
         keys_before: map.source_dictionary.len(),
         keys_after: keys.dictionary.len(),
         key_length_before: map.key_length,

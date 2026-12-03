@@ -39,6 +39,10 @@ Update it when a decision changes or a roadmap item is done.
 | GPL-3.0 | SpacemanDMM and StrongDMM are GPL-3.0. |
 | Map model = grid of tiles that remember their original key | Gives minimal diffs. Taken from Aurora's mapmanip (see below). |
 | Every edit is a data value (`Op`) | One code path for UI, undo/redo, CLI, scripts and tests. |
+| `Op` and `apply` live in `sleepydmm-map`; grid mutation is private to it | The compiler enforces that maps change only through ops. Undo history and tools stay in core. |
+| Few primitive ops: `SetTile`, `Resize`, `SetGrid` | Finer edits (add a prefab, set a var) build a new prefab list and use `SetTile`. Fewer inverses to get wrong; StrongDMM's undo is per-tile before/after too. |
+| A tile's original key belongs to its location | As in StrongDMM and mapmerge2. Edits never move or change it; resize keeps it for tiles that stay. |
+| New keys come from a hash of the tile's contents | Spread out like StrongDMM's and mapmerge2's random keys (fewer merge collisions), but deterministic, and two branches adding the same contents pick the same key. |
 | Selection is a set of tiles, not a rectangle | Selecting a room by its walls is then just a flood fill. |
 | Map diffs compare tiles, not keys | Key numbering is irrelevant to what changed. |
 | Codebase rules in config files; `configs/aurora.toml` is committed | Walls, pipe/cable types, decal types etc. differ per codebase. |
@@ -50,12 +54,13 @@ Cargo workspace, every crate under `crates/`:
 ```
 crates/
   sleepydmm-map    Map model (TileGrid of Tiles), load/save via SpacemanDMM dmm-tools,
-                   key handling, tile-based diff. No UI and no codebase knowledge.
+                   key handling, Ops/Transactions and apply, tile-based diff, type-path
+                   filters. No UI and no codebase knowledge.
   sleepydmm-env    Loads a .dme with dreammaker: atom type tree, vars, icon lookups,
                    .dmi loading. Loads codebase config.
-  sleepydmm-core   Editor state without UI: open maps, Ops, transactions, undo/redo,
-                   selection, tools (place/fill/pick/delete...), visibility filters,
-                   building the per-tile draw list.
+  sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, bulk
+                   edits by type, selection, tools (place/fill/pick/delete...),
+                   visibility filters, building the per-tile draw list.
   sleepydmm-cli    Command-line front end for scripting (roundtrip, set-var, replace, diff...).
   sleepydmm-app    eframe GUI.
 configs/
@@ -73,7 +78,13 @@ author is this project's author, and it was copied in with permission.
 - `Tile { key_suggestion: Option<TileKey>, prefabs: Vec<dmm::Prefab> }`: a tile's contents plus
   the key it had when loaded. `TileKey` is our own key index type, because `dmm::Key` is opaque.
 - `TileGrid`: a flat `Vec<Tile>` indexed by 1-based `Coord3` (matching in-game and StrongDMM
-  coordinates). Out-of-bounds coordinates return `None` rather than wrapping.
+  coordinates). Out-of-bounds coordinates return `None` rather than wrapping. Outside the crate it
+  can be built (`new`, `from_fn`) but not changed.
+- A tile's prefabs are kept in map order: movables, then the turf, then the area (`AtomKind`).
+  StrongDMM sorts tiles this way on save and mapmerge2 enforces it; edits keep the order
+  (`insert_prefab`), but saving never re-sorts, so unchanged maps stay byte-identical.
+- A tile never has an empty prefab list: SpacemanDMM reads `()` as one prefab with an empty path.
+  `apply` rejects such edits and saving refuses such maps.
 - `GridMap`: the grid plus what saving needs from the source file: key length, source dictionary,
   line ending and value spellings. `GridMap::from_file` loads through SpacemanDMM's `dmm::Map`.
 
@@ -83,17 +94,29 @@ Goal: no functional change, and the smallest possible diff.
 
 Result: all 351 Aurora maps load and save **byte-identical**.
 
-**Keys** (`assign_keys`). Tiles are visited in index order, so the result is deterministic:
+**Keys** (`assign_keys`). Matches StrongDMM's save (`dmmsave/save_process.go`) and Aurora's
+mapmerge2 (`tools/mapmerge2/mapmerge.py`, run by the pre-commit hook), which follow nearly the same
+rules. Each pass visits tiles in index order, so the result is deterministic:
 1. A tile whose prefabs still match the source dictionary's entry for its key keeps that key.
-   Duplicate dictionary entries (same prefabs under two keys) are kept as they are.
-2. Otherwise it reuses a key that already has exactly its prefabs.
-3. Otherwise it claims its own suggested key if no one has it yet. So when the only tile using a key
-   is edited, the key keeps its name and only its dictionary entry changes.
-4. Otherwise it gets the lowest free key.
+   Duplicate dictionary entries (same prefabs under two keys) are kept as they are. (StrongDMM keeps
+   one of them at random; keeping both is a smaller diff.)
+2. Otherwise, if its prefabs are already used under some key, or match any entry of the source
+   dictionary, even one no tile uses any more, it reuses that key (the lowest one for duplicates).
+   So swapping two tiles changes only two grid lines.
+3. Otherwise it claims its location's original key if no one has it yet. So when the only tile using
+   a key is edited, the key keeps its name and only its dictionary entry changes. This runs after
+   pass 2 for all tiles, so new contents never take a key that old contents elsewhere still need.
+4. Otherwise it gets a new key: a stable (FNV-1a) hash of its prefabs picks a starting key among the
+   keys of the current length, then the next free one (`new_key_for`). StrongDMM and mapmerge2
+   pick at random; the hash spreads keys the same way but is reproducible. If a developer has
+   mapmerge2's pre-commit hook installed, it re-picks new keys at random anyway.
 5. Keys no tile uses are dropped.
 
 Mapmanip's original `to_dict_map` gave a key to the first tile in grid order that claimed it. If an
 edited tile came first, every unchanged tile sharing that key got renamed. Steps 1–3 fix this.
+
+Not done: StrongDMM's optional "sanitize variables" (drop instance vars equal to the type's
+default) needs the loaded codebase; see stage 4.
 
 **Key length** never shrinks below the source file's. SpacemanDMM's `adjust_key_length` would shrink
 it, rewriting every key in a small map with 3-character keys, and its `key_length` is private. This
@@ -133,11 +156,33 @@ To verify: compare the key rules with StrongDMM's save code, and match it where 
 
 ### Operations and undo
 
-- An `Op` is a small atomic change, e.g. set a tile's prefab list, insert or remove a prefab at an
-  index, set or remove an instance var, resize the map.
-- Applying an `Op` returns its inverse. A `Transaction` is a list of ops and is one undo step.
+- Ops (`sleepydmm-map`, `edit.rs`): `SetTile { coord, prefabs }` (the tile keeps its original key),
+  `Resize { size, fill }` (coordinates stay put; the map grows or shrinks at the top, right and last
+  z-levels; new tiles get `fill`) and `SetGrid` (replace the whole grid; the inverse of a resize).
+  Finer edits build a new prefab list and use `SetTile`.
+- A `Transaction` is a list of ops. `GridMap::apply` checks every op first (bounds against the size
+  each op will see, valid sizes, no empty tiles), so a failed transaction changes nothing. It returns
+  the inverse transaction and what changed (tiles, or the whole map). Ops that change nothing are
+  skipped and leave nothing in the inverse.
+- `Document` (`sleepydmm-core`) is an open map with undo and redo stacks. `apply(name, tx)` is one
+  undo step. For tools that edit while the mouse is dragged, `begin`, `edit`... and `commit` apply
+  changes immediately but make one step of them (`cancel` reverts them), as StrongDMM commits on
+  release. Each step has a state id, so `is_modified` knows when undo/redo returns to the saved
+  state.
 - Tools (place, fill, delete, move selection, paste...) are functions from (state, input) to a
-  `Transaction`. The UI, CLI and tests all go through the same `apply`.
+  `Transaction`. The UI, CLI and tests all go through the same `apply`. Bulk edits by type
+  (`sleepydmm_core::bulk`: set/remove var, replace type, delete type) are the first such tools.
+- Type filters (`TypeFilter`) match a path exactly or with subtypes, comparing whole segments
+  (StrongDMM's plain prefix match lets `/obj/item` match `/obj/itemx`).
+- Deleting a turf or area needs a replacement (`--with` in the CLI). StrongDMM puts the codebase's
+  default turf and area there, which needs the loaded environment.
+
+### Map diff
+
+`diff_maps` compares two maps tile by tile, keys ignored, including tiles that exist in only one map
+after a resize. On each tile, equal prefabs are matched first, then the rest are paired by path as
+var changes, and anything left is added or removed; a tile with the same prefabs in another order
+is reported as reordered. `diff_tiles` is the quick check of which shared tiles differ.
 
 ### Rendering
 
@@ -170,13 +215,17 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
 ## Testing
 
 - Every `Op` and tool has unit tests in its crate, including that applying the inverse restores the
-  original state.
+  original state. Property tests (`proptest`, `sleepydmm-map/tests/ops.rs`) apply random
+  transactions to a fixture map and check that undo restores it, redo reapplies it, and the edited
+  map saves and loads back the same.
 - Small fixture maps live in the repo, under each crate's `tests/fixtures/`.
 - **Corpus test** (`crates/sleepydmm-map/tests/corpus.rs`): for every `.dmm` under an Aurora
   checkout, (a) load, save and reload; it must be functionally identical (tile by tile), and text
   changes are reported; (b) the same with value spellings removed, so every value goes through
-  `format_value`. It runs only when the `SLEEPYDMM_AURORA_DIR` environment variable is set, so it is
-  skipped elsewhere. It takes about a minute.
+  `format_value`; (c) put a new obj on one tile, save, and check the text diff is at most the old
+  grid line out and one dictionary entry plus one grid line in. It runs only when the
+  `SLEEPYDMM_AURORA_DIR` environment variable is set, so it is skipped elsewhere. It takes about a
+  minute.
 - Environment loading is tested against the Aurora `.dme` the same way, opt-in.
 
 ## Roadmap
@@ -195,11 +244,14 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
   1:1 zoom is about 1000 fps. egui is good enough. If zoomed-out speed matters later: skip
   small objects when zoomed out, or keep meshes on the GPU with a wgpu paint callback.
 
-### Stage 1 — map core and CLI
-- [ ] Ops, transactions, undo/redo, all tested
-- [ ] Key assignment matching StrongDMM
-- [ ] Tile-based map diff
-- [ ] CLI: roundtrip, set-var, replace type, delete type, diff
+### Stage 1 — map core and CLI (done)
+- [x] Ops, transactions, undo/redo, all tested (unit and property tests)
+- [x] Key assignment matching StrongDMM (and mapmerge2). Result: 351/351 Aurora maps still
+  byte-identical, and a one-tile edit gives the minimal diff on all 351.
+- [x] Tile-based map diff
+- [x] CLI: roundtrip, set-var, remove-var, replace, delete, diff. Edit commands take a file or a
+  directory, write nothing if any map fails, and have `--dry-run`. Editing a map and reversing the
+  edit saves it byte-identical.
 
 ### Stage 2 — environment
 - [ ] Atom type tree and var resolution
@@ -215,6 +267,7 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
 - [ ] Tools: add, fill, select, pick, delete, replace
 - [ ] Right-click tile menu (per-atom actions, turf/area passthrough)
 - [ ] Variables panel: instance vs prefab editing
+- [ ] StrongDMM's "sanitize variables" on save (optional; drops vars equal to the type default)
 - [ ] Prefabs panel, search (and search-and-replace)
 - [ ] Copy/cut/paste/delete, move selection
 - [ ] New map, resize map, save
@@ -234,7 +287,5 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
 
 ## Open questions
 
-- Exact StrongDMM save semantics (key generation, cleaning unused keys, any var sanitising). Read its
-  source before stage 1 key-assignment work.
 - Contents of the codebase config beyond the obvious (walls, pipes, cables, decals). Grows with
   stage 6 features.

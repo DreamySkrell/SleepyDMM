@@ -15,6 +15,9 @@ pub enum MapError {
 
     #[error("map needs more than {max} distinct dictionary keys", max = crate::MAX_KEYS)]
     OutOfKeys,
+
+    #[error("tile {0} has no prefabs, which a map file cannot store")]
+    EmptyTile(dmm_tools::dmm::Coord3),
 }
 
 impl MapError {

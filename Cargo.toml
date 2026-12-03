@@ -20,6 +20,7 @@ sleepydmm-core = { path = "crates/sleepydmm-core" }
 clap = { version = "4.6", features = ["derive"] }
 eframe = "0.38"
 eyre = "0.6"
+proptest = "1"
 similar = "3.2"
 tempfile = "3.27"
 thiserror = "2.0"

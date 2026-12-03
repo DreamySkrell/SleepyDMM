@@ -185,7 +185,7 @@ impl MapView {
                 let mut bounds = Rect::NOTHING;
                 for y in (cy * CHUNK + 1)..=((cy + 1) * CHUNK).min(size.y) {
                     for x in (cx * CHUNK + 1)..=((cx + 1) * CHUNK).min(size.x) {
-                        let tile = self.map.grid.get(Coord3::new(x, y, self.z)).unwrap();
+                        let tile = self.map.grid().get(Coord3::new(x, y, self.z)).unwrap();
                         let rect = Rect::from_min_size(
                             Pos2::new((x - 1) as f32 * TILE, world_y(y)),
                             Vec2::splat(TILE),

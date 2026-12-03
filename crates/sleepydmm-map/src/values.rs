@@ -14,6 +14,35 @@ use std::fmt::Write;
 use dreammaker::Location;
 use dreammaker::constants::Constant;
 
+/// A var value that could not be parsed.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("invalid value `{text}`: {message}")]
+pub struct ParseValueError {
+    pub text: String,
+    pub message: String,
+}
+
+/// Parses a var value written as in a map file (`"text"`, `5`, `null`, `list(1, 2)`, `/obj/x`,
+/// ...), with the same evaluation SpacemanDMM's map reader uses.
+pub fn parse_value(text: &str) -> Result<Constant, ParseValueError> {
+    let error = |message: &str| ParseValueError {
+        text: text.to_owned(),
+        message: message.to_owned(),
+    };
+    // `evaluate_str` ignores some trailing input (`5 6` reads as 5), so parse the value as the
+    // first entry of `list(<text>, 0)`: anything left over then fails to parse or adds entries.
+    let wrapped = format!("list({}, 0)", text.trim());
+    let list = dreammaker::constants::evaluate_str(Location::default(), wrapped.as_bytes())
+        .map_err(|e| error(e.description()))?;
+    match list {
+        Constant::List(entries) => match &entries[..] {
+            [(value, None), (Constant::Float(0.0), None)] => Ok(value.clone()),
+            _ => Err(error("expected exactly one value")),
+        },
+        _ => Err(error("expected exactly one value")),
+    }
+}
+
 /// Formats a var value so that SpacemanDMM reads it back as the same value.
 pub fn format_value(value: &Constant) -> String {
     let mut out = String::new();
@@ -189,6 +218,29 @@ mod tests {
         assert_round_trips(r#""reads \"DANGER\".""#);
         assert_round_trips(r#""\improper sign""#);
         assert_round_trips(r#""back\\slash""#);
+    }
+
+    #[test]
+    fn parse_value_reads_map_values_and_rejects_garbage() {
+        assert_eq!(parse_value("5").unwrap(), Constant::Float(5.0));
+        assert_eq!(parse_value(" \"hi\" ").unwrap(), Constant::string("hi"));
+        assert_eq!(parse_value("null").unwrap(), Constant::Null(None));
+        assert_eq!(
+            parse_value("list(\"a\" = 1)").unwrap(),
+            parse_value("list(\"a\"=1)").unwrap()
+        );
+        for bad in [
+            "5 6",
+            "5)",
+            "\"a\" \"b\"",
+            "1, 2",
+            "\"a\" = 1",
+            "list(",
+            "",
+            "foo",
+        ] {
+            assert!(parse_value(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

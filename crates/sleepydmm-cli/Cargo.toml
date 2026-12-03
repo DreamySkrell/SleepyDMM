@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 sleepydmm-map.workspace = true
+sleepydmm-core.workspace = true
 sleepydmm-env.workspace = true
 clap.workspace = true
 eyre.workspace = true

@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use sleepydmm_map::{
-    Constant, Coord3, GridMap, LineEnding, MapError, Prefab, TileKey, assign_keys, diff_tiles,
+    Constant, Coord3, GridMap, LineEnding, MapError, Prefab, Tile, TileGrid, TileKey, Transaction,
+    assign_keys, diff_tiles,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -33,7 +34,15 @@ fn prefabs(paths: &[&str]) -> Vec<Prefab> {
 }
 
 fn set_prefabs(map: &mut GridMap, coord: Coord3, paths: &[&str]) {
-    map.grid.get_mut(coord).unwrap().prefabs = prefabs(paths);
+    let mut tx = Transaction::new();
+    tx.set_tile(coord, prefabs(paths));
+    map.apply(tx).unwrap();
+}
+
+/// The key a tile was saved with.
+fn saved_key(map: &GridMap, coord: Coord3) -> TileKey {
+    let keys = assign_keys(map).unwrap();
+    keys.tile_keys[map.grid().index_of(coord).unwrap()]
 }
 
 /// Lines of `after` that are not in `before` and vice versa, ignoring order.
@@ -89,23 +98,92 @@ fn editing_one_tile_of_a_shared_key_changes_one_grid_line() {
 #[test]
 fn new_contents_on_a_shared_key_get_a_new_key() {
     let mut map = load_fixture();
+    let coord = Coord3::new(1, 2, 1);
     set_prefabs(
         &mut map,
-        Coord3::new(1, 2, 1),
+        coord,
         &["/turf/simulated/floor/tiled", "/area/hall"],
     );
+    let key = saved_key(&map, coord).display(3).to_string();
+    assert!(!["aaa", "aab", "aac", "aad", "aae"].contains(&key.as_str()));
     let saved = map.to_tgm_string().unwrap();
     let (removed, added) = changed_lines(&fixture_text(), &saved);
     assert_eq!(removed, vec!["aae"]);
     assert_eq!(
         added,
         vec![
-            "\"aaf\" = (",
-            "/turf/simulated/floor/tiled,",
-            "/area/hall)",
-            "aaf"
+            format!("\"{key}\" = ("),
+            "/turf/simulated/floor/tiled,".to_owned(),
+            "/area/hall)".to_owned(),
+            key.clone(),
         ]
     );
+}
+
+#[test]
+fn new_keys_are_deterministic_and_follow_contents() {
+    let edit = |coord: Coord3| {
+        let mut map = load_fixture();
+        set_prefabs(
+            &mut map,
+            coord,
+            &["/turf/simulated/floor/tiled", "/area/hall"],
+        );
+        saved_key(&map, coord)
+    };
+    // The same contents get the same new key, wherever they are placed.
+    assert_eq!(edit(Coord3::new(1, 2, 1)), edit(Coord3::new(1, 2, 1)));
+    assert_eq!(edit(Coord3::new(1, 2, 1)), edit(Coord3::new(1, 3, 1)));
+}
+
+#[test]
+fn edited_tile_reuses_an_unused_source_key_with_its_contents() {
+    // Swap the only "aab" tile (2,2) and the only "aac" tile (3,2): StrongDMM keeps both
+    // dictionary entries and only the two grid lines change.
+    let mut map = load_fixture();
+    let aab = map
+        .grid()
+        .get(Coord3::new(2, 2, 1))
+        .unwrap()
+        .prefabs
+        .clone();
+    let aac = map
+        .grid()
+        .get(Coord3::new(3, 2, 1))
+        .unwrap()
+        .prefabs
+        .clone();
+    let mut tx = Transaction::new();
+    tx.set_tile(Coord3::new(2, 2, 1), aac);
+    tx.set_tile(Coord3::new(3, 2, 1), aab);
+    map.apply(tx).unwrap();
+    let saved = map.to_tgm_string().unwrap();
+    let (removed, added) = changed_lines(&fixture_text(), &saved);
+    assert_eq!(removed, vec!["aab", "aac"]);
+    assert_eq!(added, vec!["aac", "aab"]);
+}
+
+#[test]
+fn reused_source_key_beats_claiming_a_key_for_new_contents() {
+    // (2,2) is the only "aab" tile and gets new contents, so it could claim "aab" for them. (3,3)
+    // gets the old "aab" contents and must keep "aab" for them, although (2,2) comes first in index
+    // order: reusing a key by contents runs before claiming a key for new contents.
+    let mut map = load_fixture();
+    let aab = map
+        .grid()
+        .get(Coord3::new(2, 2, 1))
+        .unwrap()
+        .prefabs
+        .clone();
+    let mut tx = Transaction::new();
+    tx.set_tile(
+        Coord3::new(2, 2, 1),
+        prefabs(&["/obj/new", "/turf/simulated/floor", "/area/hall"]),
+    );
+    tx.set_tile(Coord3::new(3, 3, 1), aab);
+    map.apply(tx).unwrap();
+    assert_eq!(saved_key(&map, Coord3::new(3, 3, 1)), TileKey(1));
+    assert_ne!(saved_key(&map, Coord3::new(2, 2, 1)), TileKey(1));
 }
 
 #[test]
@@ -168,33 +246,38 @@ fn new_map_uses_one_character_keys() {
         Coord3::new(2, 2, 1),
         prefabs(&["/turf/space", "/area/space"]),
     );
+    let keys = assign_keys(&map).unwrap();
+    assert_eq!(keys.key_length, 1);
+    assert_eq!(keys.dictionary.len(), 1);
     let saved = map.to_tgm_string().unwrap();
-    assert!(saved.contains("\"a\" = ("));
     assert!(diff_tiles(&map, &load_text(&saved)).is_empty());
 }
 
 #[test]
 fn key_length_grows_when_keys_run_out() {
-    let mut map = GridMap::new(Coord3::new(60, 1, 1), vec![]);
-    for x in 1..=60 {
+    let grid = TileGrid::from_fn(Coord3::new(60, 1, 1), |c| {
         let mut prefab = Prefab::from_path("/obj/thing");
         prefab
             .vars
-            .insert("name".into(), Constant::string(format!("thing {x}")));
-        map.grid.get_mut(Coord3::new(x, 1, 1)).unwrap().prefabs = vec![prefab];
-    }
+            .insert("name".into(), Constant::string(format!("thing {}", c.x)));
+        Tile::new(vec![prefab])
+    });
+    let map = GridMap::from_grid(grid);
     let keys = assign_keys(&map).unwrap();
     assert_eq!(keys.key_length, 2);
-    assert_eq!(keys.dictionary.keys().next_back(), Some(&TileKey(59)));
+    assert_eq!(keys.dictionary.len(), 60);
+    assert!(diff_tiles(&map, &load_text(&map.to_tgm_string().unwrap())).is_empty());
 }
 
 #[test]
 fn too_many_distinct_tiles_is_an_error() {
-    let mut map = GridMap::new(Coord3::new(256, 256, 1), vec![]);
-    for (i, tile) in map.grid.tiles_mut().iter_mut().enumerate() {
+    let grid = TileGrid::from_fn(Coord3::new(256, 256, 1), |c| {
         let mut prefab = Prefab::from_path("/obj/thing");
-        prefab.vars.insert("id".into(), Constant::Float(i as f32));
-        tile.prefabs = vec![prefab];
-    }
+        prefab
+            .vars
+            .insert("id".into(), Constant::Float((c.x * 1000 + c.y) as f32));
+        Tile::new(vec![prefab])
+    });
+    let map = GridMap::from_grid(grid);
     assert!(matches!(assign_keys(&map), Err(MapError::OutOfKeys)));
 }

@@ -9,22 +9,28 @@
 //! formatting bugs (see [`format_value`]).
 
 mod diff;
+mod edit;
 mod error;
 mod grid_map;
 mod key;
 mod load;
+mod path;
 pub mod roundtrip;
 mod save;
 mod tile;
 mod values;
 
-pub use diff::{TileDiff, diff_tiles};
+pub use diff::{
+    MapDiff, PrefabChange, Presence, TileChange, TileDiff, diff_maps, diff_tiles, format_prefab,
+};
+pub use edit::{Applied, Changes, EditError, MAX_TILES, Op, Transaction, insert_prefab};
 pub use error::MapError;
 pub use grid_map::{GridMap, LineEnding};
 pub use key::{MAX_KEY_LENGTH, MAX_KEYS, TileKey, key_length_for};
-pub use save::{KeyAssignment, assign_keys, write_tgm};
+pub use path::{AtomKind, TypeFilter, atom_kind, is_subtype};
+pub use save::{KeyAssignment, assign_keys, new_key_for, write_tgm};
 pub use tile::{Tile, TileGrid};
-pub use values::{ValueSpellings, format_value};
+pub use values::{ParseValueError, ValueSpellings, format_value, parse_value};
 
 pub use dmm_tools::dmm::{Coord3, Prefab};
 pub use dreammaker::constants::Constant;

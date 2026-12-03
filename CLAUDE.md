@@ -12,10 +12,12 @@ the same commit.
   build, no hand-written `.dmm`/`.dm`/`.dmi` parsers (use SpacemanDMM).
 - **Headless first.** Map and editing logic goes in `sleepydmm-map`/`sleepydmm-env`/`sleepydmm-core`,
   never in `sleepydmm-app`. The app only turns input into core calls and draws core output.
-- **Every edit is an `Op`/`Transaction`** applied through core. No mutating map state any other way.
+- **Every edit is an `Op`/`Transaction`** applied with `GridMap::apply` (in `sleepydmm-map`, which
+  keeps grid mutation private), usually through `sleepydmm_core::Document` for undo/redo.
 - **Every op and tool gets tests**, including that undoing restores the original state.
 - **Minimal diffs:** any change to saving must keep the corpus round-trip test passing. Currently
-  all 351 Aurora maps round-trip byte-identical, and that must stay true.
+  all 351 Aurora maps round-trip byte-identical, and a one-tile edit changes only the lines it
+  needs; both must stay true.
 - **Never write var values with SpacemanDMM's `Constant` `Display`, or maps with its
   `Map::to_writer`.** They corrupt strings containing `\"` and shrink key lengths. Use
   `sleepydmm_map::format_value` and `GridMap::save` (DESIGN.md, "Saving and keys").
@@ -26,6 +28,8 @@ the same commit.
 - **SpacemanDMM** is a git dependency pinned to rev `6c5a751`, the same rev as Aurora's `rust/bapi`.
   Bump it only on purpose.
 - Coordinates are 1-based (x, y, z), as in game and StrongDMM.
+- When running the CLI from a shell, Git Bash rewrites `/obj/...` arguments into Windows paths; use
+  PowerShell or `MSYS_NO_PATHCONV=1`.
 
 ## Commands
 
@@ -47,6 +51,8 @@ Tools:
 
 ```
 cargo run -p sleepydmm-cli -- roundtrip -v <file.dmm or dir>   # report save diffs; --write to apply
+cargo run -p sleepydmm-cli -- set-var|remove-var|replace|delete <file.dmm or dir> -t <type> [--subtypes] [--dry-run] ...
+cargo run -p sleepydmm-cli -- diff <before.dmm> <after.dmm>      # tile-by-tile, keys ignored
 cargo run --release -p sleepydmm-cli -- env-info D:/Git/Aurora.3/aurorastation.dme
 cargo run --release -p sleepydmm-app -- --map <file.dmm> [--bench 4]   # render spike
 ```
@@ -65,4 +71,5 @@ cargo run --release -p sleepydmm-app -- --map <file.dmm> [--bench 4]   # render 
 
 - Windows is the only platform. Paths in code use `std::path`, never hardcoded separators.
 - Errors: `eyre` in binaries and tests, typed errors (`thiserror`) at library crate boundaries.
-- Commit messages: short imperative summary line. Commit only when asked.
+- Commits: Claude may commit without asking, once a piece of work is done and fmt, clippy and tests
+  pass. Commit straight to `main`; no branches or PRs. Short imperative summary line.
