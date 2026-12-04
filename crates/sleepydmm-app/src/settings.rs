@@ -27,6 +27,7 @@ pub struct Settings {
     /// The environment tree shows visibility checkboxes.
     pub tree_checkboxes: bool,
     pub search_by_area: bool,
+    pub search_by_type: bool,
     pub vars: VarsView,
     /// Text scales of the environment tree, prefabs and variables panels.
     pub tree_text: f32,
@@ -48,6 +49,7 @@ impl Default for Settings {
             multi_z: true,
             tree_checkboxes: false,
             search_by_area: false,
+            search_by_type: false,
             vars: VarsView::default(),
             tree_text: 1.5,
             filters_text: 1.5,

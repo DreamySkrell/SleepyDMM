@@ -1,21 +1,21 @@
 //! The search panel: finds atoms on the current map by type (exact or with subtypes) and one var,
 //! or by prefab (from the prefabs and tile menus), and jumps to, picks, deletes or replaces them,
 //! one at a time or all at once. Results can be limited to the selection and to the focus, and
-//! grouped by area (most results first; each group can be collapsed). The map can show only what
+//! grouped by area, by type, or by type within each area (most results first; each group can be
+//! collapsed). The map can show only what
 //! was found (among objs and mobs), or hide it.
 //!
 //! Results are worked out again whenever the map, the tab or the selection changes, so they never
 //! point at atoms that have gone.
 
 use std::collections::HashSet;
-use std::ops::Range;
 
 use eframe::egui::{self, RichText, vec2};
 use sleepydmm_core::env::Environment;
 use sleepydmm_core::map::{Prefab, format_prefab, format_value};
 use sleepydmm_core::search::{
-    AtomQuery, Query, TypeMatch, VarQuery, VarScope, VarTest, delete_found, find, find_var,
-    group_by_area, replace_found,
+    AtomQuery, Group, GroupBy, Query, TypeMatch, VarQuery, VarScope, VarTest, delete_found, find,
+    find_var, group, replace_found,
 };
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tile_edit::{TileDefaults, remove_atom, replace_atom};
@@ -32,7 +32,7 @@ struct Found {
     tab: u64,
     revision: u64,
     within: Option<Selection>,
-    by_area: bool,
+    grouping: Vec<GroupBy>,
 }
 
 /// A line of the results list.
@@ -74,11 +74,12 @@ pub struct SearchPanel {
     found: Option<Found>,
     /// Group the results by area.
     pub by_area: bool,
-    /// With `by_area`: each area's path and its results' range in `results`, which are then in
-    /// group order.
-    groups: Vec<(String, Range<usize>)>,
-    /// Areas whose results are folded away.
-    collapsed: HashSet<String>,
+    /// Group the results by type, within their area if `by_area` too.
+    pub by_type: bool,
+    /// The groups of `results`, which are in group order; empty when not grouping.
+    groups: Vec<Group>,
+    /// The paths of the groups whose contents are folded away.
+    collapsed: HashSet<Vec<String>>,
     results: Vec<AtomRef>,
     /// The result last jumped to.
     current: Option<usize>,
@@ -281,6 +282,18 @@ impl SearchPanel {
         }
     }
 
+    /// The levels to group the results by, outermost first.
+    fn grouping(&self) -> Vec<GroupBy> {
+        let mut by = Vec::new();
+        if self.by_area {
+            by.push(GroupBy::Area);
+        }
+        if self.by_type {
+            by.push(GroupBy::Type);
+        }
+        by
+    }
+
     /// Brings the results up to date with the tab's map and selection.
     fn refresh(&mut self, tab: &MapTab, env: &Environment) {
         let Some(query) = &self.query else {
@@ -290,24 +303,17 @@ impl SearchPanel {
             tab: tab.id(),
             revision: tab.doc.revision(),
             within: self.within(tab),
-            by_area: self.by_area,
+            grouping: self.grouping(),
         };
         if self.found.as_ref() != Some(&found) {
             let map = tab.doc.map();
             self.results = find(map, query, Some(env), found.within.as_ref());
-            self.groups.clear();
-            if self.by_area {
-                let groups = group_by_area(map, std::mem::take(&mut self.results));
-                for (area, atoms) in groups {
-                    let start = self.results.len();
-                    self.results.extend(atoms);
-                    self.groups.push((area, start..self.results.len()));
-                }
-            }
+            (self.results, self.groups) =
+                group(map, std::mem::take(&mut self.results), &found.grouping);
             if self
                 .found
                 .as_ref()
-                .is_some_and(|f| f.by_area != found.by_area)
+                .is_some_and(|f| f.grouping != found.grouping)
             {
                 self.current = None;
             }
@@ -362,23 +368,32 @@ impl SearchPanel {
             None => count - 1,
         } as usize;
         self.current = Some(next);
-        // Unfold its group, so it shows in the list.
-        if let Some((area, _)) = self.groups.iter().find(|(_, range)| range.contains(&next)) {
-            self.collapsed.remove(area);
+        // Unfold its groups, so it shows in the list.
+        for group in self.groups.iter().filter(|g| g.atoms.contains(&next)) {
+            self.collapsed.remove(&group.path);
         }
         tab.focus(self.results[next].coord);
     }
 
-    /// The lines of the results list: every result, or groups with their unfolded results.
+    /// The lines of the results list: every result, or the groups with what is unfolded in them.
     fn rows(&self) -> Vec<Row> {
-        if !self.by_area {
+        if self.groups.is_empty() {
             return (0..self.results.len()).map(Row::Atom).collect();
         }
         let mut rows = Vec::new();
-        for (group, (area, range)) in self.groups.iter().enumerate() {
-            rows.push(Row::Group(group));
-            if !self.collapsed.contains(area) {
-                rows.extend(range.clone().map(Row::Atom));
+        for (index, group) in self.groups.iter().enumerate() {
+            let depth = group.path.len();
+            if (1..depth).any(|outer| self.collapsed.contains(&group.path[..outer])) {
+                continue;
+            }
+            rows.push(Row::Group(index));
+            // Only the innermost groups list atoms; the others are followed by their subgroups.
+            let innermost = self
+                .groups
+                .get(index + 1)
+                .is_none_or(|next| next.path.len() <= depth);
+            if innermost && !self.collapsed.contains(&group.path) {
+                rows.extend(group.atoms.clone().map(Row::Atom));
             }
         }
         rows
@@ -409,6 +424,9 @@ impl SearchPanel {
             );
             ui.checkbox(&mut self.by_area, "By area")
                 .on_hover_text("Group the results by area, the area with the most first");
+            ui.checkbox(&mut self.by_type, "By type").on_hover_text(
+                "Group the results by type, the type with the most first; with By area, within each area",
+            );
             let before = self.found_filter;
             egui::ComboBox::from_id_salt("found_filter")
                 .selected_text(match self.found_filter {
@@ -471,6 +489,7 @@ impl SearchPanel {
             _ => None,
         };
         let rows = self.rows();
+        let levels = self.grouping();
         let mut fold = None;
         egui::ScrollArea::both()
             .id_salt("search")
@@ -479,15 +498,22 @@ impl SearchPanel {
                 for &row in &rows[range] {
                     let index = match row {
                         Row::Group(group) => {
-                            let (area, atoms) = &self.groups[group];
-                            let open = !self.collapsed.contains(area);
+                            let group = &self.groups[group];
+                            let depth = group.path.len() - 1;
+                            let open = !self.collapsed.contains(&group.path);
                             let arrow = if open { "⏷" } else { "⏵" };
-                            let name = if area.is_empty() { "(no area)" } else { area };
-                            let label = format!("{arrow} {name} ({})", atoms.len());
+                            let name = match group.path.last().map(String::as_str) {
+                                Some("") | None => "(no area)",
+                                Some(path) => path,
+                            };
+                            let label = format!("{arrow} {name} ({})", group.atoms.len());
                             ui.allocate_ui(vec2(ui.available_width(), row_height), |ui| {
-                                if ui.selectable_label(false, label).clicked() {
-                                    fold = Some(area.clone());
-                                }
+                                ui.horizontal(|ui| {
+                                    ui.add_space(depth as f32 * row_height);
+                                    if ui.selectable_label(false, label).clicked() {
+                                        fold = Some(group.path.clone());
+                                    }
+                                });
                             });
                             continue;
                         }
@@ -496,9 +522,7 @@ impl SearchPanel {
                     let atom = &self.results[index];
                     ui.allocate_ui(vec2(ui.available_width(), row_height), |ui| {
                         ui.horizontal(|ui| {
-                            if self.by_area {
-                                ui.add_space(row_height);
-                            }
+                            ui.add_space(levels.len() as f32 * row_height);
                             let c = atom.coord;
                             let mut text =
                                 RichText::new(format!("X:{:03} Y:{:03} Z:{}", c.x, c.y, c.z))
@@ -532,23 +556,25 @@ impl SearchPanel {
                                     action = Some(chosen);
                                 }
                             }
-                            match tell {
-                                Some(Some(var)) => {
-                                    ui.weak(describe_var(&atom.prefab, var, env));
-                                }
-                                Some(None) => {
-                                    ui.weak(format_prefab(&atom.prefab));
-                                }
-                                None => {}
-                            }
+                            let text = match tell {
+                                Some(Some(var)) => describe_var(&atom.prefab, var, env),
+                                Some(None) => format_prefab(&atom.prefab),
+                                None => return,
+                            };
+                            // Under a type's header, the type needn't be repeated.
+                            let text = match text.strip_prefix(&atom.prefab.path) {
+                                Some(rest) if levels.contains(&GroupBy::Type) => rest.trim_start(),
+                                _ => &text,
+                            };
+                            ui.weak(text);
                         });
                     });
                 }
             });
-        if let Some(area) = fold
-            && !self.collapsed.remove(&area)
+        if let Some(path) = fold
+            && !self.collapsed.remove(&path)
         {
-            self.collapsed.insert(area);
+            self.collapsed.insert(path);
         }
         match action {
             Some(action) => self.act(tab, action, prefab, defaults),

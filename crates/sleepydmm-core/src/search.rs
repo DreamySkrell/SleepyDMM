@@ -1,7 +1,8 @@
 //! Finding atoms on a map by type and var, or by prefab, grouping them by area, and editing what
-//! was found.
+//! was found. Groups nest, e.g. by area and within each area by type.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 use sleepydmm_env::{Environment, VarValue};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction, is_subtype};
@@ -223,23 +224,72 @@ pub fn find(
     found
 }
 
-/// Found atoms grouped by the area on their tile: (area path, atoms), the area with the most
-/// atoms first, ties by path. Atoms keep their order within a group. Atoms on a tile without an
-/// area are grouped under `""`.
-pub fn group_by_area(map: &GridMap, found: Vec<AtomRef>) -> Vec<(String, Vec<AtomRef>)> {
-    let mut groups: BTreeMap<String, Vec<AtomRef>> = BTreeMap::new();
+/// What found atoms can be grouped by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupBy {
+    /// The area on their tile; `""` for a tile without one.
+    Area,
+    /// Their type.
+    Type,
+}
+
+/// A group of found atoms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    /// The paths that name it, one per level down to its own: an area, then a type within it.
+    pub path: Vec<String>,
+    /// Its atoms (those of its subgroups included) in the ordered results.
+    pub atoms: Range<usize>,
+}
+
+/// Found atoms put in the order of nested groups, `by` the outermost level first. At each level
+/// the group with the most atoms comes first, ties by path; within an innermost group atoms keep
+/// their order. The groups are listed as they are read, each followed by its subgroups. Without
+/// levels, the atoms are returned as they are.
+pub fn group(map: &GridMap, found: Vec<AtomRef>, by: &[GroupBy]) -> (Vec<AtomRef>, Vec<Group>) {
+    let mut ordered = Vec::with_capacity(found.len());
+    let mut groups = Vec::new();
+    add_groups(map, found, by, &[], &mut ordered, &mut groups);
+    (ordered, groups)
+}
+
+fn add_groups(
+    map: &GridMap,
+    found: Vec<AtomRef>,
+    by: &[GroupBy],
+    outer: &[String],
+    ordered: &mut Vec<AtomRef>,
+    groups: &mut Vec<Group>,
+) {
+    let Some((&level, inner)) = by.split_first() else {
+        ordered.extend(found);
+        return;
+    };
+    let mut split: BTreeMap<String, Vec<AtomRef>> = BTreeMap::new();
     for atom in found {
-        let area = map
-            .grid()
-            .get(atom.coord)
-            .and_then(|tile| area_of(&tile.prefabs))
-            .map_or(String::new(), |area| area.path.clone());
-        groups.entry(area).or_default().push(atom);
+        let key = match level {
+            GroupBy::Area => map
+                .grid()
+                .get(atom.coord)
+                .and_then(|tile| area_of(&tile.prefabs))
+                .map_or(String::new(), |area| area.path.clone()),
+            GroupBy::Type => atom.prefab.path.clone(),
+        };
+        split.entry(key).or_default().push(atom);
     }
-    let mut groups: Vec<(String, Vec<AtomRef>)> = groups.into_iter().collect();
+    let mut split: Vec<(String, Vec<AtomRef>)> = split.into_iter().collect();
     // Stable, so equal counts stay in path order.
-    groups.sort_by_key(|(_, atoms)| std::cmp::Reverse(atoms.len()));
-    groups
+    split.sort_by_key(|(_, atoms)| std::cmp::Reverse(atoms.len()));
+    for (key, atoms) in split {
+        let mut path = outer.to_vec();
+        path.push(key);
+        let start = ordered.len();
+        groups.push(Group {
+            path: path.clone(),
+            atoms: start..start + atoms.len(),
+        });
+        add_groups(map, atoms, inner, &path, ordered, groups);
+    }
 }
 
 /// Deletes the atoms (those still on the map). A tile that loses its last turf or area gets the
@@ -394,10 +444,21 @@ mod tests {
         assert_eq!(found(VarTest::IsNot(Constant::string("blue"))), [(1, 1, 1)]);
     }
 
-    #[test]
-    fn groups_by_area_most_first() {
+    /// Each group's path (joined by spaces) and its atoms' places.
+    type Summary = Vec<(String, Vec<(i32, i32, usize)>)>;
+
+    fn grouped(map: &GridMap, found: &[AtomRef], by: &[GroupBy]) -> Summary {
+        let (ordered, groups) = group(map, found.to_vec(), by);
+        assert_eq!(ordered.len(), found.len());
+        groups
+            .into_iter()
+            .map(|g| (g.path.join(" "), places(&ordered[g.atoms])))
+            .collect()
+    }
+
+    /// The map of [`map`] with (3,1) in /area/b and (1,2) in no area; the rest in /area/a.
+    fn map_with_areas() -> GridMap {
         let mut map = map();
-        // (3,1) is in /area/b, (1,2) in /area/c; (1,1) keeps /area/a with two lamps.
         let mut tx = Transaction::new();
         tx.set_tile(
             Coord3::new(3, 1, 1),
@@ -412,22 +473,55 @@ mod tests {
             vec![lamp(None), Prefab::from_path("/turf/floor")],
         );
         map.apply(tx).unwrap();
+        map
+    }
+
+    #[test]
+    fn groups_by_area_most_first() {
+        let map = map_with_areas();
         let found = find(&map, &Query::of_type("/obj/lamp"), None, None);
-        let groups = group_by_area(&map, found);
-        let summary: Vec<_> = groups
-            .iter()
-            .map(|(area, atoms)| (area.as_str(), places(atoms)))
-            .collect();
         assert_eq!(
-            summary,
+            grouped(&map, &found, &[GroupBy::Area]),
             [
-                ("/area/a", vec![(1, 1, 0), (1, 1, 1)]),
+                ("/area/a".to_owned(), vec![(1, 1, 0), (1, 1, 1)]),
                 // One each: by path, no area first.
-                ("", vec![(1, 2, 0)]),
-                ("/area/b", vec![(3, 1, 0)]),
+                (String::new(), vec![(1, 2, 0)]),
+                ("/area/b".to_owned(), vec![(3, 1, 0)]),
             ]
         );
-        assert!(group_by_area(&map, Vec::new()).is_empty());
+        assert!(group(&map, Vec::new(), &[GroupBy::Area]).1.is_empty());
+    }
+
+    #[test]
+    fn groups_by_type_within_areas() {
+        let map = map_with_areas();
+        let query = atoms("/obj/lamp", TypeMatch::WithSubtypes, None);
+        let found = find(&map, &query, None, None);
+        assert_eq!(
+            grouped(&map, &found, &[GroupBy::Type]),
+            [
+                (
+                    "/obj/lamp".to_owned(),
+                    vec![(1, 1, 0), (1, 1, 1), (3, 1, 0), (1, 2, 0)]
+                ),
+                ("/obj/lamp/small".to_owned(), vec![(2, 2, 0)]),
+            ]
+        );
+        assert_eq!(
+            grouped(&map, &found, &[GroupBy::Area, GroupBy::Type]),
+            [
+                ("/area/a".to_owned(), vec![(1, 1, 0), (1, 1, 1), (2, 2, 0)]),
+                ("/area/a /obj/lamp".to_owned(), vec![(1, 1, 0), (1, 1, 1)]),
+                ("/area/a /obj/lamp/small".to_owned(), vec![(2, 2, 0)]),
+                (String::new(), vec![(1, 2, 0)]),
+                (" /obj/lamp".to_owned(), vec![(1, 2, 0)]),
+                ("/area/b".to_owned(), vec![(3, 1, 0)]),
+                ("/area/b /obj/lamp".to_owned(), vec![(3, 1, 0)]),
+            ]
+        );
+        // No levels: as found.
+        let (ordered, groups) = group(&map, found.clone(), &[]);
+        assert_eq!((ordered, groups), (found, Vec::new()));
     }
 
     #[test]

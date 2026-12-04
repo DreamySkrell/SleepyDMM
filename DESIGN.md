@@ -296,9 +296,10 @@ are added with the features that use them.
   instance mode), deleted or replaced with the selected prefab; Delete All and Replace All are one
   undo step (`delete_found`, `replace_found`, several atoms per tile at once). F3 / Shift+F3 step
   through them. "In selection" limits them to the Select tool's tiles, "In focus" to the tiles in
-  focus (both ticked: tiles both selected and in focus). "By area" groups them by
-  the area on their tile (`group_by_area`), the area with the most results first; groups fold,
-  and F3 follows the grouped order, unfolding the group it lands in.
+  focus (both ticked: tiles both selected and in focus). "By area" groups them by the area on
+  their tile and "By type" by their type, both together by type within each area (`group`); at
+  each level the group with the most results comes first. Groups fold, and F3 follows the grouped
+  order, unfolding the groups it lands in.
 - New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
   Map > Resize is one undo step (`Op::Resize`). New tiles get `/world`'s turf and area.
 
@@ -395,7 +396,7 @@ and panel sizes, and our `Settings` (`sleepydmm-app/src/settings.rs`): recent en
 maps (10 each, newest first; File > Recent Maps lists those under the environment's folder),
 whether to reopen the last session at startup (on by default: the last environment and the maps
 open at exit, when no `--dme` is given), sanitize, multi-z, tree checkbox mode,
-search by area, the variables panel's options, pins and divider, text sizes, and the layout salt.
+search grouping, the variables panel's options, pins and divider, text sizes, and the layout salt.
 Every field has a default, so files from other builds still load. Visibility filters are not
 saved: the app always starts showing everything but areas. Filters, pins and view options outlive
 an environment change. A `--bench` run saves nothing.
@@ -589,8 +590,8 @@ matching several vars at once.
 - [x] "Search for This Var" on a row of the variables panel
 
 #### Stage 7b — narrowing and bulk var edits
-- [ ] Group results by type, with counts and a checkbox per type to leave it out of the results
-  (and so of Delete All and Replace All)
+- [x] Group results by type, with counts; with "By area", by type within each area
+- [ ] A checkbox per type to leave it out of the results (and so of Delete All and Replace All)
 - [ ] Set Var on All and Reset Var on All, on the results
 
 #### Stage 7c — Replace Base Type

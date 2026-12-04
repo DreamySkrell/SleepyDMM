@@ -269,6 +269,7 @@ impl SleepyApp {
         };
         app.tree.visibility_mode = app.settings.tree_checkboxes;
         app.search.by_area = app.settings.search_by_area;
+        app.search.by_type = app.settings.search_by_type;
         app.inspector.set_vars_view(app.settings.vars.clone());
         app.tree_text.scale = app.settings.tree_text;
         app.filters_text.scale = app.settings.filters_text;
@@ -307,6 +308,7 @@ impl SleepyApp {
         settings.multi_z = self.multi_z;
         settings.tree_checkboxes = self.tree.visibility_mode;
         settings.search_by_area = self.search.by_area;
+        settings.search_by_type = self.search.by_type;
         settings.vars = self.inspector.vars_view();
         settings.tree_text = self.tree_text.scale;
         settings.filters_text = self.filters_text.scale;
@@ -328,12 +330,14 @@ impl SleepyApp {
         self.queued_maps.clear();
         self.close_all();
         // View settings outlive the environment: they are saved between runs too.
-        let (checkboxes, by_area) = (self.tree.visibility_mode, self.search.by_area);
+        let checkboxes = self.tree.visibility_mode;
+        let (by_area, by_type) = (self.search.by_area, self.search.by_type);
         self.tree = EnvTree::default();
         self.tree.visibility_mode = checkboxes;
         self.inspector.reset();
         self.search = SearchPanel::default();
         self.search.by_area = by_area;
+        self.search.by_type = by_type;
         self.selected_type = None;
         self.available = None;
         self.size_dialog = None;
