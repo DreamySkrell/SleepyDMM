@@ -618,6 +618,9 @@ floor decals.
   the base starts at the atom's type and can be moved up)
 
 ### Stage X — Unorganized TODO
+- [ ] multi-map flow: editing multiple maps at the same time, side by side, with the main center view split into 2, 3, 4 windows (but no freely dockable windows, no rearranging right and left panels)
+- [ ] scratchpad: temporary map for edits, holding common prefabs, etc
+- [ ] scratchpad, more complex use case: cut selected (room/area/rect) into a temporary scratchpad map, edit the tiles and atoms there, and then paste bring it back into the main map
 - [ ] variables panel visibility improvements (show pins and/or modified at the same time, show pinned vars last that the atom doesn't have)
 - [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
