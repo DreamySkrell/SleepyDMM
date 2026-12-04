@@ -886,8 +886,8 @@ The toggle is in the toolbar only while Add is the tool.
 - [x] Follow-ups: half resolution screenshots, resized maps copy the bottom right corner's turf
   and area, recent lists left-aligned
 
-### Stage 11 — autopipe and autowire
-See [Autopipe and autowire](#autopipe-and-autowire). Markers stay the 4-way manifold; if Aurora
+### Stage 11 — basic auto-tools
+Autopipe and autowire: see [Autopipe and autowire](#autopipe-and-autowire). Markers stay the 4-way manifold; if Aurora
 gets a dedicated autopipe helper type, support it too.
 
 #### Stage 11a — port (done)
@@ -915,6 +915,14 @@ terminals and SMESes were dropped.
 - [x] Preview, as in 11b
 - [ ] Maybe: reshape existing cables without placing markers
 
+#### Stage 11d — autodecals
+Floor decals on the selected tiles (any shape), for now only colours of
+`/obj/effect/floor_decal/corner`. No special handling of odd selections: the preview shows what
+they get.
+- [ ] Patterns: borders, checkerboard, inverse checkerboard, two-colour borders, two-colour
+  checkerboard
+- [ ] Preview before Run
+
 ### Stage X — Unorganized TODO
 - [ ] stage 5, more hotkeys (D to delete just like S is to pick, CTRL+Shift+T to reopen last closed map)
 - [ ] special var view for access lists specifically (access datum subtypes only, one in a line, always a list)
@@ -922,7 +930,6 @@ terminals and SMESes were dropped.
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
-- [ ] Auto floor decals on room edges
 - [ ] Mapmanip preview, and editing submaps
 - [ ] mapmerge2 tool integration (it solves map merge conflicts)
 - [ ] Map diff against a PR or branch
