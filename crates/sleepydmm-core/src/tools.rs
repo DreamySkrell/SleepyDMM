@@ -126,6 +126,27 @@ impl AtomRef {
             .and_then(|tile| tile.prefabs.get(self.index))
             == Some(&self.prefab)
     }
+
+    /// This atom on the map now: itself if it is current, else the one copy of its prefab left
+    /// on its tile (another edit moved it within the tile). `None` if there is none, or several.
+    pub fn find_again(&self, map: &GridMap) -> Option<AtomRef> {
+        if self.is_current(map) {
+            return Some(self.clone());
+        }
+        let prefabs = &map.grid().get(self.coord)?.prefabs;
+        let mut copies = prefabs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p == self.prefab);
+        let (index, _) = copies.next()?;
+        if copies.next().is_some() {
+            return None;
+        }
+        Some(AtomRef {
+            index,
+            ..self.clone()
+        })
+    }
 }
 
 /// What a tool sees at a moment: the mouse, the keys and the editor state it uses.

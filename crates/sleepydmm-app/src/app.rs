@@ -561,7 +561,9 @@ impl SleepyApp {
                 self.tree.reveal(env, &atom.prefab.path);
             }
             self.selected_type = Some(atom.prefab.path.clone());
-            self.inspector.selected_prefab = Some(atom.prefab);
+            if let Some(tab) = self.tabs.get(self.active) {
+                self.inspector.pick(tab.id(), atom);
+            }
         }
         if let Some(copied) = output.copied {
             ctx.copy_text(copied.to_text());
@@ -1038,6 +1040,7 @@ impl eframe::App for SleepyApp {
                     let Some(env) = &mut self.env else {
                         return;
                     };
+                    self.inspector.sync(self.tabs.get(self.active));
                     let half = ui.available_height() / 2.0;
                     egui::Panel::top(("prefabs", self.layout))
                         .resizable(true)
@@ -1048,6 +1051,7 @@ impl eframe::App for SleepyApp {
                                     ui,
                                     env,
                                     &self.tabs,
+                                    self.active,
                                     self.selected_type.as_deref(),
                                     scale,
                                 );
@@ -1055,7 +1059,10 @@ impl eframe::App for SleepyApp {
                         });
                     egui::CentralPanel::default_margins().show(ui, |ui| {
                         scaled_panel_contents(ui, &mut self.vars_text, |ui, _| {
-                            self.inspector.show_vars(ui, env);
+                            let tab = self.tabs.get_mut(self.active);
+                            if let Some(error) = self.inspector.show_vars(ui, env, tab) {
+                                self.errors.push(error);
+                            }
                         })
                     });
                 })

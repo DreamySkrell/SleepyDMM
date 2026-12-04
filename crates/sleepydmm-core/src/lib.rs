@@ -12,6 +12,7 @@ pub mod inspect;
 pub mod selection;
 pub mod tile_edit;
 pub mod tools;
+pub mod var_edit;
 pub mod view;
 
 pub use document::Document;

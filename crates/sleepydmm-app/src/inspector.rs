@@ -1,9 +1,16 @@
-//! The right-hand panels: the prefabs of the selected type found in the open
-//! maps (the selected one is what tools place), and the variables of the selected prefab.
+//! The right-hand panels, as StrongDMM's `cpprefabs` and `cpvareditor`: the prefabs of the
+//! selected type in the open maps (the selected one is what tools place), and the variables of
+//! the picked atom or the selected prefab, which can be edited.
+//!
+//! Variables are edited in one of two modes. Instance mode (after a Pick) changes that one atom;
+//! prefab mode changes every copy of the prefab on the current map, or, if it has none, just makes
+//! the new prefab and selects it. Either way it is one undo step, and the new prefab is selected.
 
-use eframe::egui::{self, Rect, RichText, pos2, vec2};
-use sleepydmm_core::inspect::{VarRow, prefab_vars, type_prefabs};
-use sleepydmm_core::map::{Prefab, format_prefab};
+use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
+use sleepydmm_core::inspect::{PrefabUse, TypePrefabs, VarRow, prefab_vars, type_prefabs};
+use sleepydmm_core::map::{GridMap, Prefab, format_prefab};
+use sleepydmm_core::tools::AtomRef;
+use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
 
 use crate::env_state::EnvState;
 use crate::map_tab::MapTab;
@@ -12,20 +19,63 @@ use crate::map_tab::MapTab;
 const ICON: f32 = 16.0;
 /// Share of the variables list's width the name column starts with.
 const NAME_FRACTION: f32 = 0.5;
+/// Names of vars that differ from their type's value, as StrongDMM's green.
+const MODIFIED: Color32 = Color32::from_rgb(110, 220, 110);
 
-/// Prefabs of a type with their use counts, for that type and those open tabs (id and map
-/// revision).
-type PrefabList = (String, Vec<(u64, u64)>, Vec<(Prefab, usize)>);
+/// What the variables panel edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The picked atom.
+    Instance,
+    /// Every copy of the selected prefab on the current map.
+    Prefab,
+}
+
+/// What the prefabs list was worked out from: the type, the open tabs (id and map revision),
+/// the current tab and the extra prefabs.
+#[derive(Debug, Clone, PartialEq)]
+struct PrefabsKey {
+    path: String,
+    tabs: Vec<(u64, u64)>,
+    current: Option<u64>,
+    extras: usize,
+}
+
+/// A line of the variables list.
+enum Line {
+    /// A group's title.
+    Header(String),
+    /// The var row at this index.
+    Row(usize),
+}
 
 pub struct Inspector {
-    /// Prefabs of the selected type, for that type and set of open tabs.
-    prefabs: Option<PrefabList>,
+    prefabs: Option<(PrefabsKey, TypePrefabs)>,
     pub selected_prefab: Option<Prefab>,
-    /// Var rows of `selected_prefab`, by its text form.
+    /// Prefabs made in this session that may not be on any map (edited in prefab mode), so the
+    /// prefabs list still shows them. Forgotten with the environment.
+    extra_prefabs: Vec<Prefab>,
+    /// The picked atom and the id of the tab it is on.
+    instance: Option<(u64, AtomRef)>,
+    mode: Mode,
+    /// Var rows of the prefab shown, by its text form.
     vars: Option<(String, Vec<VarRow>)>,
+    /// The var whose value is being typed, and the text so far.
+    editing: Option<(String, String)>,
+    /// Why the last typed value wasn't taken.
+    error: Option<String>,
+    /// Only vars set on the instance or prefab.
     modified_only: bool,
     /// Also list `tmp`, `const` and `static` vars (StrongDMM hides them by default too).
     show_tmp: bool,
+    /// Group vars by the type that declares them.
+    by_type: bool,
+    /// Show the pin toggles (StrongDMM shows them by default).
+    show_pins: bool,
+    /// Vars listed first, for this session (saving them is stage 5).
+    pins: Vec<String>,
+    name_filter: String,
+    type_filter: String,
     /// Share of the variables list's width taken by the name column; the user drags the divider.
     name_fraction: f32,
 }
@@ -35,9 +85,19 @@ impl Default for Inspector {
         Inspector {
             prefabs: None,
             selected_prefab: None,
+            extra_prefabs: Vec::new(),
+            instance: None,
+            mode: Mode::Prefab,
             vars: None,
+            editing: None,
+            error: None,
             modified_only: false,
             show_tmp: false,
+            by_type: false,
+            show_pins: true,
+            pins: Vec::new(),
+            name_filter: String::new(),
+            type_filter: String::new(),
             name_fraction: NAME_FRACTION,
         }
     }
@@ -54,11 +114,56 @@ impl Inspector {
         self.name_fraction = NAME_FRACTION;
     }
 
+    /// Edits the atom Pick picked on the tab `tab` (instance mode), selecting its prefab.
+    pub fn pick(&mut self, tab: u64, atom: AtomRef) {
+        self.selected_prefab = Some(atom.prefab.clone());
+        self.instance = Some((tab, atom));
+        self.mode = Mode::Instance;
+        self.editing = None;
+        self.error = None;
+    }
+
+    /// Selects a prefab to place and edit (prefab mode).
+    fn select_prefab(&mut self, prefab: Prefab) {
+        self.selected_prefab = Some(prefab);
+        self.instance = None;
+        self.mode = Mode::Prefab;
+        self.editing = None;
+        self.error = None;
+    }
+
+    /// Follows the picked atom through edits to its tile. If it is gone, or its tab isn't the
+    /// current one, the panel goes back to prefab mode, as StrongDMM's `Sync`.
+    pub fn sync(&mut self, current: Option<&MapTab>) {
+        let Some((id, atom)) = &self.instance else {
+            return;
+        };
+        let found = current
+            .filter(|tab| tab.id() == *id)
+            .and_then(|tab| atom.find_again(tab.doc.map()));
+        match found {
+            Some(atom) => self.instance = Some((*id, atom)),
+            None => {
+                self.instance = None;
+                self.mode = Mode::Prefab;
+            }
+        }
+    }
+
+    /// The prefab whose vars are shown.
+    fn shown_prefab(&self) -> Option<&Prefab> {
+        match (&self.instance, self.mode) {
+            (Some((_, atom)), Mode::Instance) => Some(&atom.prefab),
+            _ => self.selected_prefab.as_ref(),
+        }
+    }
+
     pub fn show_prefabs(
         &mut self,
         ui: &mut egui::Ui,
         env: &mut EnvState,
         tabs: &[MapTab],
+        active: usize,
         selected_type: Option<&str>,
         scale: f32,
     ) {
@@ -74,90 +179,188 @@ impl Inspector {
             .as_ref()
             .is_none_or(|prefab| prefab.path != path)
         {
-            self.selected_prefab = Some(Prefab::from_path(path));
+            self.select_prefab(Prefab::from_path(path));
         }
-        let tab_ids: Vec<(u64, u64)> = tabs
-            .iter()
-            .map(|tab| (tab.id(), tab.doc.revision()))
-            .collect();
-        let stale = self
-            .prefabs
-            .as_ref()
-            .is_none_or(|(ty, ids, _)| ty != path || *ids != tab_ids);
+        let key = PrefabsKey {
+            path: path.to_owned(),
+            tabs: tabs
+                .iter()
+                .map(|tab| (tab.id(), tab.doc.revision()))
+                .collect(),
+            current: tabs.get(active).map(MapTab::id),
+            extras: self.extra_prefabs.len(),
+        };
+        let stale = self.prefabs.as_ref().is_none_or(|(k, _)| *k != key);
         // Counting goes through every tile, so not on every frame of a stroke.
         let stroke = tabs.iter().any(|tab| tab.tools.is_active());
-        let type_changed = self.prefabs.as_ref().is_none_or(|(ty, _, _)| ty != path);
+        let type_changed = self.prefabs.as_ref().is_none_or(|(k, _)| k.path != path);
         if stale && (!stroke || type_changed) {
-            let found = type_prefabs(tabs.iter().map(|tab| tab.doc.map()), path);
-            self.prefabs = Some((path.to_owned(), tab_ids, found));
+            let maps: Vec<&GridMap> = tabs.iter().map(|tab| tab.doc.map()).collect();
+            let current = (active < tabs.len()).then_some(active);
+            let found = type_prefabs(&maps, current, path, &self.extra_prefabs);
+            self.prefabs = Some((key, found));
         }
-        let Some((_, _, prefabs)) = &self.prefabs else {
+        let Some((_, found)) = &self.prefabs else {
             return;
         };
+        // The current map's prefabs, a line, then the rest.
+        let mut lines: Vec<Option<(&PrefabUse, bool)>> =
+            found.here.iter().map(|p| Some((p, true))).collect();
+        if !found.elsewhere.is_empty() {
+            lines.push(None);
+            lines.extend(found.elsewhere.iter().map(|p| Some((p, false))));
+        }
         let icon = ICON * scale;
         let row_height = ui.spacing().interact_size.y.max(icon + 2.0);
         let mut clicked = None;
         egui::ScrollArea::both()
             .id_salt("prefabs")
             .auto_shrink(false)
-            .show_rows(ui, row_height, prefabs.len(), |ui, range| {
-                for (prefab, count) in &prefabs[range] {
+            .show_rows(ui, row_height, lines.len(), |ui, range| {
+                for line in &lines[range] {
+                    let Some((used, here)) = line else {
+                        ui.add_sized(
+                            vec2(ui.available_width(), row_height),
+                            egui::Separator::default(),
+                        )
+                        .on_hover_text("Below: prefabs not on the current map");
+                        continue;
+                    };
                     ui.horizontal(|ui| {
-                        let look = env.looks.look(&env.env, prefab);
+                        let look = env.looks.look(&env.env, &used.prefab);
                         match env.icon_of(ui.ctx(), look, icon) {
                             Some(image) => {
                                 ui.add(image);
                             }
                             None => ui.add_space(icon),
                         }
-                        let selected = self.selected_prefab.as_ref() == Some(prefab);
-                        let text = format!("{}  ×{count}", format_prefab(prefab));
+                        let selected = self.selected_prefab.as_ref() == Some(&used.prefab);
+                        let (count, hover) = if *here {
+                            (
+                                used.here,
+                                format!(
+                                    "{} on this map, {} in all open maps",
+                                    used.here, used.total
+                                ),
+                            )
+                        } else if used.total > 0 {
+                            (used.total, format!("{} on other open maps", used.total))
+                        } else {
+                            (0, "Not on any open map".to_owned())
+                        };
+                        let mut text =
+                            RichText::new(format!("{}  ×{count}", format_prefab(&used.prefab)));
+                        if !here {
+                            text = text.weak();
+                        }
                         if ui
                             .selectable_label(selected, text)
-                            .on_hover_text("Placed this many times in the open maps")
+                            .on_hover_text(hover)
                             .clicked()
                         {
-                            clicked = Some(prefab.clone());
+                            clicked = Some(used.prefab.clone());
                         }
                     });
                 }
             });
-        if clicked.is_some() {
-            self.selected_prefab = clicked;
+        if let Some(prefab) = clicked {
+            self.select_prefab(prefab);
         }
     }
 
-    pub fn show_vars(&mut self, ui: &mut egui::Ui, env: &EnvState) {
+    /// The variables panel. `tab` is the current map, which edits apply to. Returns an error to
+    /// report, if an edit failed.
+    pub fn show_vars(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &EnvState,
+        mut tab: Option<&mut MapTab>,
+    ) -> Option<String> {
         ui.horizontal(|ui| {
             ui.strong("Variables");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut self.show_tmp, "tmp/const/static")
-                    .on_hover_text("Also list vars declared tmp, const or static");
-                ui.checkbox(&mut self.modified_only, "Modified only")
-                    .on_hover_text("Only vars set on the instance or by its type");
+                ui.menu_button("Show", |ui| {
+                    ui.checkbox(&mut self.modified_only, "Modified only")
+                        .on_hover_text("Only vars set on the instance or prefab");
+                    ui.checkbox(&mut self.by_type, "Types")
+                        .on_hover_text("Group vars by the type that declares them");
+                    ui.checkbox(&mut self.show_pins, "Pins")
+                        .on_hover_text("Show the toggles that pin vars to the top");
+                    ui.checkbox(&mut self.show_tmp, "tmp, const and static")
+                        .on_hover_text("Also list vars declared tmp, const or static");
+                });
             });
         });
         ui.separator();
-        let Some(prefab) = &self.selected_prefab else {
-            ui.weak("Select a type or prefab.");
-            return;
+        let Some(prefab) = self.shown_prefab().cloned() else {
+            ui.weak("Select a type or prefab, or pick an atom.");
+            return None;
         };
+
+        ui.horizontal(|ui| {
+            let has_instance = self.instance.is_some();
+            ui.add_enabled_ui(has_instance, |ui| {
+                if ui
+                    .selectable_label(self.mode == Mode::Instance, "Instance")
+                    .on_hover_text("Edit the picked atom only")
+                    .on_disabled_hover_text("Pick an atom to edit it alone")
+                    .clicked()
+                {
+                    self.mode = Mode::Instance;
+                }
+            });
+            if ui
+                .selectable_label(self.mode == Mode::Prefab, "Prefab")
+                .on_hover_text("Edit every copy of this prefab on the current map")
+                .clicked()
+            {
+                self.mode = Mode::Prefab;
+            }
+            if let (Mode::Instance, Some((_, atom)), Some(tab)) =
+                (self.mode, &self.instance, tab.as_deref_mut())
+                && ui
+                    .button("Find")
+                    .on_hover_text("Show the picked atom on the map")
+                    .clicked()
+            {
+                tab.focus(atom.coord);
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name_filter)
+                    .hint_text(if self.by_type {
+                        "Filter name"
+                    } else {
+                        "Filter"
+                    })
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        if self.by_type {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.type_filter)
+                    .hint_text("Filter type")
+                    .desired_width(f32::INFINITY),
+            );
+        }
+        // The prefab shown changed: start over.
         let key = prefab.to_string();
         if self.vars.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.vars = Some((key, prefab_vars(&env.env, prefab)));
+            self.vars = Some((key, prefab_vars(&env.env, &prefab)));
+            self.editing = None;
         }
-        let Some((_, rows)) = &self.vars else {
-            return;
-        };
-        ui.label(RichText::new(format_prefab(prefab)).monospace());
+        let rows = self
+            .vars
+            .as_ref()
+            .map(|(_, rows)| rows.clone())
+            .unwrap_or_default();
+        ui.label(RichText::new(format_prefab(&prefab)).monospace());
         if env.env.find(&prefab.path).is_none() {
             ui.colored_label(ui.visuals().warn_fg_color, "Type not in the environment");
         }
-        let rows: Vec<&VarRow> = rows
-            .iter()
-            .filter(|row| !self.modified_only || row.instance || row.type_sets)
-            .filter(|row| self.show_tmp || !row.tmp_const_static || row.instance)
-            .collect();
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        let lines = self.lines(&rows);
 
         // Two columns split at a fixed share of the width, so filtering doesn't move them; the
         // divider between them can be dragged.
@@ -166,42 +369,110 @@ impl Inspector {
         let row_height = ui.spacing().interact_size.y;
         let pad = ui.spacing().item_spacing.x;
         let stripe = ui.visuals().faint_bg_color;
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let mut typed = None;
+        let mut reset = None;
+        let mut toggle_pin = None;
         egui::ScrollArea::vertical()
             .id_salt("vars")
             .auto_shrink(false)
-            .show_rows(ui, row_height, rows.len(), |ui, range| {
+            .show_rows(ui, row_height, lines.len(), |ui, range| {
                 let first = range.start;
-                for (i, row) in rows[range].iter().enumerate() {
+                for (i, line) in lines[range].iter().enumerate() {
                     let (rect, _) = ui.allocate_exact_size(
                         vec2(ui.available_width(), row_height),
                         egui::Sense::hover(),
                     );
+                    let row = match line {
+                        Line::Header(title) => {
+                            cell(
+                                ui,
+                                rect.shrink2(vec2(pad, 0.0)),
+                                RichText::new(title).color(Color32::GOLD),
+                            );
+                            continue;
+                        }
+                        Line::Row(index) => &rows[*index],
+                    };
                     if (first + i) % 2 == 1 {
                         ui.painter().rect_filled(rect, 0.0, stripe);
                     }
-                    let (name, value) = if row.instance {
-                        (
-                            RichText::new(&row.name).strong(),
-                            RichText::new(&row.value).strong(),
-                        )
-                    } else if row.type_sets {
-                        (RichText::new(&row.name), RichText::new(&row.value))
-                    } else {
-                        (
-                            RichText::new(&row.name).weak(),
-                            RichText::new(&row.value).weak(),
-                        )
-                    };
+                    let mut name_left = rect.left() + pad;
+                    if self.show_pins {
+                        let size = row_height;
+                        let pin_rect =
+                            Rect::from_min_size(pos2(name_left, rect.top()), vec2(size, size));
+                        let pinned = self.pins.contains(&row.name);
+                        if ui
+                            .put(pin_rect, egui::RadioButton::new(pinned, ""))
+                            .on_hover_text(if pinned { "Unpin" } else { "Pin to the top" })
+                            .clicked()
+                        {
+                            toggle_pin = Some(row.name.clone());
+                        }
+                        name_left += size;
+                    }
+                    let mut name = RichText::new(&row.name);
+                    if row.modified {
+                        name = name.color(MODIFIED);
+                    } else if !row.instance && !row.type_sets {
+                        name = name.weak();
+                    }
+                    if row.instance {
+                        name = name.strong();
+                    }
                     let name_rect = Rect::from_min_max(
-                        pos2(rect.left() + pad, rect.top()),
+                        pos2(name_left, rect.top()),
                         pos2(split - pad, rect.bottom()),
                     );
+                    cell(ui, name_rect, name);
+
+                    let mut value_right = rect.right() - pad;
+                    if row.instance && !row.read_only {
+                        let button_rect = Rect::from_min_max(
+                            pos2(value_right - row_height, rect.top()),
+                            pos2(value_right, rect.bottom()),
+                        );
+                        if ui
+                            .put(button_rect, egui::Button::new("↺").small())
+                            .on_hover_text(format!("Reset to the type's value: {}", row.default))
+                            .clicked()
+                        {
+                            reset = Some(row.name.clone());
+                        }
+                        value_right -= row_height + pad / 2.0;
+                    }
                     let value_rect = Rect::from_min_max(
                         pos2(split + pad, rect.top()),
-                        pos2(rect.right() - pad, rect.bottom()),
+                        pos2(value_right, rect.bottom()),
                     );
-                    cell(ui, name_rect, name);
-                    cell(ui, value_rect, value.monospace());
+                    let mut text = match &self.editing {
+                        Some((name, text)) if *name == row.name => text.clone(),
+                        _ => row.value.clone(),
+                    };
+                    let mut edit = egui::TextEdit::singleline(&mut text)
+                        .id(ui.make_persistent_id(("var", &row.name)))
+                        .font(egui::TextStyle::Monospace)
+                        .interactive(!row.read_only)
+                        .desired_width(value_rect.width());
+                    if !row.instance && !row.type_sets {
+                        edit = edit.text_color(ui.visuals().weak_text_color());
+                    }
+                    let response = ui.put(value_rect, edit);
+                    let response = if row.read_only {
+                        response.on_hover_text("Declared const or static: a map can't set it")
+                    } else {
+                        response
+                    };
+                    if response.has_focus() {
+                        self.editing = Some((row.name.clone(), text.clone()));
+                    }
+                    if response.lost_focus() {
+                        self.editing = None;
+                        if !escape && text != row.value {
+                            typed = Some((row.name.clone(), text));
+                        }
+                    }
                 }
             });
 
@@ -224,6 +495,140 @@ impl Inspector {
             ui.visuals().widgets.noninteractive.bg_stroke
         };
         ui.painter().vline(split, list.y_range(), stroke);
+
+        if let Some(name) = toggle_pin {
+            match self.pins.iter().position(|pin| *pin == name) {
+                Some(index) => {
+                    self.pins.remove(index);
+                }
+                None => {
+                    self.pins.push(name);
+                    self.pins.sort();
+                }
+            }
+        }
+        let change = if let Some(name) = reset {
+            Some((name, VarChange::Reset))
+        } else if let Some((name, text)) = typed {
+            match parse_var_text(&text) {
+                Ok(value) => Some((name, VarChange::Set(value))),
+                Err(error) => {
+                    self.error = Some(format!("{name}: {} ({text})", error.message));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (name, change) = change?;
+        self.error = None;
+        self.apply(env, tab, &prefab, &name, change)
+    }
+
+    /// The lines of the variables list for these rows, filtered and grouped as the toggles say.
+    fn lines(&self, rows: &[VarRow]) -> Vec<Line> {
+        let name_filter = self.name_filter.to_lowercase();
+        let shown = |row: &VarRow| {
+            (!self.modified_only || row.instance)
+                && (self.show_tmp || !row.tmp_const_static || row.instance)
+                && row.name.to_lowercase().contains(&name_filter)
+        };
+        let mut lines = Vec::new();
+        if self.by_type {
+            // The type's own vars first, then its parents' (as StrongDMM), then instance-only.
+            let mut groups: Vec<Option<&str>> = Vec::new();
+            for row in rows {
+                let group = row.declared_by.as_deref();
+                if !groups.contains(&group) {
+                    groups.push(group);
+                }
+            }
+            groups.sort_by_key(|group| group.is_none());
+            let declared = groups.iter().filter(|g| g.is_some()).count();
+            groups[..declared].reverse();
+            let type_filter = self.type_filter.to_lowercase();
+            for group in groups {
+                let title = group.unwrap_or("Instance only");
+                if !title.to_lowercase().contains(&type_filter) {
+                    continue;
+                }
+                let indexes: Vec<usize> = (0..rows.len())
+                    .filter(|&i| rows[i].declared_by.as_deref() == group && shown(&rows[i]))
+                    .collect();
+                if !indexes.is_empty() {
+                    lines.push(Line::Header(format!("{title} ({})", indexes.len())));
+                    lines.extend(indexes.into_iter().map(Line::Row));
+                }
+            }
+            return lines;
+        }
+        let pinned: Vec<usize> = self
+            .pins
+            .iter()
+            .filter_map(|pin| rows.iter().position(|row| row.name == *pin))
+            .filter(|&i| shown(&rows[i]))
+            .collect();
+        if !pinned.is_empty() {
+            lines.push(Line::Header("Pinned".to_owned()));
+            lines.extend(pinned.iter().copied().map(Line::Row));
+            lines.push(Line::Header("Other".to_owned()));
+        }
+        lines.extend(
+            (0..rows.len())
+                .filter(|i| !pinned.contains(i) && shown(&rows[*i]))
+                .map(Line::Row),
+        );
+        lines
+    }
+
+    /// Makes `change` to the var `name` of `prefab` (the one shown), in the current mode.
+    fn apply(
+        &mut self,
+        env: &EnvState,
+        tab: Option<&mut MapTab>,
+        prefab: &Prefab,
+        name: &str,
+        change: VarChange,
+    ) -> Option<String> {
+        let new = change_var(&env.env, prefab, name, change);
+        if new == *prefab {
+            return None;
+        }
+        match (self.mode, &self.instance, tab) {
+            (Mode::Instance, Some((id, atom)), Some(tab)) if tab.id() == *id => {
+                tab.tools.end_stroke(&mut tab.doc);
+                match edit_instance(&mut tab.doc, atom, new.clone(), "Edit Variable") {
+                    Ok(Some((atom, changes))) => {
+                        tab.changed(Ok(changes));
+                        self.instance = Some((*id, atom));
+                        self.selected_prefab = Some(new);
+                        None
+                    }
+                    // The atom has gone: nothing changed.
+                    Ok(None) => {
+                        self.instance = None;
+                        self.mode = Mode::Prefab;
+                        None
+                    }
+                    Err(error) => Some(format!("Edit failed: {error}")),
+                }
+            }
+            (Mode::Instance, ..) => None,
+            (Mode::Prefab, _, tab) => {
+                if let Some(tab) = tab {
+                    tab.tools.end_stroke(&mut tab.doc);
+                    let result = edit_prefab(&mut tab.doc, prefab, &new, "Replace Prefab");
+                    if let Some(error) = tab.changed(result) {
+                        return Some(error);
+                    }
+                }
+                if !new.vars.is_empty() && !self.extra_prefabs.contains(&new) {
+                    self.extra_prefabs.push(new.clone());
+                }
+                self.selected_prefab = Some(new);
+                None
+            }
+        }
     }
 }
 

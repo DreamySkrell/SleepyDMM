@@ -718,3 +718,44 @@ fn edit_atom_is_one_step_or_joins_a_live_edit() {
     );
     undo_to_setup(&mut doc, &before);
 }
+
+#[test]
+fn an_atom_is_found_again_after_its_tile_changes() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/floor", "/area/hall"]);
+    let lamp = AtomRef::at(doc.map(), tile(1, 1), 0).unwrap();
+    assert_eq!(lamp.find_again(doc.map()), Some(lamp.clone()));
+
+    // Something placed on top moves the lamp down one.
+    put(
+        &mut doc,
+        1,
+        1,
+        &["/obj/chair", "/obj/lamp", "/turf/floor", "/area/hall"],
+    );
+    assert!(!lamp.is_current(doc.map()));
+    assert_eq!(lamp.find_again(doc.map()).unwrap().index, 1);
+
+    // Two lamps: which one it was can't be told.
+    put(
+        &mut doc,
+        1,
+        1,
+        &[
+            "/obj/lamp",
+            "/obj/chair",
+            "/obj/lamp",
+            "/turf/floor",
+            "/area/hall",
+        ],
+    );
+    let moved = AtomRef {
+        index: 3,
+        ..lamp.clone()
+    };
+    assert_eq!(moved.find_again(doc.map()), None);
+
+    // Gone.
+    put(&mut doc, 1, 1, &["/turf/floor", "/area/hall"]);
+    assert_eq!(lamp.find_again(doc.map()), None);
+}

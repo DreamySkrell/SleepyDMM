@@ -257,6 +257,18 @@ that use them.
   `/turf` and `/area` if unset). Tiles that had none to begin with don't get one, so an edit
   changes no more than it must.
 - `Document::revision` counts map changes, so views (the prefab counts) know when to refresh.
+- Variables panel (`var_edit`, StrongDMM's `cpvareditor`): instance mode edits the picked atom
+  (`edit_instance`), prefab mode replaces every copy of the prefab **on the current map**
+  (`edit_prefab`; StrongDMM's editor also acts on the current map only). Each edit is one undo
+  step and selects the new prefab. A prefab-mode edit of a prefab the map doesn't use just makes
+  the new prefab, which is how a custom prefab is made to place. Values are typed as in a map
+  (`parse_var_text`: empty is `null`, an unclosed string or list is closed, as StrongDMM), a value
+  equal to the type's default removes the var, and a reset button removes it. `const`/`static`
+  vars are read-only and BYOND's own vars (`loc`, `type`, `x`...) are left out, as StrongDMM.
+  The picked atom is followed through edits to its tile (`AtomRef::find_again`); if it is gone,
+  or another tab is current, the panel drops back to prefab mode, as StrongDMM's `Sync`.
+- Prefabs made in the editor that no map uses yet (edited in prefab mode, generated) are kept for
+  the session, so the prefabs list still shows them; StrongDMM keeps them in its prefab storage.
 
 ### Map diff
 
@@ -300,8 +312,12 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles.
 - **Centre:** map tabs and the map view, with a toolbar (tools), z-level controls, a status bar
   (hovered coordinates) and a right-click tile menu.
-- **Top right:** prefabs (variants of the selected type) and search.
-- **Bottom right:** variables of the selected instance or prefab.
+- **Top right:** prefabs (variants of the selected type) and search. Unlike StrongDMM, prefabs are
+  listed by where they are used: the plain type, then those on the current map (most used first),
+  a line, then those only on other open maps or on none.
+- **Bottom right:** variables of the selected instance or prefab. Its toggles (modified only,
+  types, pins, tmp/const/static) have no hotkeys: StrongDMM's Ctrl+1..4 are our visibility
+  filters. Pins last for the session until stage 5 saves user data.
 
 ### Mapmanip
 
@@ -415,13 +431,16 @@ Core in `sleepydmm_core::tools`, `selection` and `clipboard`, tested; see
   moves to 4c, which builds search.
 
 #### Stage 4c — variables, prefabs, search, map settings
-- [ ] Variables panel editing: instance mode (Pick) vs prefab mode (prefabs panel; replaces every
+Search is by exact type, as StrongDMM (subtypes are stage 6), and "limit to selection" uses the
+Select tool's tiles rather than StrongDMM's bounds sliders. Sanitize is on by default: Aurora's
+own tests require sanitized maps.
+- [x] Variables panel editing: instance mode (Pick) vs prefab mode (prefabs panel; replaces every
   copy), value parsing, reset per var, setting the type default removes the var; Show modified
   only, Show types, Show pins, Show tmp/const/static
 - [ ] Prefabs panel menu: new, delete, generate icon states, generate directions, copy type, search
 - [ ] Search by type or prefab (no typed prefab IDs): jump, select, delete, replace, delete/replace
   all, limit to selection; "Search" in the tile menu
-- [ ] StrongDMM's "sanitize variables" (preference, off by default): its own undo step before
+- [ ] StrongDMM's "sanitize variables" (a toggle, on by default): its own undo step before
   writing, dropping vars equal to the type default
 - [ ] New map, resize map
 

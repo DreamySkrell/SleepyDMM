@@ -1,9 +1,12 @@
-//! Core features that need a loaded codebase: var rows and the look cache.
+//! Core features that need a loaded codebase: var rows, var editing and the look cache.
 
+use sleepydmm_core::Document;
 use sleepydmm_core::env::{Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
-use sleepydmm_core::map::{Constant, Prefab};
+use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::tile_edit::TileDefaults;
+use sleepydmm_core::tools::AtomRef;
+use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
 use sleepydmm_core::view::LookCache;
 
 const CODE: &str = r#"
@@ -84,6 +87,36 @@ fn var_rows() {
         assert!(row(&bright, special).tmp_const_static, "{special}");
     }
     assert!(!brightness.tmp_const_static && !name.tmp_const_static);
+    // Only const and static are read-only.
+    assert!(row(&bright, "MAX_BRIGHTNESS").read_only && row(&bright, "lamps").read_only);
+    assert!(!row(&bright, "flicker").read_only && !brightness.read_only);
+
+    // Each var knows the type that declares it, and the value resetting it gives.
+    assert_eq!(brightness.declared_by.as_deref(), Some("/obj/lamp"));
+    assert_eq!(name.declared_by.as_deref(), Some("/atom"));
+    assert_eq!(brightness.default, "8");
+    assert!(!brightness.modified);
+    let mut dimmed = bright.clone();
+    dimmed
+        .vars
+        .insert("brightness".to_owned(), Constant::Float(2.0));
+    let dimmed_row = row(&dimmed, "brightness");
+    assert_eq!(
+        (dimmed_row.value.as_str(), dimmed_row.default.as_str()),
+        ("2", "8")
+    );
+    assert!(dimmed_row.instance && dimmed_row.modified);
+    // Set, but to the type's value: an instance var, not a change.
+    let mut same = bright.clone();
+    same.vars
+        .insert("brightness".to_owned(), Constant::Float(8.0));
+    assert!(row(&same, "brightness").instance && !row(&same, "brightness").modified);
+
+    // Vars BYOND manages are left out, unless the instance sets one.
+    assert!(!rows.iter().any(|r| r.name == "loc" || r.name == "type"));
+    let mut placed = bright.clone();
+    placed.vars.insert("x".to_owned(), Constant::Float(1.0));
+    assert!(prefab_vars(env, &placed).iter().any(|r| r.name == "x"));
 
     assert_eq!(
         row(&Prefab::from_path("/obj/lamp/computed"), "brightness").value,
@@ -96,7 +129,135 @@ fn var_rows() {
     let rows = prefab_vars(env, &unknown);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].value, "4");
-    assert!(rows[0].instance && !rows[0].type_sets);
+    assert!(rows[0].instance && !rows[0].type_sets && rows[0].modified);
+    assert_eq!(rows[0].declared_by, None);
+}
+
+fn lamp_with(name: &str, value: Constant) -> Prefab {
+    let mut prefab = Prefab::from_path("/obj/lamp");
+    prefab.vars.insert(name.to_owned(), value);
+    prefab
+}
+
+#[test]
+fn changing_vars() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let lamp = Prefab::from_path("/obj/lamp");
+
+    let dim = change_var(
+        env,
+        &lamp,
+        "brightness",
+        VarChange::Set(Constant::Float(2.0)),
+    );
+    assert_eq!(dim, lamp_with("brightness", Constant::Float(2.0)));
+    // Setting the type's value removes the var, as does resetting it.
+    let back = change_var(
+        env,
+        &dim,
+        "brightness",
+        VarChange::Set(Constant::Float(4.0)),
+    );
+    assert_eq!(back, lamp);
+    assert_eq!(change_var(env, &dim, "brightness", VarChange::Reset), lamp);
+    // `null` where the type has a value is a change.
+    let unnamed = change_var(
+        env,
+        &lamp,
+        "name",
+        VarChange::Set(parse_var_text("").unwrap()),
+    );
+    assert_eq!(unnamed, lamp_with("name", Constant::Null(None)));
+}
+
+/// A 2×1 map with a lamp on each tile, plus a dimmed lamp on the first.
+fn lamp_doc() -> Document {
+    let base = [
+        Prefab::from_path("/turf/floor"),
+        Prefab::from_path("/area/hall"),
+    ];
+    let tile = |extra: &[Prefab]| -> Vec<Prefab> { extra.iter().chain(&base).cloned().collect() };
+    let lamp = Prefab::from_path("/obj/lamp");
+    let dim = lamp_with("brightness", Constant::Float(2.0));
+    let mut map = GridMap::new(Coord3::new(2, 1, 1), tile(&[]));
+    let mut tx = Transaction::new();
+    tx.set_tile(Coord3::new(1, 1, 1), tile(&[dim, lamp.clone()]));
+    tx.set_tile(Coord3::new(2, 1, 1), tile(&[lamp]));
+    map.apply(tx).unwrap();
+    Document::new(map)
+}
+
+#[test]
+fn editing_an_instance() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let mut doc = lamp_doc();
+    let before = doc.map().clone();
+    let atom = AtomRef::at(doc.map(), Coord3::new(1, 1, 1), 1).unwrap();
+    let red = change_var(
+        env,
+        &atom.prefab,
+        "color",
+        VarChange::Set(Constant::string("#f00")),
+    );
+
+    let (now, changes) = edit_instance(&mut doc, &atom, red.clone(), "Edit Variable")
+        .unwrap()
+        .unwrap();
+    assert_eq!(now.prefab, red);
+    assert!(now.is_current(doc.map()));
+    assert_eq!(changes.tiles, vec![Coord3::new(1, 1, 1)]);
+    // Only that atom: the other plain lamp is untouched.
+    let other = &doc.map().grid().get(Coord3::new(2, 1, 1)).unwrap().prefabs[0];
+    assert_eq!(*other, Prefab::from_path("/obj/lamp"));
+    assert_eq!(doc.undo_name(), Some("Edit Variable"));
+
+    // A stale atom changes nothing.
+    assert_eq!(
+        edit_instance(&mut doc, &atom, red, "Edit Variable").unwrap(),
+        None
+    );
+
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn editing_a_prefab_replaces_every_copy() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let mut doc = lamp_doc();
+    let before = doc.map().clone();
+    let lamp = Prefab::from_path("/obj/lamp");
+    let red = change_var(
+        env,
+        &lamp,
+        "color",
+        VarChange::Set(Constant::string("#f00")),
+    );
+
+    let changes = edit_prefab(&mut doc, &lamp, &red, "Replace Prefab").unwrap();
+    assert_eq!(changes.tiles.len(), 2);
+    let first = &doc.map().grid().get(Coord3::new(1, 1, 1)).unwrap().prefabs;
+    // The dimmed lamp is another prefab and stays; order is kept.
+    assert_eq!(first[0], lamp_with("brightness", Constant::Float(2.0)));
+    assert_eq!(first[1], red);
+    assert_eq!(
+        doc.map().grid().get(Coord3::new(2, 1, 1)).unwrap().prefabs[0],
+        red
+    );
+    assert_eq!(doc.undo_name(), Some("Replace Prefab"));
+
+    // No copies left: nothing to do, and no undo step.
+    assert!(
+        edit_prefab(&mut doc, &lamp, &red, "Replace Prefab")
+            .unwrap()
+            .is_empty()
+    );
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+    assert!(!doc.can_undo());
 }
 
 #[test]

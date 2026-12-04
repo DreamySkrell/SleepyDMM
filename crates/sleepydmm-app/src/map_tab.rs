@@ -43,6 +43,8 @@ const GOLD: Color32 = Color32::from_rgb(255, 215, 0);
 const ERASE_FILL: Color32 = Color32::from_rgba_premultiplied(64, 0, 0, 64);
 const SELECT_FILL: Color32 = OVERLAY_FILL;
 const SELECT_BORDER: Color32 = Color32::GREEN;
+/// How long a tile flashes after a jump to it.
+const FLASH_TIME: Duration = Duration::from_millis(1200);
 
 /// What the map view needs from the rest of the editor to run tools.
 pub struct EditInput<'a> {
@@ -118,6 +120,8 @@ pub struct MapTab {
     pub quads_drawn: usize,
     /// The view rectangle (screen) of the last frame.
     pub view_rect: Rect,
+    /// A tile to flash, and when that started (StrongDMM's tile flick, after a jump to it).
+    flash: Option<(Coord3, Instant)>,
 }
 
 impl MapTab {
@@ -142,6 +146,7 @@ impl MapTab {
             building: true,
             quads_drawn: 0,
             view_rect: Rect::NOTHING,
+            flash: None,
         }
     }
 
@@ -254,6 +259,20 @@ impl MapTab {
         self.doc
             .save_as(path)
             .map_err(|e| format!("Saving {}: {e}", path.display()))
+    }
+
+    /// Shows the tile: its z-level, centred in the view, flashing for a moment.
+    pub fn focus(&mut self, coord: Coord3) {
+        self.set_z(coord.z);
+        let tile = view::tile_rect(coord.x, coord.y, self.doc.map().size());
+        let center = Point::new(
+            (tile.min.x + tile.max.x) / 2.0,
+            (tile.min.y + tile.max.y) / 2.0,
+        );
+        self.camera
+            .center_on(center, to_point(self.view_rect.size()));
+        self.needs_fit = false;
+        self.flash = Some((coord, Instant::now()));
     }
 
     pub fn zoom_to(&mut self, step: i32) {
@@ -542,6 +561,22 @@ impl MapTab {
                 _ => OVERLAY_FILL,
             };
             painter.rect_filled(tile_rect(a).union(tile_rect(b)), 0.0, fill);
+        }
+        if let Some((coord, start)) = self.flash
+            && coord.z == self.z
+            && start.elapsed() < FLASH_TIME
+        {
+            // Blinks three times.
+            let phase = start.elapsed().as_secs_f32() / FLASH_TIME.as_secs_f32() * 6.0;
+            if (phase as i32) % 2 == 0 {
+                painter.rect_stroke(
+                    tile_rect(coord),
+                    0.0,
+                    Stroke::new(3.0 * pixel, GOLD),
+                    StrokeKind::Outside,
+                );
+            }
+            painter.ctx().request_repaint();
         }
         if let (Some(mark), Some((_, rect))) = (preview.atom, &self.hovered_atom) {
             let color = match mark {

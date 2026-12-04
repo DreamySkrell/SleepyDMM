@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use dreammaker::constants::Constant;
-use dreammaker::objtree::{NodeIndex, ObjectTree, Type};
+use dreammaker::objtree::{NodeIndex, ObjectTree, Type, VarDeclaration};
 use sleepydmm_map::Prefab;
 
 use crate::EnvError;
@@ -205,15 +205,41 @@ impl Environment {
     /// True if the var is declared `tmp`, `const` or `static` (on this type or the parent type
     /// that declares it). StrongDMM hides these vars by default.
     pub fn is_tmp_const_or_static(&self, id: TypeId, name: &str) -> bool {
-        let mut current = Some(self.ty(id));
-        while let Some(ty) = current {
-            if let Some(declaration) = ty.vars.get(name).and_then(|var| var.declaration.as_ref()) {
-                let flags = &declaration.var_type.flags;
-                return flags.is_tmp() || flags.is_const() || flags.is_static();
+        self.declaration(id, name).is_some_and(|declaration| {
+            let flags = &declaration.var_type.flags;
+            flags.is_tmp() || flags.is_const() || flags.is_static()
+        })
+    }
+
+    /// True if the var is declared `const` or `static`, so a map can't set it (StrongDMM shows
+    /// these read-only).
+    pub fn is_read_only(&self, id: TypeId, name: &str) -> bool {
+        self.declaration(id, name).is_some_and(|declaration| {
+            let flags = &declaration.var_type.flags;
+            flags.is_const() || flags.is_static()
+        })
+    }
+
+    /// The type that declares the var (`var/name`): `id` or the nearest parent type that does.
+    pub fn declared_in(&self, id: TypeId, name: &str) -> Option<TypeId> {
+        let mut current = Some(id);
+        while let Some(at) = current {
+            let ty = self.ty(at);
+            if ty
+                .vars
+                .get(name)
+                .is_some_and(|var| var.declaration.is_some())
+            {
+                return Some(at);
             }
-            current = self.objtree.parent_of(ty);
+            current = ty.parent_type_index().map(TypeId::from_node);
         }
-        false
+        None
+    }
+
+    fn declaration(&self, id: TypeId, name: &str) -> Option<&VarDeclaration> {
+        let at = self.declared_in(id, name)?;
+        self.ty(at).vars.get(name)?.declaration.as_ref()
     }
 
     /// True if the type itself declares or sets the var, rather than inheriting it.
