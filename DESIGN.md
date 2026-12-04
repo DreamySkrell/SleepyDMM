@@ -326,10 +326,10 @@ by hand in the running app** nor re-benchmarked on Horizon. Tick each item once 
   meshes drawn on a transformed egui layer without per-frame copies)
 - [ ] Multi-Z rendering (lower z-levels under a 35% shadow, Ctrl+0, on by default, as StrongDMM)
 - [ ] Visibility filters (View menu Ctrl+1..4, Show All; checkbox mode in the environment tree)
-- [ ] Read-only prefabs panel (variants of the selected type in open maps) and variables panel
+- [x] Read-only prefabs panel (variants of the selected type in open maps) and variables panel
   (name and value columns split half and half, divider draggable; globals left out; tmp, const and
   static vars hidden unless toggled, as StrongDMM)
-- [ ] Per-panel text size: Ctrl+wheel over the environment tree, prefabs or variables panel, 10%
+- [x] Per-panel text size: Ctrl+wheel over the environment tree, prefabs or variables panel, 10%
   steps (defaults 150%, 200%, 100%); Window > Reset Layout restores sizes, text sizes and the
   variables divider
 
