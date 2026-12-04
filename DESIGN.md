@@ -288,6 +288,13 @@ are added with the features that use them.
   screen as possible (`PaneLayout::moves_to`). Merged panes keep one tab per map, the focused
   pane's view before others. Going from a single pane to several, the scratchpad goes in the
   first empty one (opened, or its tab moved there), unless it is the only tab; the focus stays.
+- Closing a view (middle click on a pane's ⏷ or the empty tab bar right of it, or Close View in
+  that menu) goes to the layout with one pane fewer, in which a neighbour takes its room
+  (`PaneLayout::without`): from two panes to single, from three to side by side, and from the grid
+  the closed pane's column becomes one. Its tabs follow those of that neighbour, which keeps
+  showing what it did. The main pane can't be closed: when a layout is picked, the big one where
+  there is one, else the first; it stays the main one as other views close. This isn't saved:
+  at startup it is as if the layout had just been picked.
 - Borders between panes (`Splits`) are one x and one y, as fractions of the space, shared by all
   layouts. A grid's borders run all the way across, so its columns and rows line up; dragging
   where they cross moves both. With two panes on one side, the horizontal border is only on that
@@ -702,6 +709,7 @@ still no freely dockable views.
   two right, two left and one right, 2×2 grid
 - [x] Borders between panes can be dragged
 - [x] Changing layout keeps every map open, moving tabs to the nearest pane
+- [x] Middle click closes a view (any but the main one), stepping down to a smaller layout
 
 ### Stage X — Unorganized TODO
 - [ ] variables panel visibility improvements (show pins and/or modified at the same time, show pinned vars last that the atom doesn't have)

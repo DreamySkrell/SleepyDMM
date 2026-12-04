@@ -145,6 +145,7 @@ enum PaneAction {
     New,
     Scratchpad,
     Layout(PaneLayout),
+    Close,
     /// A map open in another pane.
     Show(DocId),
 }
@@ -505,6 +506,22 @@ impl SleepyApp {
         }
         self.end_focused_stroke();
         let moves = self.workspace.set_layout(layout);
+        self.panes_moved(&moves);
+        if old == PaneLayout::Single && !self.workspace.is_empty() {
+            self.scratchpad_to_new_pane();
+        }
+    }
+
+    /// Closes a pane other than the main one, leaving a layout with one fewer.
+    fn close_pane(&mut self, pane: usize) {
+        self.end_focused_stroke();
+        if let Some(moves) = self.workspace.close_pane(pane) {
+            self.panes_moved(&moves);
+        }
+    }
+
+    /// Follows a change of layout, in which each old pane went to `moves[pane]`.
+    fn panes_moved(&mut self, moves: &[usize]) {
         // Maps on their way go where their panes went.
         let moved = |pane: &mut usize| *pane = moves[(*pane).min(moves.len() - 1)];
         for map in &mut self.map_loading {
@@ -515,11 +532,9 @@ impl SleepyApp {
         for (_, pane) in &mut self.queued_maps {
             moved(pane);
         }
+        let layout = self.workspace.layout();
         if layout != PaneLayout::Single {
             self.several = layout;
-        }
-        if old == PaneLayout::Single && !self.workspace.is_empty() {
-            self.scratchpad_to_new_pane();
         }
     }
 
@@ -1458,12 +1473,13 @@ impl SleepyApp {
         let focused = index == self.workspace.focused();
         let split = self.workspace.panes().len() > 1;
         let layout = self.workspace.layout();
+        let closable = self.workspace.can_close_pane(index);
         let mut activate = None;
         let mut close = None;
         let mut chosen = None;
         let pane = &self.workspace.panes()[index];
         let shown = pane.shown().map(|view| view.id);
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             // Room for the menu button after the tabs, however many there are.
             let button = ui.spacing().interact_size.x;
             let width = (ui.available_width() - button).max(0.0);
@@ -1516,16 +1532,40 @@ impl SleepyApp {
                         }
                     });
                 });
+            let mut hint = "Open a map in this pane, or change the layout".to_owned();
+            if closable {
+                hint += "\nMiddle-click here or right of here to close this view";
+            }
             ui.menu_button("⏷", |ui| {
                 chosen = self.pane_items(ui, index);
                 ui.separator();
+                if closable {
+                    let item = egui::Button::new("Close View").shortcut_text("Middle Click");
+                    if ui
+                        .add(item)
+                        .on_hover_text("Its tabs move to the view that takes its place")
+                        .clicked()
+                    {
+                        chosen = Some(PaneAction::Close);
+                    }
+                }
                 if let Some(layout) = layout_menu(ui, layout) {
                     chosen = Some(PaneAction::Layout(layout));
                 }
             })
             .response
-            .on_hover_text("Open a map in this pane, or change the layout");
+            .on_hover_text(hint)
         });
+        // The menu button and the empty rest of the tab bar close the view on a middle click.
+        if closable {
+            let (button, mut rest) = (row.inner, row.response.rect);
+            rest.min.x = button.rect.right();
+            rest.max.x = ui.max_rect().right();
+            let rest = ui.interact(rest, ui.scope_id().with("close_view"), egui::Sense::click());
+            if button.middle_clicked() || rest.middle_clicked() {
+                chosen = Some(PaneAction::Close);
+            }
+        }
         if let Some(view) = activate {
             self.end_focused_stroke();
             self.workspace.activate(view);
@@ -1592,6 +1632,7 @@ impl SleepyApp {
                 self.open_scratchpad_in(index);
             }
             PaneAction::Layout(layout) => self.set_layout(layout),
+            PaneAction::Close => self.close_pane(index),
             PaneAction::Show(map) => self.show_map(index, map),
         }
     }
@@ -1781,8 +1822,10 @@ impl SleepyApp {
             ui.ctx().request_repaint();
         }
         ui.push_id(("pane", index), |ui| {
+            let layout = self.workspace.layout();
             self.tab_bar(ui, index);
-            if index >= self.workspace.panes().len() {
+            // Its menu may have changed the layout; the panes are drawn again next frame.
+            if self.workspace.layout() != layout {
                 return;
             }
             let focused = index == self.workspace.focused();

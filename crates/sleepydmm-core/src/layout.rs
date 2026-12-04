@@ -142,6 +142,35 @@ impl PaneLayout {
         self.areas(Splits::default()).len()
     }
 
+    /// The pane that is the main one when the layout is picked: the big one where there is one,
+    /// else the first.
+    pub fn main_pane(self) -> usize {
+        match self {
+            PaneLayout::TwoAndOne => 2,
+            _ => 0,
+        }
+    }
+
+    /// The layout left when `pane` is closed, a neighbour taking the room. `None` for the only
+    /// pane, and for one that isn't there.
+    pub fn without(self, pane: usize) -> Option<PaneLayout> {
+        use PaneLayout::*;
+        if pane >= self.panes() {
+            return None;
+        }
+        Some(match self {
+            Single => return None,
+            SideBySide | Stacked => Single,
+            // Closing the big pane leaves the other two, one above the other.
+            OneAndTwo if pane == 0 => Stacked,
+            TwoAndOne if pane == 2 => Stacked,
+            OneAndTwo | TwoAndOne => SideBySide,
+            // The panes of the closed one's column become one.
+            Grid if pane.is_multiple_of(2) => OneAndTwo,
+            Grid => TwoAndOne,
+        })
+    }
+
     /// Each pane's place, in pane order.
     pub fn areas(self, splits: Splits) -> Vec<Area> {
         let Splits { x, y } = splits;
@@ -256,6 +285,33 @@ mod tests {
         assert_eq!(splits, Splits { x: 0.8, y: 0.5 });
         let splits = Splits { x: 0.3, y: 0.3 }.clamped(Splits { x: 0.2, y: 0.2 });
         assert_eq!(splits, Splits { x: 0.3, y: 0.3 });
+    }
+
+    #[test]
+    fn closing_a_pane_leaves_a_smaller_layout() {
+        assert_eq!(SideBySide.without(1), Some(Single));
+        assert_eq!(Stacked.without(0), Some(Single));
+        assert_eq!(OneAndTwo.without(2), Some(SideBySide));
+        assert_eq!(OneAndTwo.without(0), Some(Stacked));
+        assert_eq!(TwoAndOne.without(0), Some(SideBySide));
+        assert_eq!(TwoAndOne.without(2), Some(Stacked));
+        assert_eq!(Grid.without(1), Some(TwoAndOne));
+        assert_eq!(Grid.without(2), Some(OneAndTwo));
+        assert_eq!(Grid.without(3), Some(TwoAndOne));
+        assert_eq!(Single.without(0), None);
+        for layout in PaneLayout::ALL {
+            assert_eq!(layout.without(layout.panes()), None);
+            for pane in 0..layout.panes() {
+                let Some(smaller) = layout.without(pane) else {
+                    continue;
+                };
+                assert_eq!(smaller.panes(), layout.panes() - 1);
+                // Only the closed pane is merged into another.
+                let moves = layout.moves_to(smaller);
+                let shared = moves.iter().filter(|&&to| to == moves[pane]).count();
+                assert_eq!(shared, 2, "{layout:?} without {pane}");
+            }
+        }
     }
 
     #[test]

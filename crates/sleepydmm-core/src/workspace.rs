@@ -88,6 +88,8 @@ pub struct Workspace<V> {
     layout: PaneLayout,
     panes: Vec<Pane<V>>,
     focused: usize,
+    /// The pane that can't be closed.
+    main: usize,
     next_id: u64,
 }
 
@@ -104,6 +106,7 @@ impl<V> Workspace<V> {
             layout: PaneLayout::Single,
             panes: vec![Pane::new()],
             focused: 0,
+            main: 0,
             next_id: 0,
         }
     }
@@ -132,6 +135,11 @@ impl<V> Workspace<V> {
         if pane < self.panes.len() {
             self.focused = pane;
         }
+    }
+
+    /// True if [`close_pane`](Self::close_pane) would close it: any but the main pane, of several.
+    pub fn can_close_pane(&self, pane: usize) -> bool {
+        pane != self.main && self.layout.without(pane).is_some()
     }
 
     /// The open maps, in the order they were opened.
@@ -252,30 +260,58 @@ impl<V> Workspace<V> {
     /// or else the first of their shown ones. The focus goes with the focused pane's tabs. Returns
     /// where each old pane went.
     pub fn set_layout(&mut self, layout: PaneLayout) -> Vec<usize> {
+        let order: Vec<usize> = (0..self.panes.len()).collect();
+        let shown: Vec<usize> = std::iter::once(self.focused)
+            .chain(order.iter().copied())
+            .collect();
+        let moves = self.rearrange(layout, &order, &shown);
+        self.main = layout.main_pane();
+        moves
+    }
+
+    /// Closes a pane, going to the layout without it ([`PaneLayout::without`]). No map closes: its
+    /// tabs go after those of the pane that takes its room, which keeps showing what it did. The
+    /// main pane stays the main one wherever that leaves it. Returns where each old pane went, or
+    /// `None` if this one can't be closed.
+    pub fn close_pane(&mut self, pane: usize) -> Option<Vec<usize>> {
+        let layout = self.layout.without(pane)?;
+        if !self.can_close_pane(pane) {
+            return None;
+        }
+        let others = (0..self.panes.len()).filter(|&other| other != pane);
+        let order: Vec<usize> = others.chain([pane]).collect();
+        let moves = self.rearrange(layout, &order, &order);
+        self.main = moves[self.main];
+        Some(moves)
+    }
+
+    /// Moves the panes' tabs into a new layout, taking the panes in `order`. A merged pane shows
+    /// the tab of the first pane in `shown` that goes there and has one.
+    fn rearrange(&mut self, layout: PaneLayout, order: &[usize], shown: &[usize]) -> Vec<usize> {
         let moves = self.layout.moves_to(layout);
-        let old = std::mem::take(&mut self.panes);
-        // The tab to show in each new pane: the focused pane's goes first.
-        let mut shown: Vec<Option<ViewId>> = vec![None; layout.panes()];
-        for pane in std::iter::once(self.focused).chain(0..old.len()) {
+        let mut old: Vec<Pane<V>> = std::mem::take(&mut self.panes);
+        // The tab to show in each new pane.
+        let mut show: Vec<Option<ViewId>> = vec![None; layout.panes()];
+        for &pane in shown {
             if let Some(view) = old[pane].shown() {
-                shown[moves[pane]].get_or_insert(view.id);
+                show[moves[pane]].get_or_insert(view.id);
             }
         }
         self.panes = (0..layout.panes()).map(|_| Pane::new()).collect();
-        for (pane, tabs) in old.into_iter().enumerate() {
+        for &pane in order {
             let target = moves[pane];
             let into = &mut self.panes[target];
-            for view in tabs.views {
+            for view in std::mem::take(&mut old[pane].views) {
                 match into.index_of(view.doc) {
                     None => into.views.push(view),
                     // Of two tabs of a map, the one to be shown stays, or else the first.
-                    Some(index) if shown[target] == Some(view.id) => into.views[index] = view,
+                    Some(index) if show[target] == Some(view.id) => into.views[index] = view,
                     Some(_) => {}
                 }
             }
         }
-        for (pane, shown) in self.panes.iter_mut().zip(shown) {
-            let index = shown.and_then(|id| pane.views.iter().position(|view| view.id == id));
+        for (pane, show) in self.panes.iter_mut().zip(show) {
+            let index = show.and_then(|id| pane.views.iter().position(|view| view.id == id));
             pane.active = index.unwrap_or(0);
         }
         self.focused = moves[self.focused];
@@ -534,6 +570,46 @@ mod tests {
         ws.activate(view_named(&ws, "b"));
         ws.set_layout(PaneLayout::Single);
         assert_eq!(layout(&ws), [">a b*"]);
+    }
+
+    #[test]
+    fn closing_a_pane_hands_its_tabs_to_a_neighbour() {
+        let mut ws = arranged(PaneLayout::SideBySide);
+        let a = ws.open(0, doc(), named("a"));
+        ws.open(1, doc(), named("b"));
+        show(&mut ws, 1, a, "a2", "a");
+        // The main pane stays.
+        assert_eq!(ws.close_pane(0), None);
+        // The closed pane was focused and showed the map too: the main one's view stays on show.
+        assert_eq!(ws.close_pane(1), Some(vec![0, 0]));
+        assert_eq!(layout(&ws), [">a* b"]);
+        assert_eq!(ws.close_pane(0), None);
+
+        // An empty neighbour shows what comes to it.
+        let mut ws = arranged(PaneLayout::SideBySide);
+        ws.open(1, doc(), named("b"));
+        ws.close_pane(1);
+        assert_eq!(layout(&ws), [">b*"]);
+    }
+
+    #[test]
+    fn the_main_pane_stays_main_as_panes_close() {
+        let mut ws = arranged(PaneLayout::TwoAndOne);
+        ws.open(0, doc(), named("top"));
+        ws.open(2, doc(), named("main"));
+        ws.focus(2);
+        assert!(!ws.can_close_pane(2));
+        ws.close_pane(0);
+        assert_eq!(ws.layout(), PaneLayout::SideBySide);
+        assert_eq!(layout(&ws), ["top*", ">main*"]);
+        // The big pane is now on the right of two, and still the main one.
+        assert!(!ws.can_close_pane(1));
+        ws.close_pane(0);
+        assert_eq!(layout(&ws), [">main* top"]);
+        // Picking a layout starts over.
+        ws.set_layout(PaneLayout::SideBySide);
+        assert!(!ws.can_close_pane(0));
+        assert!(ws.can_close_pane(1));
     }
 
     #[test]
