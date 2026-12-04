@@ -122,3 +122,13 @@ family = "aux"
 [autowire]
 cable = "/obj/structure/cable"
 marker_state = "autowire"
+# These get a knot under them, which is what connects them.
+apcs = ["/obj/structure/machinery/power/apc"]
+
+# Routing: new cables from the APCs and loose cable ends of a selection.
+[autowire.route]
+# What a tile costs, unless a rule below covers its turf.
+cost = 5
+costs = [{ types = ["/turf/simulated/floor/plating"], cost = 1 }]
+# Crossed only if there is no other way.
+avoid = ["/turf/simulated/wall", "/obj/effect/map_effect/window_spawner"]

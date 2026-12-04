@@ -1104,7 +1104,7 @@ impl SleepyApp {
             prefab: self.inspector.selected_prefab.as_ref(),
             clipboard: self.clipboard.as_ref(),
             focused: true,
-            route: None,
+            routes: Vec::new(),
         };
         let output = MapTab::from(tab).tile_action(action, None, &edit, env);
         self.take_output(ctx, output);
@@ -2200,7 +2200,11 @@ impl SleepyApp {
                 prefab: self.inspector.selected_prefab.as_ref(),
                 clipboard: self.clipboard.as_ref(),
                 focused,
-                route: self.connect.preview(tab.doc_id).filter(|_| focused),
+                routes: if focused {
+                    self.connect.previews(tab.doc_id)
+                } else {
+                    Vec::new()
+                },
             };
             let output = MapTab::from(tab).show(ui, env, &edit);
             // A pick is about the map it was made in.

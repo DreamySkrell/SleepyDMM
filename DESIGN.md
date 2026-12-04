@@ -408,7 +408,10 @@ them.
 - Cables: a cable's ends are its `icon_state` (`"d1-d2"`), and cables belong together if their
   `color` vars match. The new types are found by `icon_state` among those beside the marker's
   (`green/straight/...` beside `green/autowire`), so no naming scheme is built in. A cable the
-  tile already has isn't laid twice. Knots under machinery are up to the mapper.
+  tile already has isn't laid twice. A marker under an APC (`[autowire]` `apcs`) that has no knot
+  also puts one there, sharing an end with its cables: the knot is what connects the APC. One knot
+  of any colour is enough, and two colours' knots would connect their cables. Knots under other
+  machinery (terminals, SMESes) are up to the mapper.
 - **Routing** (`autoconnect::route`, an option of the Autopipe window, off by default) lays new
   pipes joining the vents, scrubbers and open pipe ends of the selection, one network per family.
   It does the common, tedious case and no clever pipe setups.
@@ -437,6 +440,24 @@ them.
   - Before Run, the map outlines what will be connected, with an arrow out of each open side (red
     if it can't be), and shows the new pipes see-through. It isn't worked out during a drag.
   - Not in the CLI, which has no selections.
+- **Cable routing** (`autoconnect::wire_route`, "Route new cables" in the Autowire window) works as
+  pipe routing does, with the same search (`autoconnect::network`), costs of its own
+  (`[autowire.route]`) and these differences:
+  - One colour a run: that of the selected cables if they all have one, else the window asks. The
+    colour ticks are about markers only.
+  - An APC without a knot that has a cable of the colour on its tile, or beside it pointing at it,
+    gets a knot there (with a cable to each further side pointed from). Any other is reached from
+    whichever side is cheapest, and the route ends there in a knot.
+  - A loose end is a cable end pointing at a selected tile where no cable of any colour points
+    back, a knot's included. A network with none is joined anywhere, by a new cable sharing an end
+    with one of its own; cables are never changed or removed.
+  - In game cables connect whatever their colour, so networks are followed through every colour,
+    and a new cable may cross other colours but never shares an end with one or points at one's.
+  - A step from one APC straight to the next is taken only if there is no other way, or nothing
+    else to join: both knots would be used up.
+  - Diagonal and up/down ends are neither extended nor connected.
+  - On a whole z-level it can take a second or two, and one loose end makes it join every separate
+    grid of the colour: it is meant for rooms and departments.
 - Each tool has a window of its own (Tools menu; the tile menu opens it set to the selection):
   scope (selection or whole map), checkboxes of the pipe families and marker variants, or of the
   cable colours, Run, and under it what the last run replaced and left to check, with the places to
@@ -886,10 +907,12 @@ was dropped: routing doesn't touch devices.
 - [x] Preview: targets outlined and new pipes shown before Run
 - [ ] Maybe: reshape existing pipes in a selection without placing markers
 
-#### Stage 11c — better autowire
-- [ ] Automatic connection, as in 11b (APCs to the nearest cable)
-- [ ] Knots under APCs, terminals and SMESes
-- [ ] Preview, as in 11b
+#### Stage 11c — better autowire (done)
+See [Autopipe and autowire](#autopipe-and-autowire). Only APCs: they are the common case, so
+terminals and SMESes were dropped.
+- [x] Routing: connect the APCs and loose cable ends of a selection, as in 11b
+- [x] Knots under APCs, from markers and from routing
+- [x] Preview, as in 11b
 - [ ] Maybe: reshape existing cables without placing markers
 
 ### Stage X — Unorganized TODO

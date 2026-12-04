@@ -5,8 +5,10 @@
 //! is read, so a part of a map joins up with the rest. Neighbours are judged as the map was before
 //! the run. Like [`bulk`](crate::bulk), these only build a [`Transaction`].
 
+mod network;
 mod pipes;
 mod route;
+mod wire_route;
 mod wires;
 
 use sleepydmm_env::{Environment, VarValue};
@@ -15,8 +17,10 @@ use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use crate::selection::Selection;
 use crate::view::{AtomFilter, Visibility};
 
+pub use network::{Plan, Target};
 pub use pipes::{PipeSkip, autopipe, pipe_families};
-pub use route::{Plan, RouteOptions, Target, route};
+pub use route::{RouteOptions, route};
+pub use wire_route::{WireOptions, wire_route};
 pub use wires::{autowire, cable_markers};
 
 /// A kind of pipe or cable that a run can be limited by.
@@ -111,7 +115,7 @@ pub struct Outcome {
     pub replaced: usize,
     /// Atoms removed as redundant beside what a marker becomes.
     pub removed: usize,
-    /// New pipes laid by routing.
+    /// New pipes or cables laid by routing.
     pub laid: usize,
     /// Pipes routing gave another side.
     pub reshaped: usize,

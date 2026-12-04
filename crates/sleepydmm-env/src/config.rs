@@ -147,6 +147,27 @@ pub enum PortShape {
 pub struct Autowire {
     pub cable: String,
     pub marker_state: String,
+    /// APC types (with subtypes), which need a knot under them to be connected.
+    #[serde(default)]
+    pub apcs: Vec<String>,
+    /// How routing lays new cables; without it, there is none.
+    #[serde(default)]
+    pub route: Option<WireRoute>,
+}
+
+/// Cable routing's rules: what it costs to lay a cable on a tile, as [`Route`]'s.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRoute {
+    /// The cost of a tile whose turf no rule of `costs` covers.
+    pub cost: u32,
+    /// Costs of other tiles by their turf; the first rule that covers it applies.
+    #[serde(default)]
+    pub costs: Vec<TurfCost>,
+    /// Tiles holding any of these types (with subtypes) are crossed only if there is no other
+    /// way, and then as few as can be.
+    #[serde(default)]
+    pub avoid: Vec<String>,
 }
 
 /// The types that stop Select Room's flood fill: a tile holding one is a room boundary.
@@ -244,13 +265,21 @@ impl CodebaseConfig {
                 }
             }
         }
-        if let Some(wires) = &config.autowire
-            && !wires.cable.starts_with('/')
-        {
-            return Err(error(format!(
-                "autowire: {:?} is not a type path",
-                wires.cable
-            )));
+        if let Some(wires) = &config.autowire {
+            let route = wires.route.iter().flat_map(|route| {
+                route
+                    .costs
+                    .iter()
+                    .flat_map(|rule| &rule.types)
+                    .chain(&route.avoid)
+            });
+            if let Some(path) = std::iter::once(&wires.cable)
+                .chain(&wires.apcs)
+                .chain(route)
+                .find(|p| !p.starts_with('/'))
+            {
+                return Err(error(format!("autowire: {path:?} is not a type path")));
+            }
         }
         Ok(config)
     }

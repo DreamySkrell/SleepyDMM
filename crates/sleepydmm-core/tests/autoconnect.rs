@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::{
-    Outcome, PipeSkip, Plan, Problem, RouteOptions, Scope, autopipe, autowire, cable_markers,
-    pipe_families, route,
+    Outcome, PipeSkip, Plan, Problem, RouteOptions, Scope, WireOptions, autopipe, autowire,
+    cable_markers, pipe_families, route, wire_route,
 };
 use sleepydmm_core::env::{CodebaseConfig, Environment};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
@@ -86,6 +86,15 @@ const CODE: &str = r#"
 	color = "green"
 /obj/cable/green/autowire
 	icon_state = "autowire"
+/obj/cable/green/knot/north
+	icon_state = "0-1"
+/obj/cable/green/knot/west
+	icon_state = "0-8"
+/obj/cable/green/straight/north_south
+	icon_state = "1-2"
+/obj/cable/green/straight/east_west
+	icon_state = "4-8"
+/obj/apc
 "#;
 
 const CONFIG: &str = r#"
@@ -144,6 +153,12 @@ family = "red"
 [autowire]
 cable = "/obj/cable"
 marker_state = "autowire"
+apcs = ["/obj/apc"]
+
+[autowire.route]
+cost = 5
+costs = [{ types = ["/turf/plating"], cost = 1 }]
+avoid = ["/turf/wall", "/obj/window"]
 "#;
 
 const MARKER: &str = "/obj/atmos/pipe/manifold4w/hidden/supply";
@@ -730,7 +745,7 @@ fn after(map: &GridMap, plan: &Plan) -> GridMap {
 /// The `(column, row)` of the tiles the plan puts or reshapes pipes on, sorted.
 fn piped(map: &GridMap, plan: &Plan) -> Vec<(i32, i32)> {
     let mut tiles: Vec<(i32, i32)> = plan
-        .pipes
+        .pieces
         .iter()
         .map(|(at, _)| (at.x - 1, map.size().y - at.y))
         .collect();
@@ -751,7 +766,7 @@ fn at(map: &GridMap, column: i32, row: i32) -> Vec<Prefab> {
 /// Nothing is left open: routing the result again finds nothing to do.
 fn all_connected(f: &Fixture, map: &GridMap) {
     let again = routed(f, map, Some(everything(map)), Some("hidden"));
-    assert!(again.outcome.transaction.is_empty(), "{:?}", again.pipes);
+    assert!(again.outcome.transaction.is_empty(), "{:?}", again.pieces);
     assert!(
         again.outcome.unresolved.is_empty(),
         "{:?}",
@@ -783,7 +798,7 @@ fn routing_prefers_plating_and_joins_everything() {
         ],
     );
     let plan = routed(&f, &map, Some(everything(&map)), None);
-    assert_eq!(plan.found_variant.as_deref(), Some("hidden"));
+    assert_eq!(plan.found.as_deref(), Some("hidden"));
     assert_eq!(plan.targets.len(), 5);
     assert!(plan.outcome.unresolved.is_empty());
     let mut expected = vec![
@@ -862,7 +877,7 @@ fn routing_starts_from_what_autopipe_makes_of_markers() {
         ],
     );
     let plan = routed(&f, &map, Some(everything(&map)), None);
-    assert_eq!(plan.found_variant.as_deref(), Some("hidden"));
+    assert_eq!(plan.found.as_deref(), Some("hidden"));
     let result = after(&map, &plan);
     for column in 1..=3 {
         assert_eq!(at(&result, column, 0), [with_dir(SIMPLE, 4)], "{column}");
@@ -905,7 +920,7 @@ fn routing_asks_for_a_variant_it_cannot_tell() {
         &[(0, 0, with_dir(VENT, 4)), (2, 0, with_dir(VENT, 8))],
     );
     let plan = routed(&f, &map, Some(everything(&map)), None);
-    assert!(plan.needs_variant);
+    assert!(plan.needs_choice);
     assert_eq!(plan.targets.len(), 2);
     assert_eq!(plan.targets[0].front(), Some(Coord3::new(2, 1, 1)));
     assert!(plan.outcome.transaction.is_empty());
@@ -950,5 +965,364 @@ fn routing_leaves_unbroken_mains_alone_when_nothing_is_open() {
     let map = drawn(&["...", "...", "..."], &[main(1, 0), main(1, 2)]);
     let tiles = Selection::rect(Coord3::new(2, 1, 1), Coord3::new(2, 3, 1));
     let plan = routed(&f, &map, Some(tiles), None);
+    assert!(plan.targets.is_empty() && plan.outcome.transaction.is_empty());
+}
+
+const APC: &str = "/obj/apc";
+const GREEN: &str = "/obj/cable/green/autowire";
+
+fn cable(short: &str) -> Prefab {
+    prefab(&format!("/obj/cable/{short}"))
+}
+
+/// The cables of a tile of a drawn map, without `/obj/cable/`.
+fn cables(map: &GridMap, column: i32, row: i32) -> Vec<String> {
+    let coord = Coord3::new(column + 1, map.size().y - row, 1);
+    let tile = map.grid().get(coord).unwrap();
+    tile.prefabs
+        .iter()
+        .filter_map(|p| p.path.strip_prefix("/obj/cable/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn wire_routed(f: &Fixture, map: &GridMap, view: &View, marker: Option<&str>) -> Plan {
+    let config = f.config.autowire.as_ref().unwrap();
+    let options = WireOptions {
+        marker: marker.map(str::to_owned),
+    };
+    wire_route(
+        map,
+        &f.env,
+        config,
+        &view.scope(),
+        &view.skip_wires,
+        &options,
+    )
+}
+
+fn selected(tiles: Selection) -> View {
+    View {
+        tiles: Some(tiles),
+        ..View::default()
+    }
+}
+
+/// Routes red cables over the whole map.
+fn wire_all(f: &Fixture, map: &GridMap) -> Plan {
+    wire_routed(f, map, &selected(everything(map)), Some(WIRE))
+}
+
+/// Nothing is left to do: routing the result again changes and reports nothing.
+fn all_wired(f: &Fixture, map: &GridMap) {
+    let again = wire_all(f, map);
+    assert!(again.outcome.transaction.is_empty(), "{:?}", again.pieces);
+    assert!(
+        again.outcome.unresolved.is_empty(),
+        "{:?}",
+        again.outcome.unresolved
+    );
+}
+
+#[test]
+fn a_marker_under_an_apc_gets_a_knot() {
+    let f = fixture();
+    let under = |sides: &str, extra: &[Prefab]| {
+        let mut atoms = vec![(2, 2, prefab(APC)), (2, 2, prefab(WIRE))];
+        atoms.extend(extra.iter().map(|p| (2, 2, p.clone())));
+        atoms.extend(
+            markers(sides)
+                .into_iter()
+                .map(|(x, y, _)| (x, y, prefab(WIRE))),
+        );
+        let map = map(&atoms);
+        let view = selected(Selection::rect(Coord3::new(2, 2, 1), Coord3::new(2, 2, 1)));
+        let outcome = wires(&f, &map, &view);
+        applied(map, outcome, 2, 2)
+            .into_iter()
+            .filter_map(|p| p.path.strip_prefix("/obj/cable/").map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    // At a dead end the marker is a knot already.
+    assert_eq!(under("n", &[]), ["red/knot/north"]);
+    assert_eq!(
+        under("ns", &[]),
+        ["red/straight/north_south", "red/knot/north"]
+    );
+    // One knot is enough, whatever its colour.
+    assert_eq!(
+        under("ns", &[cable("green/knot/west")]),
+        ["red/straight/north_south", "green/knot/west"]
+    );
+}
+
+#[test]
+fn markers_of_two_colors_put_one_knot_under_an_apc() {
+    let f = fixture();
+    let map = map(&[
+        (2, 2, prefab(APC)),
+        (2, 2, prefab(WIRE)),
+        (2, 2, prefab(GREEN)),
+        (2, 3, prefab(WIRE)),
+        (2, 1, prefab(WIRE)),
+        (1, 2, prefab(GREEN)),
+        (3, 2, prefab(GREEN)),
+    ]);
+    let view = selected(Selection::rect(Coord3::new(2, 2, 1), Coord3::new(2, 2, 1)));
+    let outcome = wires(&f, &map, &view);
+    let paths: Vec<String> = applied(map, outcome, 2, 2)
+        .into_iter()
+        .map(|p| p.path)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/obj/apc",
+            "/obj/cable/red/straight/north_south",
+            "/obj/cable/red/knot/north",
+            "/obj/cable/green/straight/east_west",
+        ]
+    );
+}
+
+#[test]
+fn wire_routing_joins_apcs() {
+    let f = fixture();
+    let map = drawn(&["....."], &[(0, 0, prefab(APC)), (4, 0, prefab(APC))]);
+    let plan = wire_all(&f, &map);
+    assert_eq!(plan.targets.len(), 2);
+    assert_eq!(plan.outcome.laid, 5);
+    let result = after(&map, &plan);
+    assert_eq!(cables(&result, 0, 0), ["red/knot/east"]);
+    for column in 1..=3 {
+        assert_eq!(cables(&result, column, 0), ["red/straight/east_west"]);
+    }
+    assert_eq!(cables(&result, 4, 0), ["red/knot/west"]);
+    all_wired(&f, &result);
+}
+
+#[test]
+fn wire_routes_end_at_apcs() {
+    let f = fixture();
+    let apc = |column| (column, 0, prefab(APC));
+    let map = drawn(&["...", "..."], &[apc(0), apc(1), apc(2)]);
+    let plan = wire_all(&f, &map);
+    assert!(plan.outcome.unresolved.is_empty());
+    let result = after(&map, &plan);
+    for column in 0..=2 {
+        let under = cables(&result, column, 0);
+        assert!(
+            matches!(&under[..], [knot] if knot.starts_with("red/knot/")),
+            "{under:?}"
+        );
+    }
+    all_wired(&f, &result);
+}
+
+#[test]
+fn wire_routing_branches_off_an_unbroken_main() {
+    let f = fixture();
+    // The main leaves the map on both sides, so it has no loose end.
+    let main = |column| (column, 0, cable("red/straight/east_west"));
+    let map = drawn(
+        &["...", "...", "..."],
+        &[main(0), main(1), main(2), (1, 2, prefab(APC))],
+    );
+    let tiles = Selection::rect(Coord3::new(2, 1, 1), Coord3::new(2, 3, 1));
+    let plan = wire_routed(&f, &map, &selected(tiles), None);
+    assert_eq!(plan.found.as_deref(), Some(WIRE));
+    let result = after(&map, &plan);
+    assert_eq!(
+        cables(&result, 1, 0),
+        ["red/straight/east_west", "red/corner/south_east"]
+    );
+    assert_eq!(cables(&result, 1, 1), ["red/straight/north_south"]);
+    assert_eq!(cables(&result, 1, 2), ["red/knot/north"]);
+    assert_eq!(cables(&result, 0, 0), ["red/straight/east_west"]);
+    all_wired(&f, &result);
+}
+
+#[test]
+fn an_apc_beside_a_cable_on_its_tile_just_gets_a_knot() {
+    let f = fixture();
+    let main = |column| (column, 0, cable("red/straight/east_west"));
+    let map = drawn(&["..."], &[main(0), (1, 0, prefab(APC)), main(1), main(2)]);
+    let plan = wire_all(&f, &map);
+    assert_eq!((plan.outcome.laid, plan.targets.len()), (1, 1));
+    let result = after(&map, &plan);
+    assert_eq!(
+        cables(&result, 1, 0),
+        ["red/straight/east_west", "red/knot/east"]
+    );
+    all_wired(&f, &result);
+}
+
+#[test]
+fn an_apc_that_cables_point_at_gets_a_knot_facing_them() {
+    let f = fixture();
+    // Another APC is as near to it as can be, but the end there already has first claim.
+    let map = drawn(
+        &["...", "..."],
+        &[
+            (0, 0, cable("red/knot/east")),
+            (1, 0, prefab(APC)),
+            (1, 1, prefab(APC)),
+        ],
+    );
+    let plan = wire_all(&f, &map);
+    assert!(plan.outcome.unresolved.is_empty());
+    let result = after(&map, &plan);
+    assert_eq!(cables(&result, 1, 0)[0], "red/knot/west");
+    all_wired(&f, &result);
+    // Ends from two sides are both taken in.
+    let map = drawn(
+        &["..."],
+        &[
+            (0, 0, cable("red/knot/east")),
+            (1, 0, prefab(APC)),
+            (2, 0, cable("red/knot/west")),
+        ],
+    );
+    let plan = wire_all(&f, &map);
+    let result = after(&map, &plan);
+    assert_eq!(
+        cables(&result, 1, 0),
+        ["red/knot/east", "red/straight/east_west"]
+    );
+    all_wired(&f, &result);
+}
+
+#[test]
+fn wire_routing_joins_loose_ends() {
+    let f = fixture();
+    // Two knots pointing at each other across a gap.
+    let map = drawn(
+        &["...."],
+        &[
+            (0, 0, cable("red/knot/east")),
+            (3, 0, cable("red/knot/west")),
+        ],
+    );
+    let plan = wire_all(&f, &map);
+    assert_eq!(plan.targets.len(), 2);
+    assert_eq!(plan.targets[0].front(), Some(Coord3::new(2, 1, 1)));
+    let result = after(&map, &plan);
+    assert_eq!(cables(&result, 1, 0), ["red/straight/east_west"]);
+    assert_eq!(cables(&result, 2, 0), ["red/straight/east_west"]);
+    all_wired(&f, &result);
+}
+
+#[test]
+fn wire_routing_stays_clear_of_other_colors() {
+    let f = fixture();
+    // A red knot pointing south, and an APC, above a green cable.
+    let ends = [
+        (1, 0, prefab(APC)),
+        (1, 0, cable("red/knot/south")),
+        (1, 2, prefab(APC)),
+    ];
+    let tiles = || Selection::rect(Coord3::new(2, 1, 1), Coord3::new(2, 3, 1));
+    // Crossing it is fine.
+    let mut atoms = ends.to_vec();
+    atoms.push((1, 1, cable("green/straight/east_west")));
+    let map = drawn(&["...", "...", "..."], &atoms);
+    let plan = wire_routed(&f, &map, &selected(tiles()), Some(WIRE));
+    assert_eq!(plan.found, None);
+    let result = after(&map, &plan);
+    assert_eq!(
+        cables(&result, 1, 1),
+        ["green/straight/east_west", "red/straight/north_south"]
+    );
+    // Running along it is not: the way goes round.
+    let atoms = [
+        (0, 0, prefab(APC)),
+        (0, 0, cable("red/knot/south")),
+        (2, 0, prefab(APC)),
+        (1, 0, cable("green/straight/east_west")),
+    ];
+    let map = drawn(&["...", "..."], &atoms);
+    let plan = wire_all(&f, &map);
+    assert!(plan.outcome.unresolved.is_empty());
+    let result = after(&map, &plan);
+    assert_eq!(cables(&result, 1, 0), ["green/straight/east_west"]);
+    assert_eq!(cables(&result, 0, 1), ["red/corner/north_east"]);
+    assert_eq!(cables(&result, 1, 1), ["red/straight/east_west"]);
+    assert_eq!(cables(&result, 2, 1), ["red/corner/north_west"]);
+    assert_eq!(cables(&result, 2, 0), ["red/knot/south"]);
+    // Nor is pointing at its end, which leaves no way here.
+    let atoms = [
+        (0, 0, prefab(APC)),
+        (2, 0, prefab(APC)),
+        (1, 1, cable("green/knot/north")),
+        (1, 0, cable("green/straight/north_south")),
+    ];
+    let map = drawn(&["...", "..."], &atoms);
+    let plan = wire_all(&f, &map);
+    assert!(plan.outcome.transaction.is_empty());
+    assert!(!plan.outcome.unresolved.is_empty());
+}
+
+#[test]
+fn wire_routing_takes_the_color_of_the_cables_or_asks() {
+    let f = fixture();
+    let map = drawn(&["..."], &[(0, 0, prefab(APC)), (2, 0, prefab(APC))]);
+    let plan = wire_routed(&f, &map, &selected(everything(&map)), None);
+    assert!(plan.needs_choice && plan.outcome.transaction.is_empty());
+    let plan = wire_routed(&f, &map, &selected(everything(&map)), Some(GREEN));
+    assert!(!plan.needs_choice);
+    assert!(plan.outcome.unresolved.iter().all(|left| matches!(
+        left.problem,
+        // The test codebase has no green knot pointing east.
+        Problem::MissingType(_)
+    )));
+    // A green cable among them settles it.
+    let map = drawn(
+        &["..."],
+        &[(0, 0, cable("green/knot/west")), (2, 0, prefab(APC))],
+    );
+    let plan = wire_routed(&f, &map, &selected(everything(&map)), Some(WIRE));
+    assert_eq!(plan.found.as_deref(), Some(GREEN));
+}
+
+#[test]
+fn wire_routing_takes_in_lone_markers() {
+    let f = fixture();
+    let map = drawn(&["..."], &[(0, 0, prefab(WIRE)), (2, 0, prefab(APC))]);
+    let plan = wire_all(&f, &map);
+    assert!(plan.outcome.unresolved.is_empty());
+    let result = after(&map, &plan);
+    assert_eq!(cables(&result, 0, 0), ["red/knot/east"]);
+    assert_eq!(cables(&result, 1, 0), ["red/straight/east_west"]);
+    all_wired(&f, &result);
+}
+
+#[test]
+fn wire_routing_reports_what_it_cannot_do() {
+    let f = fixture();
+    // One APC has nothing to be joined to.
+    let map = drawn(&["..."], &[(0, 0, prefab(APC))]);
+    let plan = wire_all(&f, &map);
+    assert!(plan.outcome.transaction.is_empty());
+    assert_eq!(plan.outcome.unresolved[0].problem, Problem::Unconnected);
+    // Without the tiles between them there is no way.
+    let map = drawn(&["..."], &[(0, 0, prefab(APC)), (2, 0, prefab(APC))]);
+    let mut tiles = Selection::rect(Coord3::new(1, 1, 1), Coord3::new(1, 1, 1));
+    tiles.add(&Selection::rect(Coord3::new(3, 1, 1), Coord3::new(3, 1, 1)));
+    let plan = wire_routed(&f, &map, &selected(tiles), Some(WIRE));
+    assert!(plan.outcome.transaction.is_empty());
+    assert!(
+        plan.outcome
+            .unresolved
+            .iter()
+            .any(|left| left.problem == Problem::Unroutable)
+    );
+    // Hidden APCs are left alone.
+    let mut view = selected(everything(&map));
+    view.visibility.set_hidden(APC, true);
+    let plan = wire_routed(&f, &map, &view, Some(WIRE));
+    assert_eq!(plan.outcome.hidden, 2);
+    assert!(plan.outcome.transaction.is_empty());
+    // Without a selection there is no routing.
+    let plan = wire_routed(&f, &map, &View::default(), Some(WIRE));
     assert!(plan.targets.is_empty() && plan.outcome.transaction.is_empty());
 }

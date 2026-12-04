@@ -127,7 +127,14 @@ fn aurora_autoconnect() -> eyre::Result<()> {
             assert!(env.find(path).is_some(), "no type {path}");
         }
     }
-    assert!(env.find(&wires.cable).is_some());
+    let route = wires.route.as_ref().expect("Aurora routes cables");
+    for path in std::iter::once(&wires.cable)
+        .chain(&wires.apcs)
+        .chain(route.costs.iter().flat_map(|rule| &rule.types))
+        .chain(&route.avoid)
+    {
+        assert!(env.find(path).is_some(), "no type {path}");
+    }
     assert_eq!(cable_markers(&env, wires).len(), 8, "one marker per colour");
     check_aurora_cables(&env, wires)?;
 

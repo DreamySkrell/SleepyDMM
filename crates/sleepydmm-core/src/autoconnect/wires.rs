@@ -1,6 +1,6 @@
 //! Autowire: a marker cable becomes the cables joining it to every cable of its colour that points
 //! at its tile, and to every marker of its colour beside it. Junctions are several cables with an
-//! end in common. It places a knot only at a dead end.
+//! end in common. It places a knot only at a dead end, and under an APC that has none.
 
 use std::collections::BTreeSet;
 
@@ -18,16 +18,21 @@ fn text<'a>(env: &'a Environment, prefab: &'a Prefab, name: &str) -> Option<&'a 
         .and_then(Constant::as_str)
 }
 
-fn is_cable(config: &Autowire, prefab: &Prefab) -> bool {
+pub(super) fn is_cable(config: &Autowire, prefab: &Prefab) -> bool {
     is_subpath(&prefab.path, &config.cable)
 }
 
-fn is_marker(env: &Environment, config: &Autowire, prefab: &Prefab) -> bool {
+pub(super) fn is_marker(env: &Environment, config: &Autowire, prefab: &Prefab) -> bool {
     is_cable(config, prefab) && text(env, prefab, "icon_state") == Some(&config.marker_state)
 }
 
+/// The `color` var of an atom.
+pub(super) fn color<'a>(env: &'a Environment, prefab: &'a Prefab) -> Option<&'a str> {
+    text(env, prefab, "color")
+}
+
 fn same_color(env: &Environment, a: &Prefab, b: &Prefab) -> bool {
-    match (text(env, a, "color"), text(env, b, "color")) {
+    match (color(env, a), color(env, b)) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         (a, b) => a == b,
     }
@@ -39,14 +44,35 @@ fn parse_ends(state: &str) -> Option<(u8, u8)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
-fn ends(env: &Environment, prefab: &Prefab) -> Option<(u8, u8)> {
+pub(super) fn ends(env: &Environment, prefab: &Prefab) -> Option<(u8, u8)> {
     text(env, prefab, "icon_state").and_then(parse_ends)
+}
+
+pub(super) fn is_apc(config: &Autowire, prefab: &Prefab) -> bool {
+    config.apcs.iter().any(|apc| is_subpath(&prefab.path, apc))
+}
+
+/// True if one of the cables of a tile is a knot: has an end in its middle, which is what
+/// connects to machinery there.
+pub(super) fn has_knot(env: &Environment, config: &Autowire, tile: &[Prefab]) -> bool {
+    tile.iter()
+        .filter(|p| is_cable(config, p))
+        .any(|p| ends(env, p).is_some_and(|(a, b)| a == 0 || b == 0))
+}
+
+/// A marker without the vars that say where it goes: the type of what it becomes does.
+pub(super) fn strip_ends(marker: &Prefab) -> Prefab {
+    let mut cable = marker.clone();
+    for var in ["icon_state", "d1", "d2"] {
+        cable.vars.shift_remove(var);
+    }
+    cable
 }
 
 /// The ends of the cables that together join exactly these sides. Cables on one tile connect if
 /// they share an end, so junctions are segments with one in common; no knots, which would also
 /// connect to machinery on the tile.
-fn segments(sides: u8) -> Vec<(u8, u8)> {
+pub(super) fn segments(sides: u8) -> Vec<(u8, u8)> {
     let has = |side| sides & side != 0;
     let list: Vec<u8> = [NORTH, SOUTH, EAST, WEST]
         .into_iter()
@@ -73,7 +99,7 @@ fn segments(sides: u8) -> Vec<(u8, u8)> {
 
 /// The type under `base` whose `icon_state` gives these ends: one without subtypes if there is
 /// such a one, and of those the shortest path.
-fn cable_type(env: &Environment, base: TypeId, wanted: (u8, u8)) -> Option<&str> {
+pub(super) fn cable_type(env: &Environment, base: TypeId, wanted: (u8, u8)) -> Option<&str> {
     let mut found = Vec::new();
     let mut open = vec![base];
     while let Some(id) = open.pop() {
@@ -118,6 +144,24 @@ pub fn cable_markers(env: &Environment, config: &Autowire) -> Vec<Choice> {
     found
 }
 
+/// The sides where a marker finds what to join.
+fn marker_sides(
+    map: &GridMap,
+    env: &Environment,
+    config: &Autowire,
+    coord: Coord3,
+    marker: &Prefab,
+) -> u8 {
+    connected_sides(map, coord, |prefabs, side| {
+        prefabs.iter().any(|other| {
+            is_cable(config, other)
+                && same_color(env, marker, other)
+                && (is_marker(env, config, other)
+                    || ends(env, other).is_some_and(|(a, b)| a == side || b == side))
+        })
+    })
+}
+
 /// Replaces the markers in scope with the cables their neighbours call for. Markers of the types
 /// in `skip` are left alone, though others still join them.
 pub fn autowire(
@@ -127,22 +171,16 @@ pub fn autowire(
     scope: &Scope,
     skip: &BTreeSet<String>,
 ) -> Outcome {
+    let chosen = |prefab: &Prefab| !skip.contains(&prefab.path) && is_marker(env, config, prefab);
     run(
         map,
         scope,
         |coord: Coord3, tile: &[Prefab], index: usize| {
             let marker = &tile[index];
-            if skip.contains(&marker.path) || !is_marker(env, config, marker) {
+            if !chosen(marker) {
                 return Fate::Keep;
             }
-            let sides = connected_sides(map, coord, |prefabs, side| {
-                prefabs.iter().any(|other| {
-                    is_cable(config, other)
-                        && same_color(env, marker, other)
-                        && (is_marker(env, config, other)
-                            || ends(env, other).is_some_and(|(a, b)| a == side || b == side))
-                })
-            });
+            let sides = marker_sides(map, env, config, coord, marker);
             if sides == 0 {
                 return Fate::Unresolved(Problem::Unconnected);
             }
@@ -154,8 +192,25 @@ pub fn autowire(
             let Some(base) = env.find(parent) else {
                 return Fate::Unresolved(Problem::MissingType(parent.to_owned()));
             };
+            let mut wanted = segments(sides);
+            // An APC needs a knot under it. The first marker there that is replaced sees to it:
+            // knots of two colours would connect them.
+            let first = || {
+                tile.iter().enumerate().position(|(at, other)| {
+                    chosen(other)
+                        && scope.shows(coord, at, &other.path)
+                        && marker_sides(map, env, config, coord, other) != 0
+                })
+            };
+            if tile.iter().any(|p| is_apc(config, p))
+                && !has_knot(env, config, tile)
+                && wanted.iter().all(|&(a, _)| a != 0)
+                && first() == Some(index)
+            {
+                wanted.push((0, wanted[0].0));
+            }
             let mut new = Vec::new();
-            for wanted in segments(sides) {
+            for wanted in wanted {
                 // A cable that is there already isn't laid twice.
                 let there = tile.iter().any(|other| {
                     is_cable(config, other)
@@ -171,12 +226,8 @@ pub fn autowire(
                         "{parent} cable {a}-{b}"
                     )));
                 };
-                let mut cable = marker.clone();
+                let mut cable = strip_ends(marker);
                 cable.path = path.to_owned();
-                // The type says where it goes now.
-                for var in ["icon_state", "d1", "d2"] {
-                    cable.vars.shift_remove(var);
-                }
                 new.push(cable);
             }
             Fate::Replace(new)

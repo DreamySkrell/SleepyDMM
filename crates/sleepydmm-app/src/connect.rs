@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, Color32};
 use sleepydmm_core::autoconnect::{
-    self, Choice, Outcome, PipeSkip, Plan, RouteOptions, Scope, Unresolved,
+    self, Choice, Outcome, PipeSkip, Plan, RouteOptions, Scope, Unresolved, WireOptions,
 };
 use sleepydmm_core::env::{CodebaseConfig, parse_color};
 use sleepydmm_core::selection::Selection;
@@ -66,7 +66,7 @@ impl Windows {
         }
     }
 
-    /// Works out what Autopipe's routing would do on `tab`, the focused view, if it is on, for
+    /// Works out what the routing that is on would do on `tab`, the focused view, for
     /// the map to show. It is only worked out again when something it depends on changes.
     pub fn update_preview(&mut self, tab: Option<MapTab>, env: &EnvState, visibility: &Visibility) {
         for window in &mut self.0 {
@@ -74,13 +74,14 @@ impl Windows {
         }
     }
 
-    /// The routing to show on the focused view, if it shows `map`.
-    pub fn preview(&self, map: DocId) -> Option<&Plan> {
+    /// The routings to show on the focused view, if it shows `map`.
+    pub fn previews(&self, map: DocId) -> Vec<&Plan> {
         self.0
             .iter()
             .filter_map(|window| window.preview.as_ref())
-            .find(|preview| preview.key.map == map)
+            .filter(|preview| preview.key.map == map)
             .map(|preview| &preview.plan)
+            .collect()
     }
 
     /// Shows the open windows, which act on `tab`, the focused one. Returns the error of a run
@@ -112,10 +113,11 @@ struct Window {
     /// What can be ticked; read from the codebase when first shown.
     choices: Option<Vec<Choice>>,
     report: Option<Report>,
-    /// Autopipe also lays new pipes.
+    /// Also lay new pipes or cables.
     route: bool,
-    /// The variant to lay where the selected pipes don't tell.
-    route_variant: Option<String>,
+    /// What to lay where the selected pipes or cables don't tell: a pipe variant, or the marker
+    /// type of a cable colour.
+    route_choice: Option<String>,
     preview: Option<Preview>,
 }
 
@@ -132,12 +134,14 @@ struct PreviewKey {
     tiles: Selection,
     visibility: u64,
     atom_filter: AtomFilter,
-    skip: PipeSkip,
-    options: RouteOptions,
+    skip: BTreeSet<String>,
+    skip_variants: BTreeSet<String>,
+    choice: Option<String>,
 }
 
 /// What the last run did.
 struct Report {
+    tool: Connect,
     map: DocId,
     outcome: Outcome,
 }
@@ -153,18 +157,17 @@ impl Window {
             choices: None,
             report: None,
             route: false,
-            route_variant: None,
+            route_choice: None,
             preview: None,
         }
     }
 
     /// True if the codebase config has rules for this window to route by.
     fn can_route(&self, config: &CodebaseConfig) -> bool {
-        self.tool == Connect::Pipes
-            && config
-                .autopipe
-                .as_ref()
-                .is_some_and(|rules| rules.route.is_some())
+        match self.tool {
+            Connect::Pipes => config.autopipe.as_ref().is_some_and(|r| r.route.is_some()),
+            Connect::Wires => config.autowire.as_ref().is_some_and(|r| r.route.is_some()),
+        }
     }
 
     fn pipe_skip(&self) -> PipeSkip {
@@ -174,20 +177,35 @@ impl Window {
         }
     }
 
-    fn route_options(&self) -> RouteOptions {
-        RouteOptions {
-            variant: self.route_variant.clone(),
+    /// What the window's routing would do; `None` if the config has no rules for the tool.
+    fn plan(
+        &self,
+        tab: &MapTab,
+        env: &EnvState,
+        config: &CodebaseConfig,
+        scope: &Scope,
+    ) -> Option<Plan> {
+        let map = tab.doc.map();
+        let choice = self.route_choice.clone();
+        match self.tool {
+            Connect::Pipes => config.autopipe.as_ref().map(|rules| {
+                let options = RouteOptions { variant: choice };
+                autoconnect::route(map, &env.env, rules, scope, &self.pipe_skip(), &options)
+            }),
+            Connect::Wires => config.autowire.as_ref().map(|rules| {
+                let options = WireOptions { marker: choice };
+                autoconnect::wire_route(map, &env.env, rules, scope, &self.skip, &options)
+            }),
         }
     }
 
     fn update_preview(&mut self, tab: Option<&MapTab>, env: &EnvState, visibility: &Visibility) {
         let wanted = self.open && self.route && self.selection;
-        let rules = env
+        let config = env
             .config
             .as_ref()
-            .filter(|config| wanted && self.can_route(config))
-            .and_then(|config| config.autopipe.as_ref());
-        let (Some(rules), Some(tab)) = (rules, tab) else {
+            .filter(|config| wanted && self.can_route(config));
+        let (Some(config), Some(tab)) = (config, tab) else {
             self.preview = None;
             return;
         };
@@ -205,8 +223,9 @@ impl Window {
             tiles: tab.view.tools.selection().clone(),
             visibility: visibility.generation(),
             atom_filter: tab.view.atom_filter().clone(),
-            skip: self.pipe_skip(),
-            options: self.route_options(),
+            skip: self.skip.clone(),
+            skip_variants: self.skip_variants.clone(),
+            choice: self.route_choice.clone(),
         };
         if self.preview.as_ref().is_some_and(|old| old.key == key) {
             return;
@@ -216,15 +235,8 @@ impl Window {
             visibility,
             atom_filter: &key.atom_filter,
         };
-        let plan = autoconnect::route(
-            tab.doc.map(),
-            &env.env,
-            rules,
-            &scope,
-            &key.skip,
-            &key.options,
-        );
-        self.preview = Some(Preview { key, plan });
+        let plan = self.plan(tab, env, config, &scope);
+        self.preview = plan.map(|plan| Preview { key, plan });
     }
 
     fn show(
@@ -358,13 +370,22 @@ impl Window {
         tab: Option<&mut MapTab>,
         config: &CodebaseConfig,
     ) {
-        let ticked = ui
-            .checkbox(&mut self.route, "Route new pipes")
-            .on_hover_text(
+        let (label, help) = match self.tool {
+            Connect::Pipes => (
+                "Route new pipes",
                 "Also lay pipes on the selected tiles that join its vents, scrubbers and open pipe \
-             ends, one network per kind of pipe. They are outlined on the map, and the pipes \
-             shown, before Run lays them.",
-            );
+                 ends, one network per kind of pipe.",
+            ),
+            Connect::Wires => (
+                "Route new cables",
+                "Also lay cables of one colour on the selected tiles that join its APCs and open \
+                 cable ends into one network.",
+            ),
+        };
+        let ticked = ui.checkbox(&mut self.route, label).on_hover_text(format!(
+            "{help} What will be connected is outlined on the map, and the new pieces shown, \
+             before Run lays them."
+        ));
         if ticked.changed() && self.route {
             self.selection = true;
         }
@@ -380,26 +401,47 @@ impl Window {
             return;
         };
         let plan = &preview.plan;
-        let found = plan.found_variant.clone();
-        if let Some(rules) = &config.autopipe {
-            ui.horizontal(|ui| {
-                ui.label("New pipes:");
-                let chosen = found.as_ref().or(self.route_variant.as_ref()).cloned();
-                for variant in &rules.variants {
-                    let radio = egui::RadioButton::new(chosen.as_ref() == Some(variant), variant);
-                    if ui
-                        .add_enabled(found.is_none(), radio)
-                        .on_disabled_hover_text("As the pipes selected are")
-                        .clicked()
-                    {
-                        self.route_variant = Some(variant.clone());
-                    }
+        // What can be laid, as (key, label).
+        let (title, laid, missing): (_, Vec<(String, String)>, _) = match self.tool {
+            Connect::Pipes => (
+                "New pipes:",
+                config.autopipe.as_ref().map_or_else(Vec::new, |rules| {
+                    rules
+                        .variants
+                        .iter()
+                        .map(|v| (v.clone(), v.clone()))
+                        .collect()
+                }),
+                "Choose which pipes to lay.",
+            ),
+            Connect::Wires => (
+                "New cables:",
+                self.choices
+                    .iter()
+                    .flatten()
+                    .map(|c| (c.key.clone(), c.label.clone()))
+                    .collect(),
+                "Choose which cables to lay.",
+            ),
+        };
+        let found = plan.found.as_ref();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(title);
+            let chosen = found.or(self.route_choice.as_ref()).cloned();
+            for (key, label) in laid {
+                let radio = egui::RadioButton::new(chosen.as_ref() == Some(&key), label);
+                if ui
+                    .add_enabled(found.is_none(), radio)
+                    .on_disabled_hover_text("As those selected are")
+                    .clicked()
+                {
+                    self.route_choice = Some(key);
                 }
-            });
-        }
+            }
+        });
         ui.label(format!("To connect: {}", plan.targets.len()));
-        if plan.needs_variant {
-            ui.colored_label(ui.visuals().warn_fg_color, "Choose which pipes to lay.");
+        if plan.needs_choice {
+            ui.colored_label(ui.visuals().warn_fg_color, missing);
         }
         places(
             ui,
@@ -422,14 +464,20 @@ impl Window {
             if !self.selection {
                 return Some("Routing works on a selection");
             }
-            if self.preview.as_ref().is_some_and(|p| p.plan.needs_variant) {
-                return Some("Choose which pipes to lay");
+            if self.preview.as_ref().is_some_and(|p| p.plan.needs_choice) {
+                return Some(match self.tool {
+                    Connect::Pipes => "Choose which pipes to lay",
+                    Connect::Wires => "Choose which cables to lay",
+                });
             }
         }
-        let none = self
-            .choices
-            .as_ref()
-            .is_some_and(|all| all.iter().all(|c| self.skip.contains(&c.key)));
+        // The cable ticks are about markers only, so routing has work without them.
+        let routing = self.tool == Connect::Wires && self.route && self.can_route(config);
+        let none = !routing
+            && self
+                .choices
+                .as_ref()
+                .is_some_and(|all| all.iter().all(|c| self.skip.contains(&c.key)));
         let no_variant = self.tool == Connect::Pipes
             && config.autopipe.as_ref().is_some_and(|rules| {
                 rules
@@ -455,31 +503,31 @@ impl Window {
             atom_filter: tab.view.atom_filter(),
         };
         let map = tab.doc.map();
-        let mut outcome = match (self.tool, &config.autopipe, &config.autowire) {
-            (Connect::Pipes, Some(rules), _) => {
-                let skip = self.pipe_skip();
-                if self.route && self.can_route(config) {
-                    let options = self.route_options();
-                    autoconnect::route(map, &env.env, rules, &scope, &skip, &options).outcome
-                } else {
-                    autoconnect::autopipe(map, &env.env, rules, &scope, &skip)
-                }
+        let outcome = if self.route && self.can_route(config) {
+            self.plan(tab, env, config, &scope).map(|plan| plan.outcome)
+        } else {
+            match self.tool {
+                Connect::Pipes => config.autopipe.as_ref().map(|rules| {
+                    autoconnect::autopipe(map, &env.env, rules, &scope, &self.pipe_skip())
+                }),
+                Connect::Wires => config
+                    .autowire
+                    .as_ref()
+                    .map(|rules| autoconnect::autowire(map, &env.env, rules, &scope, &self.skip)),
             }
-            (Connect::Wires, _, Some(rules)) => {
-                autoconnect::autowire(map, &env.env, rules, &scope, &self.skip)
-            }
-            _ => {
-                return Err(format!(
-                    "This codebase has no config for {}",
-                    self.tool.name()
-                ));
-            }
+        };
+        let Some(mut outcome) = outcome else {
+            return Err(format!(
+                "This codebase has no config for {}",
+                self.tool.name()
+            ));
         };
         let transaction = std::mem::take(&mut outcome.transaction);
         if let Some(error) = edit_error(tab.doc.apply(self.tool.name(), transaction)) {
             return Err(error);
         }
         Ok(Report {
+            tool: self.tool,
             map: tab.map,
             outcome,
         })
@@ -507,8 +555,15 @@ impl Report {
             ui.label(format!("Removed as redundant: {}", outcome.removed));
         }
         if outcome.laid > 0 || outcome.reshaped > 0 {
-            ui.label(format!("Pipes laid: {}", outcome.laid));
-            ui.label(format!("Pipes reshaped to join: {}", outcome.reshaped));
+            match self.tool {
+                Connect::Pipes => {
+                    ui.label(format!("Pipes laid: {}", outcome.laid));
+                    ui.label(format!("Pipes reshaped to join: {}", outcome.reshaped));
+                }
+                Connect::Wires => {
+                    ui.label(format!("Cables laid: {}", outcome.laid));
+                }
+            }
         }
         if outcome.hidden > 0 {
             ui.label(format!("Left alone because hidden: {}", outcome.hidden));

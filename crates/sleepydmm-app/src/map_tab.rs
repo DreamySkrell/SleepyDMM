@@ -78,8 +78,8 @@ pub struct EditInput<'a> {
     pub clipboard: Option<&'a Clipboard>,
     /// This view is in the focused pane, so it takes the keyboard.
     pub focused: bool,
-    /// What Autopipe's routing would do here, to show.
-    pub route: Option<&'a Plan>,
+    /// What the routing of Autopipe and Autowire would do here, to show.
+    pub routes: Vec<&'a Plan>,
 }
 
 /// What happened in the map view this frame that the rest of the editor acts on.
@@ -554,13 +554,13 @@ impl MapTab<'_> {
             .ghost_prefab
             .as_ref()
             .map(|prefab| env.looks.look(&env.env, prefab));
-        let route_looks: Vec<(Coord3, view::Look)> = edit.route.map_or_else(Vec::new, |plan| {
-            plan.pipes
-                .iter()
-                .filter(|(coord, _)| coord.z == self.view.z)
-                .map(|(coord, prefab)| (*coord, env.looks.look(&env.env, prefab)))
-                .collect()
-        });
+        let route_looks: Vec<(Coord3, view::Look)> = edit
+            .routes
+            .iter()
+            .flat_map(|plan| &plan.pieces)
+            .filter(|(coord, _)| coord.z == self.view.z)
+            .map(|(coord, prefab)| (*coord, env.looks.look(&env.env, prefab)))
+            .collect();
         env.sync_textures(&ctx);
 
         // Paint on a layer of our own, transformed from world to screen pixels.
@@ -598,9 +598,7 @@ impl MapTab<'_> {
             StrokeKind::Outside,
         );
         self.paint_preview(&painter, env, preview, pixel, ghost_look.as_ref(), visible);
-        if let Some(plan) = edit.route {
-            self.paint_route(&painter, env, plan, &route_looks, pixel, visible);
-        }
+        self.paint_routes(&painter, env, &edit.routes, &route_looks, pixel, visible);
         output
     }
 
@@ -785,41 +783,43 @@ impl MapTab<'_> {
         }
     }
 
-    /// Shows what routing would do: see-through copies of its pipes, and an outline around what
-    /// it is to connect, with an arrow out of the side to be connected.
-    fn paint_route(
+    /// Shows what routing would do: see-through copies of its pipes and cables, and an outline
+    /// around what it is to connect, with an arrow out of the side to be connected.
+    fn paint_routes(
         &self,
         painter: &egui::Painter,
         env: &EnvState,
-        plan: &Plan,
-        pipes: &[(Coord3, view::Look)],
+        plans: &[&Plan],
+        pieces: &[(Coord3, view::Look)],
         pixel: f32,
         visible: view::Rect,
     ) {
         let size = self.doc.map().size();
-        for (coord, look) in pipes {
+        for (coord, look) in pieces {
             let quads = view::ghost_quads(look, std::slice::from_ref(coord), size, visible);
             for mesh in quad_meshes(env, &quads, |color| color.gamma_multiply(ROUTE_OPACITY)) {
                 painter.add(Shape::Mesh(mesh));
             }
         }
-        for target in plan.targets.iter().filter(|t| t.coord.z == self.view.z) {
-            let failed = plan
-                .outcome
-                .unresolved
-                .iter()
-                .any(|left| left.coord == target.coord && left.path == target.path);
-            let color = if failed { ROUTE_FAILED } else { ROUTE_TARGET };
-            let rect = to_rect(view::tile_rect(target.coord.x, target.coord.y, size));
-            let stroke = Stroke::new(2.0 * pixel, color);
-            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
-            if let Some(front) = target.front() {
-                // World pixels run downwards.
-                let towards = Vec2::new(
-                    (front.x - target.coord.x) as f32,
-                    (target.coord.y - front.y) as f32,
-                );
-                painter.arrow(rect.center(), towards * rect.width() * 0.8, stroke);
+        for plan in plans {
+            for target in plan.targets.iter().filter(|t| t.coord.z == self.view.z) {
+                let failed = plan
+                    .outcome
+                    .unresolved
+                    .iter()
+                    .any(|left| left.coord == target.coord && left.path == target.path);
+                let color = if failed { ROUTE_FAILED } else { ROUTE_TARGET };
+                let rect = to_rect(view::tile_rect(target.coord.x, target.coord.y, size));
+                let stroke = Stroke::new(2.0 * pixel, color);
+                painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+                if let Some(front) = target.front() {
+                    // World pixels run downwards.
+                    let towards = Vec2::new(
+                        (front.x - target.coord.x) as f32,
+                        (target.coord.y - front.y) as f32,
+                    );
+                    painter.arrow(rect.center(), towards * rect.width() * 0.8, stroke);
+                }
             }
         }
     }
