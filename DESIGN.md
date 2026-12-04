@@ -273,7 +273,14 @@ that use them.
   edits make a new prefab and leave the map alone (StrongDMM's staged prefab); Delete removes every
   copy from the current map (`delete_prefab`, defaults put back for turfs and areas); Generate Icon
   States and Generate Directions add a prefab per state of the icon (movement states left out) or
-  per direction of the state (4 or 8), except the one it has; Copy Type.
+  per direction of the state (4 or 8), except the one it has; Copy Type; Search by Type or Prefab.
+- Search (`search`, StrongDMM's `cpsearch`): by exact type (typed, or from the prefabs and tile
+  menus) or by prefab (from the menus; StrongDMM's typed prefab IDs have no use here). Results are
+  atoms in coordinate order, found again whenever the map, tab or selection changes. Each can be
+  jumped to (the tile flashes), selected (picked into instance mode), deleted or replaced with the
+  selected prefab; Delete All and Replace All are one undo step (`delete_found`, `replace_found`,
+  several atoms per tile at once). F3 / Shift+F3 step through them. "In selection" limits them to
+  the Select tool's tiles.
 
 ### Map diff
 
@@ -442,8 +449,8 @@ own tests require sanitized maps.
 - [x] Variables panel editing: instance mode (Pick) vs prefab mode (prefabs panel; replaces every
   copy), value parsing, reset per var, setting the type default removes the var; Show modified
   only, Show types, Show pins, Show tmp/const/static
-- [ ] Prefabs panel menu: new, delete, generate icon states, generate directions, copy type, search
-- [ ] Search by type or prefab (no typed prefab IDs): jump, select, delete, replace, delete/replace
+- [x] Prefabs panel menu: new, delete, generate icon states, generate directions, copy type, search
+- [x] Search by type or prefab (no typed prefab IDs): jump, select, delete, replace, delete/replace
   all, limit to selection; "Search" in the tile menu
 - [ ] StrongDMM's "sanitize variables" (a toggle, on by default): its own undo step before
   writing, dropping vars equal to the type default

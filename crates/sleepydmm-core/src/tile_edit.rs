@@ -83,6 +83,44 @@ pub fn replace_atom(
     restore_defaults(prefabs, out, defaults)
 }
 
+/// Removes the prefabs at `indexes` (search's Delete All). A tile left without a turf or area
+/// gets the default one.
+pub fn remove_atoms(prefabs: &[Prefab], indexes: &[usize], defaults: &TileDefaults) -> Vec<Prefab> {
+    let out = prefabs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !indexes.contains(i))
+        .map(|(_, p)| p.clone())
+        .collect();
+    restore_defaults(prefabs, out, defaults)
+}
+
+/// Puts `prefab` in place of each prefab at `indexes`, as [`replace_atom`] does for one (search's
+/// Replace All): in place where the kind is the same, else at its kind's place in the map order.
+pub fn replace_atoms(
+    prefabs: &[Prefab],
+    indexes: &[usize],
+    prefab: &Prefab,
+    defaults: &TileDefaults,
+) -> Vec<Prefab> {
+    let kind = atom_kind(&prefab.path);
+    let mut out = Vec::with_capacity(prefabs.len());
+    let mut moved = 0;
+    for (i, p) in prefabs.iter().enumerate() {
+        if !indexes.contains(&i) {
+            out.push(p.clone());
+        } else if atom_kind(&p.path) == kind {
+            out.push(prefab.clone());
+        } else {
+            moved += 1;
+        }
+    }
+    for _ in 0..moved {
+        insert_prefab(&mut out, prefab.clone());
+    }
+    restore_defaults(prefabs, out, defaults)
+}
+
 /// Removes every atom the visibility filter shows, as StrongDMM's tile delete: hidden ones stay.
 /// A tile left without a turf or area gets the default one.
 pub fn clear_visible(
@@ -368,6 +406,43 @@ mod tests {
         assert_eq!(
             replace(0, "/turf/wall"),
             "/mob/m /turf/floor /turf/wall /area/hall"
+        );
+    }
+
+    #[test]
+    fn several_atoms_are_removed_or_replaced_at_once() {
+        let tile = prefabs(&["/obj/a", "/obj/b", "/obj/a", "/turf/floor", "/area/hall"]);
+        let d = defaults();
+        assert_eq!(
+            paths(&remove_atoms(&tile, &[0, 2], &d)),
+            ["/obj/b", "/turf/floor", "/area/hall"]
+        );
+        assert_eq!(
+            paths(&remove_atoms(&tile, &[3], &d)),
+            ["/obj/a", "/obj/b", "/obj/a", "/turf/space", "/area/hall"]
+        );
+        let lamp = Prefab::from_path("/obj/lamp");
+        assert_eq!(
+            paths(&replace_atoms(&tile, &[0, 2], &lamp, &d)),
+            [
+                "/obj/lamp",
+                "/obj/b",
+                "/obj/lamp",
+                "/turf/floor",
+                "/area/hall"
+            ]
+        );
+        // Turfs replaced by objs move up among the movables, and the tile keeps a turf.
+        let two_turfs = prefabs(&["/obj/b", "/turf/floor", "/turf/grass", "/area/hall"]);
+        assert_eq!(
+            paths(&replace_atoms(&two_turfs, &[1, 2], &lamp, &d)),
+            [
+                "/obj/b",
+                "/obj/lamp",
+                "/obj/lamp",
+                "/turf/space",
+                "/area/hall"
+            ]
         );
     }
 

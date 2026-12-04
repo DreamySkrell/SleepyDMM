@@ -24,6 +24,7 @@ use eframe::egui::{
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::map::{Changes, Coord3, EditError, Prefab};
+use sleepydmm_core::search::Query;
 use sleepydmm_core::tools::{AtomRef, Mark, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
     self, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
@@ -66,6 +67,8 @@ pub struct TabOutput {
     pub copied: Option<Clipboard>,
     /// The tool to switch to (Select, after pasting).
     pub tool: Option<Tool>,
+    /// A search to run (tile menu).
+    pub search: Option<Query>,
 }
 
 impl TabOutput {
@@ -74,6 +77,7 @@ impl TabOutput {
         self.error = other.error.or(self.error.take());
         self.copied = other.copied.or(self.copied.take());
         self.tool = other.tool.or(self.tool.take());
+        self.search = other.search.or(self.search.take());
     }
 }
 

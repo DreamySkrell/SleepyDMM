@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
 use sleepydmm_core::inspect::{PrefabUse, TypePrefabs, VarRow, prefab_vars, type_prefabs};
 use sleepydmm_core::map::{GridMap, Prefab, format_prefab};
 use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
+use sleepydmm_core::search::Query;
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
 
@@ -68,6 +69,7 @@ enum PrefabAction {
     IconStates(Prefab),
     Dirs(Prefab),
     CopyType(String),
+    Search(Query),
 }
 
 /// The right-click menu of a prefab, as StrongDMM's.
@@ -79,6 +81,19 @@ fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
             ui.close();
         }
     };
+    item(
+        ui,
+        "Search by Type",
+        "Find every atom of this type on the current map",
+        PrefabAction::Search(Query::Type(prefab.path.clone())),
+    );
+    item(
+        ui,
+        "Search by Prefab",
+        "Find every copy of this prefab on the current map",
+        PrefabAction::Search(Query::Prefab(prefab.clone())),
+    );
+    ui.separator();
     item(
         ui,
         "New",
@@ -115,6 +130,8 @@ fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
 }
 
 pub struct Inspector {
+    /// A search asked for from the prefabs menu, for the app to run.
+    pub search: Option<Query>,
     prefabs: Option<(PrefabsKey, TypePrefabs)>,
     pub selected_prefab: Option<Prefab>,
     /// Prefabs made in this session that may not be on any map (edited in prefab mode), so the
@@ -151,6 +168,7 @@ pub struct Inspector {
 impl Default for Inspector {
     fn default() -> Inspector {
         Inspector {
+            search: None,
             prefabs: None,
             selected_prefab: None,
             extra_prefabs: Vec::new(),
@@ -239,8 +257,6 @@ impl Inspector {
         selected_type: Option<&str>,
         scale: f32,
     ) -> Option<String> {
-        ui.strong("Prefabs");
-        ui.separator();
         let Some(path) = selected_type else {
             self.selected_prefab = None;
             ui.weak("Select a type in the environment tree.");
@@ -408,6 +424,7 @@ impl Inspector {
                 self.add_extras(made);
             }
             PrefabAction::CopyType(path) => ctx.copy_text(path),
+            PrefabAction::Search(query) => self.search = Some(query),
         }
         None
     }

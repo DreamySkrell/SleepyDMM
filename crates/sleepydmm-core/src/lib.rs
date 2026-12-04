@@ -10,6 +10,7 @@ pub mod clipboard;
 mod document;
 pub mod inspect;
 pub mod prefabs;
+pub mod search;
 pub mod selection;
 pub mod tile_edit;
 pub mod tools;

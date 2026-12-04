@@ -7,6 +7,7 @@
 
 use eframe::egui::{self, PopupCloseBehavior, Response};
 use sleepydmm_core::map::{AtomKind, Constant, atom_kind};
+use sleepydmm_core::search::Query;
 use sleepydmm_core::tile_edit::{
     MoveTo, int_var, move_atom, remove_atom, replace_atom, reset_atom, set_atom_var, type_default,
 };
@@ -184,6 +185,22 @@ impl MapTab {
             .clicked()
         {
             output.picked = Some(atom.clone());
+            ui.close();
+        }
+        if ui
+            .button("Search by Type")
+            .on_hover_text("Find every atom of this type on the map")
+            .clicked()
+        {
+            output.search = Some(Query::Type(atom.prefab.path.clone()));
+            ui.close();
+        }
+        if ui
+            .button("Search by Prefab")
+            .on_hover_text("Find every copy of this prefab on the map")
+            .clicked()
+        {
+            output.search = Some(Query::Prefab(atom.prefab.clone()));
             ui.close();
         }
         let defaults = &env.defaults;

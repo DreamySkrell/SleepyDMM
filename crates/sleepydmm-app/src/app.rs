@@ -20,6 +20,7 @@ use crate::env_state::{EnvState, file_name};
 use crate::inspector::Inspector;
 use crate::map_tab::{EditInput, MapTab, TabOutput, TileAction};
 use crate::panel_text::PanelText;
+use crate::search_panel::SearchPanel;
 use crate::tree::EnvTree;
 
 /// Something loading on a background thread.
@@ -80,6 +81,13 @@ const TOOL_KEYS: [(Tool, Key, &str); 7] = [
     (Tool::Replace, Key::Num7, "7"),
 ];
 
+/// The tabs of the top right panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopRight {
+    Prefabs,
+    Search,
+}
+
 /// Something that closes maps, waiting for the unsaved-changes dialog.
 #[derive(Debug, Clone, PartialEq)]
 enum CloseAction {
@@ -133,6 +141,8 @@ pub struct SleepyApp {
     multi_z: bool,
     tree: EnvTree,
     inspector: Inspector,
+    search: SearchPanel,
+    top_right: TopRight,
     selected_type: Option<String>,
     /// Copied tiles, shared by all maps.
     clipboard: Option<Clipboard>,
@@ -174,6 +184,8 @@ impl SleepyApp {
             multi_z: true,
             tree: EnvTree::default(),
             inspector: Inspector::default(),
+            search: SearchPanel::default(),
+            top_right: TopRight::Prefabs,
             selected_type: None,
             clipboard: None,
             tool: Tool::Add,
@@ -213,6 +225,7 @@ impl SleepyApp {
         self.close_all();
         self.tree = EnvTree::default();
         self.inspector.reset();
+        self.search = SearchPanel::default();
         self.selected_type = None;
         self.visibility = Visibility::new();
         self.available = None;
@@ -537,6 +550,14 @@ impl SleepyApp {
         if pressed(Modifiers::COMMAND, Key::Num0) {
             self.multi_z = !self.multi_z;
         }
+        // Shifted first: F3 also matches Shift+F3.
+        for (modifiers, step) in [(Modifiers::SHIFT, -1), (Modifiers::NONE, 1)] {
+            if pressed(modifiers, Key::F3)
+                && let Some(tab) = self.tabs.get_mut(self.active)
+            {
+                self.search.step(tab, step);
+            }
+        }
     }
 
     /// Copy, cut, paste, delete or deselect on the active map.
@@ -571,6 +592,10 @@ impl SleepyApp {
         }
         if let Some(tool) = output.tool {
             self.tool = tool;
+        }
+        if let Some(query) = output.search {
+            self.search.search(query);
+            self.top_right = TopRight::Search;
         }
         self.errors.extend(output.error);
     }
@@ -1032,30 +1057,57 @@ impl eframe::App for SleepyApp {
                 })
             });
 
-        egui::Panel::right(("inspector", self.layout))
+        let right = egui::Panel::right(("inspector", self.layout))
             .resizable(true)
             .default_size(340.0)
             .show(ui, |ui| {
                 fixed_panel_contents(ui, |ui| {
                     let Some(env) = &mut self.env else {
-                        return;
+                        return None;
                     };
                     self.inspector.sync(self.tabs.get(self.active));
                     let half = ui.available_height() / 2.0;
+                    let mut output = TabOutput::default();
                     egui::Panel::top(("prefabs", self.layout))
                         .resizable(true)
                         .default_size(half)
                         .show(ui, |ui| {
                             scaled_panel_contents(ui, &mut self.prefabs_text, |ui, scale| {
-                                let error = self.inspector.show_prefabs(
-                                    ui,
-                                    env,
-                                    &mut self.tabs,
-                                    self.active,
-                                    self.selected_type.as_deref(),
-                                    scale,
-                                );
-                                self.errors.extend(error);
+                                ui.horizontal(|ui| {
+                                    for (tab, label) in [
+                                        (TopRight::Prefabs, "Prefabs"),
+                                        (TopRight::Search, "Search"),
+                                    ] {
+                                        let selected = self.top_right == tab;
+                                        let text = egui::RichText::new(label).strong();
+                                        if ui.selectable_label(selected, text).clicked() {
+                                            self.top_right = tab;
+                                        }
+                                    }
+                                });
+                                ui.separator();
+                                match self.top_right {
+                                    TopRight::Prefabs => {
+                                        let error = self.inspector.show_prefabs(
+                                            ui,
+                                            env,
+                                            &mut self.tabs,
+                                            self.active,
+                                            self.selected_type.as_deref(),
+                                            scale,
+                                        );
+                                        output.error = error;
+                                        output.search = self.inspector.search.take();
+                                    }
+                                    TopRight::Search => {
+                                        output = self.search.show(
+                                            ui,
+                                            self.tabs.get_mut(self.active),
+                                            self.inspector.selected_prefab.as_ref(),
+                                            &env.defaults,
+                                        );
+                                    }
+                                }
                             })
                         });
                     egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -1066,8 +1118,12 @@ impl eframe::App for SleepyApp {
                             }
                         })
                     });
+                    Some(output)
                 })
             });
+        if let Some(output) = right.inner {
+            self.take_output(&ctx, output);
+        }
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
             if !self.tabs.is_empty() || !self.map_loading.is_empty() {

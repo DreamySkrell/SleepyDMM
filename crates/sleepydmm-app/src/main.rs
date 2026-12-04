@@ -10,6 +10,7 @@ mod env_state;
 mod inspector;
 mod map_tab;
 mod panel_text;
+mod search_panel;
 mod tree;
 
 use std::path::PathBuf;
