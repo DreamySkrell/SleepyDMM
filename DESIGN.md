@@ -617,10 +617,36 @@ floor decals.
 - [x] Opened from the environment tree; also try the prefabs menu and the tile menu's atoms (there
   the base starts at the atom's type and can be moved up)
 
+### Stage 8 — working across maps
+Look at one map while working on another (a medical bay while building a first aid corner
+elsewhere), or at two corners of the same map, and have a place for scraps. Panes are as in
+VS Code: each has its own tabs. No freely dockable windows, and the side panels stay put.
+
+#### Stage 8a — split view
+- [ ] Split Editor Right (a button on the tab bar): two panes side by side, each with its own
+  tabs, camera, z-level, selection and status bar
+- [ ] Any map in either pane, the same one in both too: one document and one undo history, shown
+  by two views
+- [ ] The focused pane (the one last clicked) is what the tools, panels, menus and shortcuts act
+  on; copy and paste work across panes
+
+#### Stage 8b — scratchpad
+- [ ] One scratchpad map per codebase, for common prefabs and trial edits: an ordinary `.dmm` in
+  the app's data folder, kept between sessions
+- [ ] Split Editor Right opens it in the new pane
+
+#### Stage 8c — edit in a temporary map
+- [ ] Take the selected tiles (rectangle, room or area) into a temporary map, whole: hidden atoms
+  and areas too
+- [ ] The originals stay on the main map, marked; "bring back" replaces them as one undo step, only
+  the extracted tiles (so any shape is safe), and warns first if they changed in the meantime.
+  Cancelling costs nothing
+
+#### Stage 8d — layouts
+- [ ] Other arrangements: up to four panes, stacked and grid layouts
+- [ ] Maybe: mark and recall (mark spots with number keys, and pan the view back to them)
+
 ### Stage X — Unorganized TODO
-- [ ] multi-map flow: editing multiple maps at the same time, side by side, with the main center view split into 2, 3, 4 windows (but no freely dockable windows, no rearranging right and left panels)
-- [ ] scratchpad: temporary map for edits, holding common prefabs, etc
-- [ ] scratchpad, more complex use case: cut selected (room/area/rect) into a temporary scratchpad map, edit the tiles and atoms there, and then paste bring it back into the main map
 - [ ] variables panel visibility improvements (show pins and/or modified at the same time, show pinned vars last that the atom doesn't have)
 - [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
 - [ ] an easy way to rearrange order of atoms in a tile (so X draws on top of Y)
@@ -636,7 +662,6 @@ floor decals.
 - [ ] Map-aware merge conflict resolution on a local branch
 - [ ] Autopipe and autowire (start from Aurora's `rust/bapi/src/misc/autopipe.rs` and `autowire.rs`)
 - [ ] Room generation
-- [ ] Mark and recall (using num keys, mark different spots, and pan view to them)
 
 ## Open questions
 
