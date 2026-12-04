@@ -41,18 +41,21 @@ impl EnvTree {
         visibility: &mut Visibility,
         selected: &mut Option<String>,
     ) {
+        // Buttons first, right to left, so the filter box takes exactly the width that is left.
         ui.horizontal(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter types")
-                    .desired_width(ui.available_width() - 56.0),
-            );
-            ui.toggle_value(&mut self.visibility_mode, "👁")
-                .on_hover_text("Visibility: check types to show on the map");
-            if ui.button("⊟").on_hover_text("Collapse all").clicked() {
-                self.expanded.clear();
-                self.rows = None;
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("⊟").on_hover_text("Collapse all").clicked() {
+                    self.expanded.clear();
+                    self.rows = None;
+                }
+                ui.toggle_value(&mut self.visibility_mode, "👁")
+                    .on_hover_text("Visibility: check types to show on the map");
+                ui.add(
+                    TextEdit::singleline(&mut self.filter)
+                        .hint_text("Filter types")
+                        .desired_width(ui.available_width()),
+                );
+            });
         });
         ui.separator();
 

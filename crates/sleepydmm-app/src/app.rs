@@ -570,6 +570,24 @@ fn check_item(label: &str, on: bool) -> egui::Button<'static> {
     egui::Button::new(format!("{mark} {label}"))
 }
 
+/// Lays out a panel's contents in exactly the space the panel has now, clipping anything wider.
+///
+/// egui grows a panel to fit its contents, and contents that size themselves from the available
+/// width grow it again every frame. Panels should only change size when the user drags them.
+fn fixed_panel_contents<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("fixed_panel_contents")
+            .max_rect(rect)
+            .layout(*ui.layout()),
+    );
+    child.shrink_clip_rect(rect);
+    let result = add(&mut child);
+    ui.advance_cursor_after_rect(rect);
+    result
+}
+
 impl eframe::App for SleepyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -590,44 +608,51 @@ impl eframe::App for SleepyApp {
         egui::Panel::left("environment")
             .resizable(true)
             .default_size(300.0)
-            .show(ui, |ui| match &mut self.env {
-                Some(env) => self
-                    .tree
-                    .show(ui, env, &mut self.visibility, &mut self.selected_type),
-                None if self.env_loading.is_some() => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Loading environment...");
-                    });
-                }
-                None => {
-                    ui.label("No environment loaded.");
-                    ui.label("File > Open... (Ctrl+O) a .dme to begin.");
-                }
+            .show(ui, |ui| {
+                fixed_panel_contents(ui, |ui| match &mut self.env {
+                    Some(env) => {
+                        self.tree
+                            .show(ui, env, &mut self.visibility, &mut self.selected_type)
+                    }
+                    None if self.env_loading.is_some() => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Loading environment...");
+                        });
+                    }
+                    None => {
+                        ui.label("No environment loaded.");
+                        ui.label("File > Open... (Ctrl+O) a .dme to begin.");
+                    }
+                })
             });
 
         egui::Panel::right("inspector")
             .resizable(true)
             .default_size(340.0)
             .show(ui, |ui| {
-                let Some(env) = &mut self.env else {
-                    return;
-                };
-                let half = ui.available_height() / 2.0;
-                egui::Panel::top("prefabs")
-                    .resizable(true)
-                    .default_size(half)
-                    .show(ui, |ui| {
-                        self.inspector.show_prefabs(
-                            ui,
-                            env,
-                            &self.tabs,
-                            self.selected_type.as_deref(),
-                        );
+                fixed_panel_contents(ui, |ui| {
+                    let Some(env) = &mut self.env else {
+                        return;
+                    };
+                    let half = ui.available_height() / 2.0;
+                    egui::Panel::top("prefabs")
+                        .resizable(true)
+                        .default_size(half)
+                        .show(ui, |ui| {
+                            fixed_panel_contents(ui, |ui| {
+                                self.inspector.show_prefabs(
+                                    ui,
+                                    env,
+                                    &self.tabs,
+                                    self.selected_type.as_deref(),
+                                );
+                            })
+                        });
+                    egui::CentralPanel::default_margins().show(ui, |ui| {
+                        self.inspector.show_vars(ui, env);
                     });
-                egui::CentralPanel::default_margins().show(ui, |ui| {
-                    self.inspector.show_vars(ui, env);
-                });
+                })
             });
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
