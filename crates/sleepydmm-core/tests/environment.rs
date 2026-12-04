@@ -5,6 +5,7 @@ use sleepydmm_core::env::{Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::prefabs::{dir_variants, icon_state_variants};
+use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery, VarScope, VarTest, find};
 use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{
@@ -32,6 +33,17 @@ const CODE: &str = r#"
 	brightness = rand(1, 2)
 
 /obj/invisible
+
+#define ACCESS_ENGINE 10
+
+/obj/door
+	var/list/req_access = null
+
+/obj/door/engine
+	req_access = list(ACCESS_ENGINE)
+
+/obj/apc
+	var/list/req_access = list(ACCESS_ENGINE)
 "#;
 
 struct Fixture {
@@ -410,4 +422,72 @@ fn sanitizing_removes_vars_equal_to_the_type_value() {
     doc.undo();
     assert_eq!(doc.map().grid(), before.grid());
     assert!(!doc.can_undo());
+}
+
+/// The use of a var search: one value, across unrelated types.
+#[test]
+fn search_by_var_value() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let value = |text: &str| parse_var_text(text).unwrap();
+    let with = |path: &str, text: &str| {
+        let mut prefab = Prefab::from_path(path);
+        prefab.vars.insert("req_access".to_owned(), value(text));
+        prefab
+    };
+    let atoms = [
+        Prefab::from_path("/obj/door"),
+        Prefab::from_path("/obj/door/engine"),
+        Prefab::from_path("/obj/apc"),
+        with("/obj/apc", "list(5)"),
+        with("/obj/door", "list(10)"),
+        with("/obj/door/engine", "null"),
+        Prefab::from_path("/obj/lamp"),
+    ];
+    let mut map = GridMap::new(
+        Coord3::new(atoms.len() as i32, 1, 1),
+        vec![Prefab::from_path("/turf")],
+    );
+    let mut tx = Transaction::new();
+    for (x, atom) in (1..).zip(&atoms) {
+        tx.set_tile(
+            Coord3::new(x, 1, 1),
+            vec![atom.clone(), Prefab::from_path("/turf")],
+        );
+    }
+    map.apply(tx).unwrap();
+    let found = |test: VarTest, scope: VarScope| -> Vec<i32> {
+        let query = Query::Atoms(AtomQuery {
+            path: String::new(),
+            types: TypeMatch::Exact,
+            var: Some(VarQuery {
+                name: "req_access".to_owned(),
+                test,
+                scope,
+            }),
+        });
+        find(&map, &query, Some(env), None)
+            .iter()
+            .map(|atom| atom.coord.x)
+            .collect()
+    };
+    let engine = || VarTest::Is(value("list(10)"));
+    assert_eq!(found(engine(), VarScope::Effective), [2, 3, 5]);
+    assert_eq!(found(engine(), VarScope::OnMap), [5]);
+    assert_eq!(found(VarTest::Any, VarScope::Effective), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(found(VarTest::Any, VarScope::OnMap), [4, 5, 6]);
+    // A `null` on the map and a typed `null` in the code are the same value.
+    let null = VarTest::Is(Constant::Null(None));
+    assert_eq!(found(null, VarScope::Effective), [1, 6]);
+    assert_eq!(
+        found(VarTest::IsNot(value("list(10)")), VarScope::Effective),
+        [1, 4, 6]
+    );
+
+    // "Search for This Var" looks for the value the atom has, wherever it comes from.
+    let like = VarQuery::same_as(env, &atoms[1], "req_access");
+    assert_eq!(like.test, engine());
+    assert_eq!(like.scope, VarScope::Effective);
+    let none = VarQuery::same_as(env, &atoms[6], "req_access");
+    assert_eq!(none.test, VarTest::Any);
 }

@@ -3,8 +3,8 @@
 //! It shows `/area`, `/turf`, `/obj` and `/mob`, each type with its icon. Typing in the filter box
 //! turns it into a flat list of paths containing the text. In visibility mode each type has a
 //! checkbox that hides it (and its subtypes) on the map; a partly checked box means some subtype
-//! is hidden. Right click on a type: find it on the map, copy its path, or open its definition in
-//! VS Code.
+//! is hidden. Right click on a type: find it (or its subtypes too) on the map, copy its path, or
+//! open its definition in VS Code.
 //!
 //! The tree is flattened into rows and drawn with `show_rows`, so only rows on screen are laid out.
 
@@ -14,6 +14,7 @@ use std::process::Command;
 
 use eframe::egui::{self, TextEdit};
 use sleepydmm_core::env::TypeId;
+use sleepydmm_core::search::TypeMatch;
 use sleepydmm_core::view::Visibility;
 
 use crate::env_state::EnvState;
@@ -28,8 +29,8 @@ const ARROW: f32 = 12.0;
 /// What a type's right-click menu asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TreeAction {
-    /// Search the map for this type.
-    Find(String),
+    /// Search the map for this type, or its subtypes too.
+    Find(String, TypeMatch),
     /// Open this file at this line in VS Code.
     OpenDefinition(PathBuf, u32),
 }
@@ -239,7 +240,14 @@ impl EnvTree {
                     .on_hover_text("Search the current map for this type")
                     .clicked()
                 {
-                    self.action = Some(TreeAction::Find(path.clone()));
+                    self.action = Some(TreeAction::Find(path.clone(), TypeMatch::Exact));
+                }
+                if ui
+                    .add_enabled(has_children, egui::Button::new("Find with Subtypes"))
+                    .on_hover_text("Search the current map for this type and its subtypes")
+                    .clicked()
+                {
+                    self.action = Some(TreeAction::Find(path.clone(), TypeMatch::WithSubtypes));
                 }
                 if ui.button("Copy Type").clicked() {
                     ui.ctx().copy_text(path.clone());

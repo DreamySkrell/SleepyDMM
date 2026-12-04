@@ -1,8 +1,8 @@
-//! The search panel: finds atoms on the current map by exact type (typed) or by prefab (from the
-//! prefabs and tile menus), and jumps to, picks, deletes or replaces them, one at a time or all at
-//! once. Results can be limited to the selection and to the focus, and grouped by area (most results first; each
-//! group can be collapsed). The map can show only what was found (among objs and mobs), or hide
-//! it.
+//! The search panel: finds atoms on the current map by type (exact or with subtypes) and one var,
+//! or by prefab (from the prefabs and tile menus), and jumps to, picks, deletes or replaces them,
+//! one at a time or all at once. Results can be limited to the selection and to the focus, and
+//! grouped by area (most results first; each group can be collapsed). The map can show only what
+//! was found (among objs and mobs), or hide it.
 //!
 //! Results are worked out again whenever the map, the tab or the selection changes, so they never
 //! point at atoms that have gone.
@@ -11,11 +11,16 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use eframe::egui::{self, RichText, vec2};
-use sleepydmm_core::map::{Prefab, format_prefab};
-use sleepydmm_core::search::{Query, delete_found, find, group_by_area, replace_found};
+use sleepydmm_core::env::Environment;
+use sleepydmm_core::map::{Prefab, format_prefab, format_value};
+use sleepydmm_core::search::{
+    AtomQuery, Query, TypeMatch, VarQuery, VarScope, VarTest, delete_found, find, find_var,
+    group_by_area, replace_found,
+};
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tile_edit::{TileDefaults, remove_atom, replace_atom};
 use sleepydmm_core::tools::{AtomRef, edit_atom};
+use sleepydmm_core::var_edit::parse_var_text;
 use sleepydmm_core::view::AtomFilter;
 
 use crate::map_tab::{MapTab, TabOutput};
@@ -53,8 +58,14 @@ enum FoundFilter {
 
 #[derive(Default)]
 pub struct SearchPanel {
-    /// The search box.
+    /// The type box.
     text: String,
+    types: TypeMatch,
+    /// The var search's boxes: no var test without a name; any value without a value.
+    var_name: String,
+    var_value: String,
+    var_not: bool,
+    var_scope: VarScope,
     query: Option<Query>,
     /// Only atoms on the selected tiles (when there is a selection).
     limit: bool,
@@ -71,8 +82,8 @@ pub struct SearchPanel {
     results: Vec<AtomRef>,
     /// The result last jumped to.
     current: Option<usize>,
-    /// The search box's text isn't a type path.
-    bad_text: bool,
+    /// Why what is in the boxes can't be searched for.
+    bad_input: Option<String>,
     found_filter: FoundFilter,
     /// What `found_filter` hides of `results`, rebuilt when `filter_dirty`.
     atom_filter: AtomFilter,
@@ -92,32 +103,186 @@ enum Action {
 impl SearchPanel {
     /// Searches for `query` (from a menu).
     pub fn search(&mut self, query: Query) {
-        self.text = match &query {
-            Query::Type(path) => path.clone(),
-            Query::Prefab(prefab) => format_prefab(prefab),
-        };
+        self.var_name.clear();
+        self.var_value.clear();
+        self.var_not = false;
+        match &query {
+            Query::Atoms(atoms) => {
+                self.text = atoms.path.clone();
+                self.types = atoms.types;
+                if let Some(var) = &atoms.var {
+                    self.var_name = var.name.clone();
+                    self.var_scope = var.scope;
+                    self.var_not = matches!(var.test, VarTest::IsNot(_));
+                    if let VarTest::Is(value) | VarTest::IsNot(value) = &var.test {
+                        self.var_value = format_value(value);
+                    }
+                }
+            }
+            Query::Prefab(prefab) => {
+                self.text = format_prefab(prefab);
+                self.types = TypeMatch::Exact;
+            }
+        }
+        self.run(query);
+    }
+
+    fn run(&mut self, query: Query) {
         self.query = Some(query);
         self.found = None;
         self.current = None;
-        self.bad_text = false;
+        self.bad_input = None;
     }
 
-    /// Searches for what is typed in the box: a type path.
-    fn search_text(&mut self) {
-        let text = self.text.trim();
-        if text.is_empty() {
-            self.query = None;
-            self.results.clear();
-            self.filter_dirty = true;
-        } else if text.starts_with('/') {
-            self.search(Query::Type(text.to_owned()));
+    /// Searches for what is in the boxes: a type path, a var, or both.
+    fn search_boxes(&mut self) {
+        match self.typed_query() {
+            Ok(Some(query)) => self.run(query),
+            Ok(None) => {
+                self.query = None;
+                self.results.clear();
+                self.groups.clear();
+                self.bad_input = None;
+                self.filter_dirty = true;
+            }
+            Err(error) => self.bad_input = Some(error),
+        }
+    }
+
+    /// The query in the boxes; `None` if they are empty.
+    fn typed_query(&self) -> Result<Option<Query>, String> {
+        let mut path = self.text.trim();
+        let name = self.var_name.trim();
+        // A prefab searched from a menu stays one until its box or a var is typed in.
+        if let Some(Query::Prefab(prefab)) = &self.query
+            && name.is_empty()
+            && path == format_prefab(prefab)
+        {
+            return Ok(self.query.clone());
+        }
+        // With a var typed, a prefab left in the box stands for its type.
+        if let Some((before, _)) = path.split_once('{') {
+            if name.is_empty() {
+                return Err("Prefabs can only be searched from the menus".to_owned());
+            }
+            path = before;
+        }
+        if !path.is_empty() && !path.starts_with('/') {
+            return Err("Type a type path, starting with /".to_owned());
+        }
+        let value = self.var_value.trim();
+        let var = if name.is_empty() {
+            if !value.is_empty() {
+                return Err("Name the var whose value to look for".to_owned());
+            }
+            None
         } else {
-            self.bad_text = true;
+            let test = if value.is_empty() {
+                VarTest::Any
+            } else {
+                let value = parse_var_text(value)
+                    .map_err(|e| format!("Value: {} (text needs quotes)", e.message))?;
+                if self.var_not {
+                    VarTest::IsNot(value)
+                } else {
+                    VarTest::Is(value)
+                }
+            };
+            Some(VarQuery {
+                name: name.to_owned(),
+                test,
+                scope: self.var_scope,
+            })
+        };
+        if path.is_empty() && var.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Query::Atoms(AtomQuery {
+            path: path.to_owned(),
+            types: self.types,
+            var,
+        })))
+    }
+
+    /// The type and var boxes, which Enter or the button search for.
+    fn query_boxes(&mut self, ui: &mut egui::Ui) {
+        let before = (self.types, self.var_scope, self.var_not);
+        let mut go = false;
+        let mut changed = false;
+        let mut entered = |ui: &egui::Ui, edit: egui::Response| {
+            changed |= edit.changed();
+            go |= edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        };
+        let mut search = false;
+        ui.horizontal(|ui| {
+            search = ui.button("Search").clicked();
+            egui::ComboBox::from_id_salt("type_match")
+                .selected_text(type_match_label(self.types))
+                .show_ui(ui, |ui| {
+                    for types in [
+                        TypeMatch::Exact,
+                        TypeMatch::WithSubtypes,
+                        TypeMatch::SubtypesOnly,
+                    ] {
+                        ui.selectable_value(&mut self.types, types, type_match_label(types));
+                    }
+                });
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.text)
+                    .hint_text("Type path (empty: all)")
+                    .desired_width(f32::INFINITY),
+            );
+            entered(ui, edit);
+        });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("var_scope")
+                .selected_text(var_scope_label(self.var_scope))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.var_scope,
+                        VarScope::Effective,
+                        var_scope_label(VarScope::Effective),
+                    )
+                    .on_hover_text("The var's value, set on the map or inherited from the type");
+                    ui.selectable_value(
+                        &mut self.var_scope,
+                        VarScope::OnMap,
+                        var_scope_label(VarScope::OnMap),
+                    )
+                    .on_hover_text("Only values set on the map");
+                });
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.var_name)
+                    .hint_text("Var")
+                    .desired_width(ui.available_width() * 0.4),
+            );
+            entered(ui, edit);
+            let op = if self.var_not { "≠" } else { "=" };
+            if ui.button(op).on_hover_text("Is / is not").clicked() {
+                self.var_not = !self.var_not;
+            }
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.var_value)
+                    .hint_text("Value (empty: any)")
+                    .desired_width(f32::INFINITY),
+            );
+            entered(ui, edit);
+        });
+        if changed {
+            self.bad_input = None;
+        }
+        // The choices apply at once to a search already made.
+        let chosen = before != (self.types, self.var_scope, self.var_not) && self.query.is_some();
+        if search || go || chosen {
+            self.search_boxes();
+        }
+        if let Some(error) = &self.bad_input {
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
     }
 
     /// Brings the results up to date with the tab's map and selection.
-    fn refresh(&mut self, tab: &MapTab) {
+    fn refresh(&mut self, tab: &MapTab, env: &Environment) {
         let Some(query) = &self.query else {
             return;
         };
@@ -129,7 +294,7 @@ impl SearchPanel {
         };
         if self.found.as_ref() != Some(&found) {
             let map = tab.doc.map();
-            self.results = find(map, query, found.within.as_ref());
+            self.results = find(map, query, Some(env), found.within.as_ref());
             self.groups.clear();
             if self.by_area {
                 let groups = group_by_area(map, std::mem::take(&mut self.results));
@@ -156,8 +321,8 @@ impl SearchPanel {
     }
 
     /// The atoms to hide on `tab`'s map, so it shows only what was found or all but that.
-    pub fn atom_filter(&mut self, tab: &MapTab) -> &AtomFilter {
-        self.refresh(tab);
+    pub fn atom_filter(&mut self, tab: &MapTab, env: &Environment) -> &AtomFilter {
+        self.refresh(tab, env);
         if self.filter_dirty {
             self.filter_dirty = false;
             let places = || self.results.iter().map(|a| (a.coord, a.index)).collect();
@@ -185,8 +350,8 @@ impl SearchPanel {
 
     /// Jumps to the next result (`step` 1) or the previous one (-1), wrapping around, as
     /// StrongDMM's F3 and Shift+F3.
-    pub fn step(&mut self, tab: &mut MapTab, step: isize) {
-        self.refresh(tab);
+    pub fn step(&mut self, tab: &mut MapTab, env: &Environment, step: isize) {
+        self.refresh(tab, env);
         let count = self.results.len() as isize;
         if count == 0 {
             return;
@@ -226,34 +391,15 @@ impl SearchPanel {
         ui: &mut egui::Ui,
         tab: Option<&mut MapTab>,
         prefab: Option<&Prefab>,
+        env: &Environment,
         defaults: &TileDefaults,
     ) -> TabOutput {
         let Some(tab) = tab else {
             ui.weak("Open a map to search it.");
             return TabOutput::default();
         };
-        ui.horizontal(|ui| {
-            let search = ui.button("Search").on_hover_text("Find atoms of this type");
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.text)
-                    .hint_text("Type path, e.g. /obj/item/pen")
-                    .desired_width(f32::INFINITY),
-            );
-            if edit.changed() {
-                self.bad_text = false;
-            }
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if search.clicked() || enter {
-                self.search_text();
-            }
-        });
-        if self.bad_text {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                "Type a type path, starting with /",
-            );
-        }
-        self.refresh(tab);
+        self.query_boxes(ui);
+        self.refresh(tab, env);
         let mut action = None;
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.limit, "In selection")
@@ -302,14 +448,14 @@ impl SearchPanel {
                     .on_hover_text("Next result (F3)")
                     .clicked()
                 {
-                    self.step(tab, 1);
+                    self.step(tab, env, 1);
                 }
                 if ui
                     .add_enabled(any, egui::Button::new("⏶"))
                     .on_hover_text("Previous result (Shift+F3)")
                     .clicked()
                 {
-                    self.step(tab, -1);
+                    self.step(tab, env, -1);
                 }
                 let at = self.current.map_or("-".to_owned(), |i| (i + 1).to_string());
                 ui.label(format!("{at}/{}", self.results.len()));
@@ -318,7 +464,12 @@ impl SearchPanel {
         ui.separator();
 
         let row_height = ui.spacing().interact_size.y;
-        let show_prefab = matches!(self.query, Some(Query::Type(_)));
+        // After each result, what tells them apart: the var searched for, or else the vars.
+        let query = self.query.clone();
+        let tell = match &query {
+            Some(Query::Atoms(atoms)) => Some(atoms.var.as_ref()),
+            _ => None,
+        };
         let rows = self.rows();
         let mut fold = None;
         egui::ScrollArea::both()
@@ -381,8 +532,14 @@ impl SearchPanel {
                                     action = Some(chosen);
                                 }
                             }
-                            if show_prefab {
-                                ui.weak(format_prefab(&atom.prefab));
+                            match tell {
+                                Some(Some(var)) => {
+                                    ui.weak(describe_var(&atom.prefab, var, env));
+                                }
+                                Some(None) => {
+                                    ui.weak(format_prefab(&atom.prefab));
+                                }
+                                None => {}
                             }
                         });
                     });
@@ -461,4 +618,31 @@ impl SearchPanel {
         output.error = tab.changed(result);
         output
     }
+}
+
+fn type_match_label(types: TypeMatch) -> &'static str {
+    match types {
+        TypeMatch::Exact => "Exact",
+        TypeMatch::WithSubtypes => "+ Subtypes",
+        TypeMatch::SubtypesOnly => "Subtypes only",
+    }
+}
+
+fn var_scope_label(scope: VarScope) -> &'static str {
+    match scope {
+        VarScope::Effective => "Any value",
+        VarScope::OnMap => "Set on map",
+    }
+}
+
+/// A result of a var search: its type and the var's value there.
+fn describe_var(prefab: &Prefab, var: &VarQuery, env: &Environment) -> String {
+    let Some(found) = find_var(prefab, &var.name, var.scope, Some(env)) else {
+        return prefab.path.clone();
+    };
+    let value = found
+        .value
+        .map_or_else(|| "(not constant)".to_owned(), format_value);
+    let inherited = if found.inherited { " (inherited)" } else { "" };
+    format!("{}  {} = {value}{inherited}", prefab.path, var.name)
 }

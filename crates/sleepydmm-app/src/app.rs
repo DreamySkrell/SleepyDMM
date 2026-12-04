@@ -14,7 +14,7 @@ use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::Environment;
 use sleepydmm_core::map::{Coord3, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
-use sleepydmm_core::search::Query;
+use sleepydmm_core::search::{AtomQuery, Query};
 use sleepydmm_core::tools::{Tool, ToolChoice};
 use sleepydmm_core::var_edit::sanitize_document;
 use sleepydmm_core::view::{AtomFilter, Visibility};
@@ -685,8 +685,9 @@ impl SleepyApp {
         for (modifiers, step) in [(Modifiers::SHIFT, -1), (Modifiers::NONE, 1)] {
             if pressed(modifiers, Key::F3)
                 && let Some(tab) = self.tabs.get_mut(self.active)
+                && let Some(env) = &self.env
             {
-                self.search.step(tab, step);
+                self.search.step(tab, &env.env, step);
             }
         }
     }
@@ -964,8 +965,12 @@ impl SleepyApp {
                     scale,
                 );
                 match action {
-                    Some(TreeAction::Find(path)) => {
-                        self.search.search(Query::Type(path));
+                    Some(TreeAction::Find(path, types)) => {
+                        self.search.search(Query::Atoms(AtomQuery {
+                            path,
+                            types,
+                            var: None,
+                        }));
                         self.top_right = TopRight::Search;
                     }
                     Some(TreeAction::OpenDefinition(file, line)) => {
@@ -1478,6 +1483,7 @@ impl eframe::App for SleepyApp {
                                             ui,
                                             self.tabs.get_mut(self.active),
                                             self.inspector.selected_prefab.as_ref(),
+                                            &env.env,
                                             &env.defaults,
                                         );
                                     }
@@ -1489,6 +1495,9 @@ impl eframe::App for SleepyApp {
                             let tab = self.tabs.get_mut(self.active);
                             if let Some(error) = self.inspector.show_vars(ui, env, tab) {
                                 self.errors.push(error);
+                            }
+                            if let Some(query) = self.inspector.search.take() {
+                                output.search = Some(query);
                             }
                         })
                     });
@@ -1512,11 +1521,12 @@ impl eframe::App for SleepyApp {
             let has_env = self.env.is_some();
             // The search's filter applies to the map it searched: the current one.
             for (index, tab) in self.tabs.iter_mut().enumerate() {
-                if index == active {
-                    let filter = self.search.atom_filter(tab);
-                    tab.set_atom_filter(filter);
-                } else {
-                    tab.set_atom_filter(&AtomFilter::Off);
+                match &self.env {
+                    Some(env) if index == active => {
+                        let filter = self.search.atom_filter(tab, &env.env);
+                        tab.set_atom_filter(filter);
+                    }
+                    _ => tab.set_atom_filter(&AtomFilter::Off),
                 }
             }
             match (self.tabs.get_mut(active), &mut self.env) {

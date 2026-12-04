@@ -334,7 +334,7 @@ impl MapTab {
             .on_hover_text("Find every atom of this type on the map")
             .clicked()
         {
-            output.search = Some(Query::Type(atom.prefab.path.clone()));
+            output.search = Some(Query::of_type(atom.prefab.path.clone()));
             ui.close();
         }
         if ui

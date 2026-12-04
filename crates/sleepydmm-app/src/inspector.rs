@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
 use sleepydmm_core::inspect::{PrefabUse, TypePrefabs, VarRow, prefab_vars, type_prefabs};
 use sleepydmm_core::map::{GridMap, Prefab, format_prefab};
 use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
-use sleepydmm_core::search::Query;
+use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery};
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
 
@@ -86,7 +86,7 @@ fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
         ui,
         "Search by Type",
         "Find every atom of this type on the current map",
-        PrefabAction::Search(Query::Type(prefab.path.clone())),
+        PrefabAction::Search(Query::of_type(prefab.path.clone())),
     );
     item(
         ui,
@@ -131,7 +131,7 @@ fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
 }
 
 pub struct Inspector {
-    /// A search asked for from the prefabs menu, for the app to run.
+    /// A search asked for from the prefabs menu or a var's menu, for the app to run.
     pub search: Option<Query>,
     prefabs: Option<(PrefabsKey, TypePrefabs)>,
     pub selected_prefab: Option<Prefab>,
@@ -567,6 +567,7 @@ impl Inspector {
         let mut typed = None;
         let mut reset = None;
         let mut toggle_pin = None;
+        let mut search_var = None;
         egui::ScrollArea::vertical()
             .id_salt("vars")
             .auto_shrink(false)
@@ -620,6 +621,23 @@ impl Inspector {
                         pos2(split - pad, rect.bottom()),
                     );
                     cell(ui, name_rect, name);
+                    // Over the label, which would otherwise take the click to select its text.
+                    ui.interact(
+                        name_rect,
+                        ui.make_persistent_id(("var-name", &row.name)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_text(&row.name)
+                    .context_menu(|ui| {
+                        if ui
+                            .button("Search for This Var")
+                            .on_hover_text("Find atoms of any type with this value in this var")
+                            .clicked()
+                        {
+                            search_var = Some(row.name.clone());
+                            ui.close();
+                        }
+                    });
 
                     let mut value_right = rect.right() - pad;
                     if row.instance && !row.read_only {
@@ -690,6 +708,13 @@ impl Inspector {
         };
         ui.painter().vline(split, list.y_range(), stroke);
 
+        if let Some(name) = search_var {
+            self.search = Some(Query::Atoms(AtomQuery {
+                path: String::new(),
+                types: TypeMatch::Exact,
+                var: Some(VarQuery::same_as(&env.env, &prefab, &name)),
+            }));
+        }
         if let Some(name) = toggle_pin {
             match self.pins.iter().position(|pin| *pin == name) {
                 Some(index) => {

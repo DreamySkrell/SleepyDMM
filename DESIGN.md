@@ -283,8 +283,15 @@ are added with the features that use them.
   copy from the current map (`delete_prefab`, defaults put back for turfs and areas); Generate Icon
   States and Generate Directions add a prefab per state of the icon (movement states left out) or
   per direction of the state (4 or 8), except the one it has; Copy Type; Search by Type or Prefab.
-- Search (`search`): by exact type (typed, or from the prefabs, tile and environment tree menus)
-  or by prefab (from the menus). Results are atoms in coordinate order, found again whenever the
+- Search (`search`): by type and var, or by prefab (from the menus). The type is typed or comes
+  from the prefabs, tile and environment tree menus, and matches exactly, with its subtypes or
+  only its subtypes (paths compared by segment); no type means every atom. The var test is one var
+  name with an optional value (is / is not): against the atom's value, set on the map or inherited
+  from its type, or only against values set on the map. Without a value, any atom that has the var
+  there matches. Values compare as parsed, so spacing doesn't matter and every `null` is the same;
+  list order does matter. "Search for This Var" (right click a name in the variables panel) looks
+  for atoms of any type with the shown prefab's value. Results are atoms in coordinate order,
+  found again whenever the
   map, tab or selection changes. Each can be jumped to (the tile flashes), selected (picked into
   instance mode), deleted or replaced with the selected prefab; Delete All and Replace All are one
   undo step (`delete_found`, `replace_found`, several atoms per tile at once). F3 / Shift+F3 step
@@ -349,8 +356,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 ### UI layout
 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles. Right click
-  on a type: Find on Map (search by type), Copy Type, Go to Definition (VS Code, `code.cmd -g
-  file:line`, at the first place the code declares the type: `Environment::definition`).
+  on a type: Find on Map (search by type), Find with Subtypes, Copy Type, Go to Definition
+  (VS Code, `code.cmd -g file:line`, at the first place the code declares the type: `Environment::definition`).
 - **Centre:** map tabs and the map view, with a toolbar (tools), z-level controls, a status bar
   (hovered coordinates) and a right-click tile menu. Holding Space pans as the middle mouse
   button does, without a click. Holding S switches to Pick until it is released
@@ -569,17 +576,40 @@ a search found. Selecting single atoms (rather than tiles) is left for later; so
   are found again
 - [x] Search "In focus": results only on the tiles in focus, like "In selection"
 
+### Stage 7 — search and replace
+Split in three. Searching by prefab already works (from the menus). A search combines a type with
+at most one var: the use is finding one value (say, a `req_access`) across many kinds of atom, not
+matching several vars at once.
+
+#### Stage 7a — type and var search
+- [x] Type match: exact, with subtypes, or subtypes only; no type means all types. "Find with
+  Subtypes" in the environment tree
+- [x] Var condition: a var name and, optionally, a value (is / is not), matched against vars set on
+  the map only, or against the value set or inherited. No "any var changed", no text matching
+- [x] "Search for This Var" on a row of the variables panel
+
+#### Stage 7b — narrowing and bulk var edits
+- [ ] Group results by type, with counts and a checkbox per type to leave it out of the results
+  (and so of Delete All and Replace All)
+- [ ] Set Var on All and Reset Var on All, on the results
+
+#### Stage 7c — Replace Base Type
+Swap the base of a set of types, keeping their subpaths: `…/corner/dark_green`, `/diagonal` and
+`/full` become `…/corner/dark_blue`, `/diagonal` and `/full`. Nothing about it is specific to
+floor decals.
+- [ ] Dialog: scope (the selection, if any, or the whole map), the types found under the base with
+  counts, and candidates: only types that have all the same subpaths (no partial ones), siblings
+  first, with icons and a filter box; a preview of each old and new type
+- [ ] Keeps instance vars; one undo step; logic in core, tested
+- [ ] Opened from the environment tree; also try the prefabs menu and the tile menu's atoms (there
+  the base starts at the atom's type and can be moved up)
+
 ### Stage X — Unorganized TODO
 - [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
-- [ ] Search subtypes (with or without base type)
-- [ ] Search prefabs
-- [ ] Search variable changes (in a single type, select subtypes, or all types)
-- [ ] Search combinations (example: search X prefabs, and then search Y var changes in those)
-- [ ] Replace base type (by showing candidates)
 - [ ] Right-click to open an atom's location in code
 - [ ] Auto floor decals on room edges
 - [ ] Mapmanip preview, and editing submaps

@@ -1,9 +1,10 @@
-//! Finding atoms on a map by type or prefab, grouping them by area, and editing what was found.
-//! A type search matches the exact type.
+//! Finding atoms on a map by type and var, or by prefab, grouping them by area, and editing what
+//! was found.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use sleepydmm_map::{Coord3, GridMap, Prefab, Transaction};
+use sleepydmm_env::{Environment, VarValue};
+use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction, is_subtype};
 
 use crate::selection::{Selection, area_of};
 use crate::tile_edit::{TileDefaults, remove_atoms, replace_atoms};
@@ -12,31 +13,205 @@ use crate::tools::AtomRef;
 /// What to look for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Query {
-    /// Atoms of exactly this type, whatever their vars.
-    Type(String),
+    /// Atoms by type and var.
+    Atoms(AtomQuery),
     /// Copies of this prefab: the same type and vars.
     Prefab(Prefab),
 }
 
+/// Atoms of some types, optionally only those whose var passes a test.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtomQuery {
+    /// The type path; empty for atoms of every type.
+    pub path: String,
+    /// Which types `path` stands for.
+    pub types: TypeMatch,
+    pub var: Option<VarQuery>,
+}
+
+/// Which types a type path stands for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TypeMatch {
+    /// Only that type.
+    #[default]
+    Exact,
+    /// That type and its subtypes.
+    WithSubtypes,
+    /// Its subtypes, not the type itself.
+    SubtypesOnly,
+}
+
+/// A test of one var.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarQuery {
+    pub name: String,
+    pub test: VarTest,
+    pub scope: VarScope,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VarTest {
+    /// The atom has the var, with whatever value.
+    Any,
+    /// It has this value.
+    Is(Constant),
+    /// It has a value, and not this one.
+    IsNot(Constant),
+}
+
+/// Which values of a var count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VarScope {
+    /// The atom's value: set on the map, or else inherited from its type.
+    #[default]
+    Effective,
+    /// Only values set on the map.
+    OnMap,
+}
+
+/// A var as a search sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoundVar<'a> {
+    /// `None` if the type's value isn't a constant.
+    pub value: Option<&'a Constant>,
+    /// The map doesn't set it: it is the type's value.
+    pub inherited: bool,
+}
+
 impl Query {
-    pub fn matches(&self, prefab: &Prefab) -> bool {
+    /// Atoms of exactly this type, whatever their vars.
+    pub fn of_type(path: impl Into<String>) -> Query {
+        Query::Atoms(AtomQuery {
+            path: path.into(),
+            types: TypeMatch::Exact,
+            var: None,
+        })
+    }
+
+    /// Whether the prefab is searched for. Without an environment, only vars set on the map are
+    /// known.
+    pub fn matches(&self, prefab: &Prefab, env: Option<&Environment>) -> bool {
         match self {
-            Query::Type(path) => prefab.path == *path,
+            Query::Atoms(query) => {
+                query.matches_type(&prefab.path)
+                    && query
+                        .var
+                        .as_ref()
+                        .is_none_or(|var| var.matches(prefab, env))
+            }
             Query::Prefab(wanted) => prefab == wanted,
         }
     }
 }
 
+impl AtomQuery {
+    fn matches_type(&self, path: &str) -> bool {
+        let wanted = self.path.trim_end_matches('/');
+        if wanted.is_empty() {
+            return true;
+        }
+        match self.types {
+            TypeMatch::Exact => path == wanted,
+            TypeMatch::WithSubtypes => is_subtype(path, wanted),
+            TypeMatch::SubtypesOnly => path != wanted && is_subtype(path, wanted),
+        }
+    }
+}
+
+impl VarQuery {
+    /// Atoms with the value `prefab` has in its var `name`, set on the map or inherited; any value
+    /// if it has none that is a constant.
+    pub fn same_as(env: &Environment, prefab: &Prefab, name: &str) -> VarQuery {
+        let scope = VarScope::Effective;
+        let test = match find_var(prefab, name, scope, Some(env)).and_then(|var| var.value) {
+            Some(value) => VarTest::Is(value.clone()),
+            None => VarTest::Any,
+        };
+        VarQuery {
+            name: name.to_owned(),
+            test,
+            scope,
+        }
+    }
+
+    fn matches(&self, prefab: &Prefab, env: Option<&Environment>) -> bool {
+        let Some(var) = find_var(prefab, &self.name, self.scope, env) else {
+            return false;
+        };
+        match &self.test {
+            VarTest::Any => true,
+            VarTest::Is(wanted) => var.value.is_some_and(|v| same_value(v, wanted)),
+            VarTest::IsNot(unwanted) => var.value.is_some_and(|v| !same_value(v, unwanted)),
+        }
+    }
+}
+
+/// The var `name` of `prefab` as a search in `scope` sees it, or `None` if it has no such var
+/// there.
+pub fn find_var<'a>(
+    prefab: &'a Prefab,
+    name: &str,
+    scope: VarScope,
+    env: Option<&'a Environment>,
+) -> Option<FoundVar<'a>> {
+    if let Some(value) = prefab.vars.get(name) {
+        return Some(FoundVar {
+            value: Some(value),
+            inherited: false,
+        });
+    }
+    let env = env.filter(|_| scope == VarScope::Effective)?;
+    let value = match env.type_var(env.find(&prefab.path)?, name) {
+        VarValue::Value(value) => Some(value),
+        VarValue::NotConstant => None,
+        VarValue::Missing => return None,
+    };
+    Some(FoundVar {
+        value,
+        inherited: true,
+    })
+}
+
+/// Equality of var values as a mapper means it: every `null` is the same, whatever type the code
+/// gave it.
+fn same_value(a: &Constant, b: &Constant) -> bool {
+    match (a, b) {
+        (Constant::Null(_), Constant::Null(_)) => true,
+        (Constant::List(a), Constant::List(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b.iter()).all(|((k1, v1), (k2, v2))| {
+                    same_value(k1, k2)
+                        && match (v1, v2) {
+                            (Some(v1), Some(v2)) => same_value(v1, v2),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                })
+        }
+        _ => a == b,
+    }
+}
+
 /// The atoms on the map that match, by coordinates (z, then y, then x, all ascending), then in
-/// the tile's order. With `within`, only those on its tiles.
-pub fn find(map: &GridMap, query: &Query, within: Option<&Selection>) -> Vec<AtomRef> {
+/// the tile's order. With `within`, only those on its tiles. See [`Query::matches`] for `env`.
+pub fn find(
+    map: &GridMap,
+    query: &Query,
+    env: Option<&Environment>,
+    within: Option<&Selection>,
+) -> Vec<AtomRef> {
     let mut found = Vec::new();
+    // Each prefab is tested once: looking up inherited vars on every atom of a big map is slow.
+    let mut tested: HashMap<&Prefab, bool> = HashMap::new();
     for (coord, tile) in map.grid().iter() {
         if within.is_some_and(|selection| !selection.contains(coord)) {
             continue;
         }
         for (index, prefab) in tile.prefabs.iter().enumerate() {
-            if query.matches(prefab) {
+            let matches = *tested
+                .entry(prefab)
+                .or_insert_with(|| query.matches(prefab, env));
+            if matches {
                 found.push(AtomRef {
                     coord,
                     index,
@@ -164,21 +339,59 @@ mod tests {
     #[test]
     fn finds_by_exact_type_or_prefab() {
         let map = map();
-        let by_type = find(&map, &Query::Type("/obj/lamp".to_owned()), None);
+        let by_type = find(&map, &Query::of_type("/obj/lamp"), None, None);
         assert_eq!(
             places(&by_type),
             [(1, 1, 0), (1, 1, 1), (3, 1, 0), (1, 2, 0)]
         );
-        let by_prefab = find(&map, &Query::Prefab(lamp(None)), None);
+        let by_prefab = find(&map, &Query::Prefab(lamp(None)), None, None);
         assert_eq!(places(&by_prefab), [(1, 1, 0), (3, 1, 0), (1, 2, 0)]);
-        let red = find(&map, &Query::Prefab(lamp(Some("red"))), None);
+        let red = find(&map, &Query::Prefab(lamp(Some("red"))), None, None);
         assert_eq!(places(&red), [(1, 1, 1)]);
-        let small = find(&map, &Query::Type("/obj/lamp/small".to_owned()), None);
+        let small = find(&map, &Query::of_type("/obj/lamp/small"), None, None);
         assert_eq!(places(&small), [(2, 2, 0)]);
 
         let left = Selection::rect(Coord3::new(1, 1, 1), Coord3::new(2, 2, 1));
-        let within = find(&map, &Query::Type("/obj/lamp".to_owned()), Some(&left));
+        let within = find(&map, &Query::of_type("/obj/lamp"), None, Some(&left));
         assert_eq!(places(&within), [(1, 1, 0), (1, 1, 1), (1, 2, 0)]);
+    }
+
+    fn atoms(path: &str, types: TypeMatch, var: Option<(&str, VarTest)>) -> Query {
+        Query::Atoms(AtomQuery {
+            path: path.to_owned(),
+            types,
+            var: var.map(|(name, test)| VarQuery {
+                name: name.to_owned(),
+                test,
+                scope: VarScope::OnMap,
+            }),
+        })
+    }
+
+    #[test]
+    fn finds_subtypes_with_or_without_the_base() {
+        let map = map();
+        let count = |query| find(&map, &query, None, None).len();
+        assert_eq!(count(atoms("/obj/lamp", TypeMatch::Exact, None)), 4);
+        assert_eq!(count(atoms("/obj/lamp", TypeMatch::WithSubtypes, None)), 5);
+        assert_eq!(count(atoms("/obj/lamp/", TypeMatch::SubtypesOnly, None)), 1);
+        assert_eq!(count(atoms("/obj/lam", TypeMatch::WithSubtypes, None)), 0);
+        // No type: every atom, turfs and areas too.
+        assert_eq!(count(atoms("", TypeMatch::Exact, None)), 5 + 6 * 2);
+    }
+
+    #[test]
+    fn finds_by_var_set_on_the_map() {
+        let map = map();
+        let found = |test| {
+            let query = atoms("", TypeMatch::Exact, Some(("color", test)));
+            places(&find(&map, &query, None, None))
+        };
+        assert_eq!(found(VarTest::Any), [(1, 1, 1)]);
+        assert_eq!(found(VarTest::Is(Constant::string("red"))), [(1, 1, 1)]);
+        assert!(found(VarTest::Is(Constant::string("blue"))).is_empty());
+        assert!(found(VarTest::IsNot(Constant::string("red"))).is_empty());
+        assert_eq!(found(VarTest::IsNot(Constant::string("blue"))), [(1, 1, 1)]);
     }
 
     #[test]
@@ -199,7 +412,7 @@ mod tests {
             vec![lamp(None), Prefab::from_path("/turf/floor")],
         );
         map.apply(tx).unwrap();
-        let found = find(&map, &Query::Type("/obj/lamp".to_owned()), None);
+        let found = find(&map, &Query::of_type("/obj/lamp"), None, None);
         let groups = group_by_area(&map, found);
         let summary: Vec<_> = groups
             .iter()
@@ -222,12 +435,12 @@ mod tests {
         let mut map = map();
         let before = map.clone();
         let defaults = TileDefaults::default();
-        let found = find(&map, &Query::Type("/obj/lamp".to_owned()), None);
+        let found = find(&map, &Query::of_type("/obj/lamp"), None, None);
 
         let tx = delete_found(&map, &found, &defaults);
         assert_eq!(tx.len(), 3, "one op per tile");
         let undo = map.apply(tx).unwrap().inverse;
-        assert!(find(&map, &Query::Type("/obj/lamp".to_owned()), None).is_empty());
+        assert!(find(&map, &Query::of_type("/obj/lamp"), None, None).is_empty());
         // Stale results change nothing.
         assert!(delete_found(&map, &found, &defaults).is_empty());
         map.apply(undo).unwrap();
@@ -239,7 +452,7 @@ mod tests {
             .unwrap()
             .inverse;
         assert_eq!(
-            places(&find(&map, &Query::Prefab(chair), None)),
+            places(&find(&map, &Query::Prefab(chair), None, None)),
             [(1, 1, 0), (1, 1, 1), (3, 1, 0), (1, 2, 0)]
         );
         map.apply(undo).unwrap();
