@@ -402,15 +402,15 @@ Space to pan the view was done in stage 3.
 - [x] Undo/redo, save, save as, save all; warn about unsaved maps on close
 - [x] Toolbar, tool hotkeys (1 Add, 2 Fill, 3 Select, 4 Move as StrongDMM; 5–7 Pick, Delete, Replace)
 
-#### Stage 4b — selection and tile menu
+#### Stage 4b — selection and tile menu (done)
 Core in `sleepydmm_core::tools`, `selection` and `clipboard`, tested; see
 [Operations and undo](#operations-and-undo) for the behaviour.
-- [ ] Select tool: a rectangle (stored as a set of tiles), drag inside it to move its contents
+- [x] Select tool: a rectangle (stored as a set of tiles), drag inside it to move its contents
   (floating, as StrongDMM's)
-- [ ] Copy/cut/paste/delete (visible paths only; app clipboard shared by tabs; paste at hovered
+- [x] Copy/cut/paste/delete (visible paths only; app clipboard shared by tabs; paste at hovered
   tile, bottom-left anchor, then selected); Ctrl+C/X/V, Delete, Ctrl+D, Edit menu
-- [ ] Move tool (drag one atom; Shift-drag nudges `pixel_x/y`)
-- [ ] Right-click tile menu: coordinates, undo/redo, clipboard; per atom: quick edit (nudge, dir),
+- [x] Move tool (drag one atom; Shift-drag nudges `pixel_x/y`)
+- [x] Right-click tile menu: coordinates, undo/redo, clipboard; per atom: quick edit (nudge, dir),
   move to top/up/down/bottom (objs and mobs), select, delete, replace, reset to default. Search
   moves to 4c, which builds search.
 
