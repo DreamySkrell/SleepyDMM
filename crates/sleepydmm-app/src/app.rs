@@ -74,6 +74,14 @@ const LAYERS: [(&str, &str, Key, &str); 4] = [
     ("Mobs", "/mob", Key::Num4, "Ctrl+4"),
 ];
 
+/// What the map shows at startup, always (filters aren't saved): everything but areas, which are
+/// usually placed last.
+fn start_visibility() -> Visibility {
+    let mut visibility = Visibility::new();
+    visibility.show_all_except(&filters::HIDDEN_BY_DEFAULT);
+    visibility
+}
+
 /// The preset filters: the main ones (the View menu's), and the codebase config's.
 fn presets(env: &EnvState) -> (Vec<Preset>, Vec<Preset>) {
     let main = LAYERS
@@ -232,7 +240,7 @@ impl SleepyApp {
             queued_maps: Vec::new(),
             tabs: Vec::new(),
             active: 0,
-            visibility: Visibility::from_rules(settings.hidden.iter().cloned()),
+            visibility: start_visibility(),
             multi_z: settings.multi_z,
             tree: EnvTree::default(),
             inspector: Inspector::default(),
@@ -297,11 +305,6 @@ impl SleepyApp {
             .collect();
         settings.sanitize = self.sanitize;
         settings.multi_z = self.multi_z;
-        settings.hidden = self
-            .visibility
-            .rules()
-            .map(|(path, hidden)| (path.to_owned(), hidden))
-            .collect();
         settings.tree_checkboxes = self.tree.visibility_mode;
         settings.search_by_area = self.search.by_area;
         settings.vars = self.inspector.vars_view();

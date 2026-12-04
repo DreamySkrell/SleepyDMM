@@ -342,8 +342,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   Mobs, a line, then the codebase config's `[[filters]]` (Aurora: Pipes, Wires, Map Effects,
   Floor Decals), as plain clickable text (no button look: an eye and normal text while shown,
   greyed out while hidden). A click hides or shows all their types (`Visibility::toggle_all`); right click: Show Only This, Show Only
-  This Among Objects (other objs and mobs hidden, turfs and areas untouched;
-  `Visibility::show_only`), Show All (all but areas: `Visibility::show_all_except`) and Show All
+  This Among Objects (other objs and mobs hidden, turfs shown as a click on Turfs would, areas
+  untouched; `Visibility::show_only`), Show All (all but areas: `Visibility::show_all_except`) and Show All
   (incl. Areas). Areas start hidden: they are usually placed last, and most mapping is objects,
   then turfs and mobs. The View menu has the same two Show Alls.
 - **Top right:** prefabs (variants of the selected type) and search. Prefabs are listed by where
@@ -369,10 +369,11 @@ eframe's storage (`persistence` feature; a RON file in the user's app data folde
 and panel sizes, and our `Settings` (`sleepydmm-app/src/settings.rs`): recent environments and
 maps (10 each, newest first; File > Recent Maps lists those under the environment's folder),
 whether to reopen the last session at startup (on by default: the last environment and the maps
-open at exit, when no `--dme` is given), sanitize, multi-z, visibility rules, tree checkbox mode,
+open at exit, when no `--dme` is given), sanitize, multi-z, tree checkbox mode,
 search by area, the variables panel's options, pins and divider, text sizes, and the layout salt.
-Every field has a default, so files from other builds still load. Visibility, pins and view
-options outlive an environment change. A `--bench` run saves nothing.
+Every field has a default, so files from other builds still load. Visibility filters are not
+saved: the app always starts showing everything but areas. Filters, pins and view options outlive
+an environment change. A `--bench` run saves nothing.
 
 ## Testing
 
@@ -512,7 +513,8 @@ Split in three, like stage 4. StrongDMM is no longer the reference (except for h
 
 #### Stage 5c — saved data, filters, search (done)
 - [x] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
-  (also: reopen the last session at startup, visibility, multi-z, variables panel options)
+  (also: reopen the last session at startup, multi-z, variables panel options). Filters are not
+  saved: the app always starts showing everything but areas
 - [x] Preset filters in the left panel from `configs/aurora.toml` (pipes, wires, map_effects,
   floor_decals): click hides/shows like Ctrl+1..4; right click: "show only this" and "show only
   this among objects" (turfs and areas stay as they are). In their own resizable panel below the

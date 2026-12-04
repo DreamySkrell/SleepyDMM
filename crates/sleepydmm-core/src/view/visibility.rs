@@ -104,21 +104,6 @@ impl Visibility {
         }
     }
 
-    /// The stored rules, for saving: each toggled path and whether it is hidden.
-    pub fn rules(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.rules
-            .iter()
-            .map(|(path, &hidden)| (path.as_str(), hidden))
-    }
-
-    /// Visibility with these rules, as [`rules`](Self::rules) gave them.
-    pub fn from_rules(rules: impl IntoIterator<Item = (String, bool)>) -> Visibility {
-        Visibility {
-            rules: rules.into_iter().collect(),
-            generation: 0,
-        }
-    }
-
     /// True if every one of `paths` is hidden: a preset filter of them is off.
     pub fn all_hidden<S: AsRef<str>>(&self, paths: &[S]) -> bool {
         paths.iter().all(|path| self.is_hidden(path.as_ref()))
@@ -261,19 +246,6 @@ mod tests {
         assert!(v.is_hidden("/area/hall"));
         v.show_all_except::<&str>(&[]);
         assert!(v.shows_all());
-    }
-
-    #[test]
-    fn rules_round_trip() {
-        let mut v = Visibility::new();
-        v.set_hidden("/obj", true);
-        v.set_hidden("/obj/pipe", false);
-        v.set_hidden("/area", true);
-        let rules: Vec<(String, bool)> = v.rules().map(|(p, h)| (p.to_owned(), h)).collect();
-        let back = Visibility::from_rules(rules);
-        for path in ["/obj/item", "/obj/pipe/a", "/area/x", "/turf/y"] {
-            assert_eq!(back.is_hidden(path), v.is_hidden(path), "{path}");
-        }
     }
 
     #[test]

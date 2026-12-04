@@ -24,8 +24,6 @@ pub struct Settings {
     pub open_maps: Vec<PathBuf>,
     pub sanitize: bool,
     pub multi_z: bool,
-    /// Visibility rules: toggled paths and whether they are hidden.
-    pub hidden: Vec<(String, bool)>,
     /// The environment tree shows visibility checkboxes.
     pub tree_checkboxes: bool,
     pub search_by_area: bool,
@@ -48,8 +46,6 @@ impl Default for Settings {
             open_maps: Vec::new(),
             sanitize: true,
             multi_z: true,
-            // Areas are usually placed last, so they start hidden.
-            hidden: vec![("/area".to_owned(), true)],
             tree_checkboxes: false,
             search_by_area: false,
             vars: VarsView::default(),

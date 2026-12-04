@@ -14,6 +14,7 @@ use sleepydmm_core::view::Visibility;
 const ROOTS: [&str; 4] = ["/area", "/turf", "/obj", "/mob"];
 /// Objs and mobs, for "Show Only This Among Objects".
 const MOVABLES: [&str; 2] = ["/obj", "/mob"];
+const TURFS: [&str; 1] = ["/turf"];
 /// What "Show All" keeps hidden.
 pub const HIDDEN_BY_DEFAULT: [&str; 1] = ["/area"];
 
@@ -104,10 +105,14 @@ fn row(ui: &mut egui::Ui, preset: &Preset, visibility: &mut Visibility) {
         if movables
             && ui
                 .button("Show Only This Among Objects")
-                .on_hover_text("Hide other objs and mobs; turfs and areas stay as they are")
+                .on_hover_text("Hide other objs and mobs, and show turfs; areas stay as they are")
                 .clicked()
         {
             visibility.show_only(&preset.paths, &MOVABLES);
+            // What the objects stand on, for context; as a click on Turfs would.
+            if visibility.all_hidden(&TURFS) {
+                visibility.toggle_all(&TURFS);
+            }
         }
         ui.separator();
         show_all_buttons(ui, visibility);
