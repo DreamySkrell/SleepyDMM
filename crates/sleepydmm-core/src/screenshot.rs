@@ -183,6 +183,28 @@ impl Picture {
         }
     }
 
+    /// The picture at half the size, each pixel the average of four. Odd last rows and columns
+    /// are dropped.
+    pub fn halved(&self) -> Picture {
+        let (width, height) = (self.width / 2, self.height / 2);
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let four = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(dx, dy)| self.pixel(2 * x + dx, 2 * y + dy));
+                for channel in 0..4 {
+                    let sum: u32 = four.iter().map(|pixel| u32::from(pixel[channel])).sum();
+                    rgba.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        Picture {
+            width,
+            height,
+            rgba,
+        }
+    }
+
     /// Writes the picture as a PNG file.
     pub fn save_png(&self, path: &Path) -> Result<(), ScreenshotError> {
         let rgb: Vec<u8> = self

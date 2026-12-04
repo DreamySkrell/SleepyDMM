@@ -198,6 +198,20 @@ fn nothing_selected_is_an_error() {
 }
 
 #[test]
+fn halved_to_16_pixels_a_tile() {
+    let fixture = fixture();
+    let moved = boxed(&[("pixel_x", Constant::Float(1.0))]);
+    let map = map(Coord3::new(2, 1, 1), &[(Coord3::new(1, 1, 1), moved)]);
+    let half = picture(&fixture, &map, Options::default()).halved();
+    assert_eq!((half.width, half.height), (32, 16));
+    assert_eq!(half.rgba.len(), 32 * 16 * 4);
+    // Half a black column and half a magenta one.
+    assert_eq!(half.pixel(0, 0), [128, 0, 128, 255]);
+    assert_eq!(half.pixel(1, 0), MAGENTA);
+    assert_eq!(half.pixel(31, 15), BLACK);
+}
+
+#[test]
 fn saved_as_png() {
     let fixture = fixture();
     let map = map(Coord3::new(1, 1, 1), &[(Coord3::new(1, 1, 1), boxed(&[]))]);

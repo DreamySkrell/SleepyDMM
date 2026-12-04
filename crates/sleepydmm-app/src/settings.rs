@@ -39,6 +39,8 @@ pub struct Settings {
     pub aim_dir: bool,
     /// Screenshots are of the selection, not the whole z-level.
     pub screenshot_selection: bool,
+    /// Screenshots are of 16 pixels a tile.
+    pub screenshot_half: bool,
     /// The environment tree shows visibility checkboxes.
     pub tree_checkboxes: bool,
     pub search_by_area: bool,
@@ -67,6 +69,7 @@ impl Default for Settings {
             multi_z: true,
             aim_dir: false,
             screenshot_selection: false,
+            screenshot_half: false,
             tree_checkboxes: false,
             search_by_area: false,
             search_by_type: false,

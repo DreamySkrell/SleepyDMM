@@ -280,6 +280,8 @@ pub struct SleepyApp {
     menu_size: Option<MenuSize>,
     /// Screenshots are of the selection.
     screenshot_selection: bool,
+    /// Screenshots are at half resolution.
+    screenshot_half: bool,
     /// Remove vars equal to their type's value before saving (StrongDMM's "sanitize variables").
     sanitize: bool,
     title: String,
@@ -347,6 +349,7 @@ impl SleepyApp {
             replace_base: None,
             menu_size: None,
             screenshot_selection: settings.screenshot_selection,
+            screenshot_half: settings.screenshot_half,
             sanitize: settings.sanitize,
             title: String::new(),
             bench,
@@ -413,6 +416,7 @@ impl SleepyApp {
         settings.multi_z = self.multi_z;
         settings.aim_dir = self.aim_dir;
         settings.screenshot_selection = self.screenshot_selection;
+        settings.screenshot_half = self.screenshot_half;
         settings.tree_checkboxes = self.tree.visibility_mode;
         settings.search_by_area = self.search.by_area;
         settings.search_by_type = self.search.by_type;
@@ -1697,15 +1701,24 @@ impl SleepyApp {
         if recent.is_empty() {
             return None;
         }
+        let names: Vec<String> = recent
+            .iter()
+            .map(|path| {
+                let name = path.strip_prefix(root).unwrap_or(path);
+                name.display().to_string()
+            })
+            .collect();
+        let width = list_width(ui, &names);
         let mut chosen = None;
         ui.separator();
-        ui.weak("Recent maps");
-        for path in recent {
-            let name = path.strip_prefix(root).unwrap_or(path);
-            if ui.button(name.display().to_string()).clicked() {
-                chosen = Some(PaneAction::Recent(path.clone()));
+        left_aligned(ui, width, |ui| {
+            ui.weak("Recent maps");
+            for (path, name) in recent.into_iter().zip(names) {
+                if ui.button(name).clicked() {
+                    chosen = Some(PaneAction::Recent(path.clone()));
+                }
             }
-        }
+        });
         chosen
     }
 
@@ -1736,7 +1749,8 @@ impl SleepyApp {
             if ui
                 .add_enabled(size != old, egui::Button::new("Apply"))
                 .on_hover_text(
-                    "The map grows or shrinks at the top, the right and the last z-levels",
+                    "The map grows or shrinks at the top, the right and the last z-levels; new \
+                     tiles get the turf and area of the bottom right corner",
                 )
                 .clicked()
             {
@@ -1750,6 +1764,8 @@ impl SleepyApp {
         ui.separator();
         ui.checkbox(&mut self.screenshot_selection, "Screenshot Selection Only")
             .on_hover_text("Only the selected tiles; otherwise the whole z-level");
+        ui.checkbox(&mut self.screenshot_half, "Half Resolution Screenshot")
+            .on_hover_text("16 pixels a tile instead of 32, for huge screenshots");
         let enabled = !self.screenshot_selection || selected > 0;
         for (label, target) in [
             ("Screenshot to File...", ShotTarget::File),
@@ -1757,7 +1773,7 @@ impl SleepyApp {
         ] {
             if ui
                 .add_enabled(enabled, egui::Button::new(label))
-                .on_hover_text("What the filters show, on black, 32 pixels a tile")
+                .on_hover_text("What the filters show, on black")
                 .on_disabled_hover_text("Select tiles first, or untick Screenshot Selection Only")
                 .clicked()
             {
@@ -1790,6 +1806,7 @@ impl SleepyApp {
         };
         let selection = self.screenshot_selection;
         let picture = match tab.screenshot(env, &self.visibility, self.multi_z, selection) {
+            Ok(picture) if self.screenshot_half => picture.halved(),
             Ok(picture) => picture,
             Err(error) => {
                 self.errors.push(error);
@@ -1815,14 +1832,14 @@ impl SleepyApp {
 
     /// Resizes an open map, as one undo step.
     fn resize_map(&mut self, map: DocId, size: Coord3) {
+        self.end_strokes(map);
         let Some(env) = &self.env else {
             return;
         };
-        let tx = resize(size, &env.defaults);
-        self.end_strokes(map);
         if let Some(&view) = self.workspace.views_of(map).first()
             && let Some(tab) = self.workspace.tab_mut(view)
         {
+            let tx = resize(tab.doc.map(), size, &env.defaults);
             self.errors
                 .extend(edit_error(tab.doc.apply("Resize Map", tx)));
         }
@@ -1851,15 +1868,6 @@ impl SleepyApp {
                     open = ui
                         .add(egui::Button::new("Open...").shortcut_text("Ctrl+O"))
                         .clicked();
-                    if !self.settings.recent_envs.is_empty() {
-                        ui.separator();
-                        ui.strong("Recent environments");
-                        for dme in &self.settings.recent_envs {
-                            if ui.button(dme.display().to_string()).clicked() {
-                                env = Some(dme.clone());
-                            }
-                        }
-                    }
                     // Those whose environment is among the recent ones.
                     let maps: Vec<(&PathBuf, &PathBuf)> = self
                         .settings
@@ -1867,18 +1875,36 @@ impl SleepyApp {
                         .iter()
                         .filter_map(|map| Some((map, self.settings.env_of(map)?)))
                         .collect();
+                    // One width for both lists, so their paths start in line.
+                    let envs = &self.settings.recent_envs;
+                    let paths = envs.iter().chain(maps.iter().map(|&(map, _)| map));
+                    let names: Vec<String> = paths.map(|path| path.display().to_string()).collect();
+                    let width = list_width(ui, &names);
+                    if !envs.is_empty() {
+                        ui.separator();
+                        left_aligned(ui, width, |ui| {
+                            ui.strong("Recent environments");
+                            for dme in envs {
+                                if ui.button(dme.display().to_string()).clicked() {
+                                    env = Some(dme.clone());
+                                }
+                            }
+                        });
+                    }
                     if !maps.is_empty() {
                         ui.separator();
-                        ui.strong("Recent maps");
-                        for (path, dme) in maps {
-                            if ui
-                                .button(path.display().to_string())
-                                .on_hover_text(format!("In {}", dme.display()))
-                                .clicked()
-                            {
-                                map = Some((path.clone(), dme.clone()));
+                        left_aligned(ui, width, |ui| {
+                            ui.strong("Recent maps");
+                            for (path, dme) in maps {
+                                if ui
+                                    .button(path.display().to_string())
+                                    .on_hover_text(format!("In {}", dme.display()))
+                                    .clicked()
+                                {
+                                    map = Some((path.clone(), dme.clone()));
+                                }
                             }
-                        }
+                        });
                     }
                 });
             });
@@ -2332,11 +2358,13 @@ impl SleepyApp {
                     ui.weak(
                         "The map grows or shrinks at the top, the right and the last z-levels.",
                     );
+                    ui.weak("New tiles get the turf and area of the bottom right corner.");
+                } else {
+                    ui.weak(format!(
+                        "New tiles get {} and {}.",
+                        env.defaults.turf.path, env.defaults.area.path
+                    ));
                 }
-                ui.weak(format!(
-                    "New tiles get {} and {}.",
-                    env.defaults.turf.path, env.defaults.area.path
-                ));
                 let label = if resizing.is_some() {
                     "Resize"
                 } else {
@@ -2455,6 +2483,31 @@ fn layout_menu(ui: &mut egui::Ui, current: PaneLayout) -> Option<PaneLayout> {
         }
     });
     chosen
+}
+
+/// The width of a list of buttons with these labels.
+fn list_width(ui: &egui::Ui, labels: &[String]) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widest = labels
+        .iter()
+        .map(|label| {
+            let color = ui.visuals().text_color();
+            let text = ui
+                .painter()
+                .layout_no_wrap(label.clone(), font.clone(), color);
+            text.size().x
+        })
+        .fold(0.0, f32::max);
+    widest + 2.0 * ui.spacing().button_padding.x
+}
+
+/// A column of left-aligned widgets, itself centred if it is `width` wide.
+fn left_aligned(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let margin = ((ui.available_width() - width) / 2.0).max(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space(margin);
+        ui.vertical(add);
+    });
 }
 
 /// A menu item with a check mark when `on`.

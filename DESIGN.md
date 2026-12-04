@@ -373,8 +373,11 @@ are added with the features that use them.
   path it was opened from. It follows the current map and selection while open, but keeps its
   scope: with "Selection" and nothing selected, it replaces nothing.
 - New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
-  Map > Resize, or the size fields in a pane's ⏷ menu, is one undo step (`Op::Resize`). New tiles
-  get `/world`'s turf and area.
+  Map > Resize, or the size fields in a pane's ⏷ menu, is one undo step (`Op::Resize`, plus
+  `SetTile`s where z-levels differ). A new map gets `/world`'s turf and area; tiles gained by
+  resizing get the turf and area of the bottom right corner of their z-level (new z-levels, of
+  the last old one), `/world`'s for either the corner lacks. The corner is a guess at what lies
+  outside the map, and usually right: maps tend to be bordered by space or rock.
 
 ### Map diff
 
@@ -429,7 +432,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   order is sorted over the whole level (the view sorts chunk by chunk). With "Screenshot Selection
   Only" (saved between runs) the picture is the map cut along the selected tiles: their bounding
   rectangle on their z-level, black outside them, so a sprite reaching in from a neighbour shows
-  and one reaching out is cut. Pictures over 2^28 pixels (512×512 tiles) are refused.
+  and one reaching out is cut. "Half Resolution Screenshot" averages the picture down to 16
+  pixels a tile, for huge ones. Pictures over 2^28 pixels (512×512 tiles) are refused.
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
@@ -791,6 +795,8 @@ The toggle is in the toolbar only while Add is the tool.
 - [x] Without an environment the window offers recent environments, and recent maps of any of them
   (picking one loads its environment too)
 - [x] A pane without a map lists the maps open in other panes and recent maps
+- [x] Follow-ups: half resolution screenshots, resized maps copy the bottom right corner's turf
+  and area, recent lists left-aligned
 
 ### Stage X — Unorganized TODO
 - [ ] rotating or flipping/mirroring a selection
