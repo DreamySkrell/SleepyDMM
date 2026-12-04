@@ -348,9 +348,12 @@ Core in `sleepydmm_core::view` and `inspect`, tested; checked by hand in the run
 - [ ] Remaining StrongDMM features found by going through its source
 
 ### Stage 6 — beyond StrongDMM
+- [ ] Place with dir mode (dir set based on tile corner when placing an atom)
 - [ ] Select a non-rectangular room (flood fill bounded by walls, windows, doors)
-- [ ] Replace base type
+- [ ] Filter non-selected (filter everything outside of selection)
 - [ ] Select-in-selection
+- [ ] Search subtypes (with or without base type)
+- [ ] Replace base type (showing candidates)
 - [ ] Right-click to open an atom's location in code
 - [ ] Auto floor decals on room edges
 - [ ] Mapmanip preview, and editing submaps
