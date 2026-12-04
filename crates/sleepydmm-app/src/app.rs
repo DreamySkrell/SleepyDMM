@@ -14,7 +14,8 @@ use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::Environment;
 use sleepydmm_core::map::{Coord3, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
-use sleepydmm_core::tools::Tool;
+use sleepydmm_core::search::Query;
+use sleepydmm_core::tools::{Tool, ToolChoice};
 use sleepydmm_core::var_edit::sanitize_document;
 use sleepydmm_core::view::Visibility;
 
@@ -23,7 +24,7 @@ use crate::inspector::Inspector;
 use crate::map_tab::{EditInput, MapTab, TabOutput, TileAction};
 use crate::panel_text::PanelText;
 use crate::search_panel::SearchPanel;
-use crate::tree::EnvTree;
+use crate::tree::{EnvTree, TreeAction, open_in_vscode};
 
 /// Something loading on a background thread.
 struct Loading<T> {
@@ -82,6 +83,9 @@ const TOOL_KEYS: [(Tool, Key, &str); 7] = [
     (Tool::Delete, Key::Num6, "6"),
     (Tool::Replace, Key::Num7, "7"),
 ];
+
+/// Held down, switches to Pick until released (5 switches for good).
+const HOLD_PICK: Key = Key::S;
 
 /// The tabs of the top right panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +158,7 @@ pub struct SleepyApp {
     selected_type: Option<String>,
     /// Copied tiles, shared by all maps.
     clipboard: Option<Clipboard>,
-    tool: Tool,
+    tool: ToolChoice,
     pending_close: Option<PendingClose>,
     /// The user chose to exit without saving: don't ask again.
     exit_confirmed: bool,
@@ -172,6 +176,8 @@ pub struct SleepyApp {
     /// Salts the panel ids; Window > Reset Layout bumps it so panels start over at their default
     /// sizes.
     layout: u32,
+    /// The Help > About window is open.
+    about: bool,
     /// Text sizes of the side panels (Ctrl+wheel over a panel).
     tree_text: PanelText,
     prefabs_text: PanelText,
@@ -200,7 +206,7 @@ impl SleepyApp {
             top_right: TopRight::Prefabs,
             selected_type: None,
             clipboard: None,
-            tool: Tool::Add,
+            tool: ToolChoice::new(Tool::Add),
             pending_close: None,
             exit_confirmed: false,
             errors: Vec::new(),
@@ -212,6 +218,7 @@ impl SleepyApp {
             last_frame: Instant::now(),
             frame_ms: 0.0,
             layout: 0,
+            about: false,
             tree_text: PanelText::new(1.5),
             prefabs_text: PanelText::new(2.0),
             vars_text: PanelText::new(1.0),
@@ -497,6 +504,10 @@ impl SleepyApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // Checked before anything can take the keyboard, so a release is never missed.
+        if self.tool.is_held() && !ctx.input(|i| i.key_down(HOLD_PICK)) {
+            self.tool.release();
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -537,8 +548,12 @@ impl SleepyApp {
         }
         for (tool, key, _) in TOOL_KEYS {
             if pressed(Modifiers::NONE, key) {
-                self.tool = tool;
+                self.tool.choose(tool);
             }
+        }
+        // After Ctrl+S and Ctrl+Shift+S, which also match.
+        if pressed(Modifiers::NONE, HOLD_PICK) {
+            self.tool.hold(Tool::Pick);
         }
         // egui turns Ctrl+C, Ctrl+X and Ctrl+V into events of their own. Ctrl+V comes only when
         // the system clipboard has something on it, which is why copying puts text there.
@@ -616,7 +631,7 @@ impl SleepyApp {
             self.clipboard = Some(copied);
         }
         if let Some(tool) = output.tool {
-            self.tool = tool;
+            self.tool.choose(tool);
         }
         if let Some(query) = output.search {
             self.search.search(query);
@@ -821,6 +836,11 @@ impl SleepyApp {
                     self.reset_layout();
                 }
             });
+            ui.menu_button("Help", |ui| {
+                if ui.button("About").clicked() {
+                    self.about = true;
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(tab) = self.tabs.get(self.active) {
                     ui.weak(format!("{:.1} ms", self.frame_ms))
@@ -835,6 +855,18 @@ impl SleepyApp {
                 }
             });
         });
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        egui::Window::new("About SleepyDMM")
+            .open(&mut self.about)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.heading(format!("SleepyDMM {}", env!("CARGO_PKG_VERSION")));
+                ui.label("A map editor for Space Station 13 .dmm maps.");
+                ui.label(format!("License: {}", env!("CARGO_PKG_LICENSE")));
+            });
     }
 
     fn reset_layout(&mut self) {
@@ -887,11 +919,14 @@ impl SleepyApp {
         ui.horizontal(|ui| {
             for (tool, _, key) in TOOL_KEYS {
                 if ui
-                    .selectable_label(self.tool == tool, format!("{key} {}", tool.name()))
+                    .selectable_label(
+                        self.tool.current() == tool,
+                        format!("{key} {}", tool.name()),
+                    )
                     .on_hover_text(format!("{} ({key})\n{}", tool.name(), tool.help()))
                     .clicked()
                 {
-                    self.tool = tool;
+                    self.tool.choose(tool);
                 }
             }
             ui.separator();
@@ -1185,13 +1220,27 @@ impl eframe::App for SleepyApp {
             .default_size(300.0)
             .show(ui, |ui| {
                 scaled_panel_contents(ui, &mut self.tree_text, |ui, scale| match &mut self.env {
-                    Some(env) => self.tree.show(
-                        ui,
-                        env,
-                        &mut self.visibility,
-                        &mut self.selected_type,
-                        scale,
-                    ),
+                    Some(env) => {
+                        let action = self.tree.show(
+                            ui,
+                            env,
+                            &mut self.visibility,
+                            &mut self.selected_type,
+                            scale,
+                        );
+                        match action {
+                            Some(TreeAction::Find(path)) => {
+                                self.search.search(Query::Type(path));
+                                self.top_right = TopRight::Search;
+                            }
+                            Some(TreeAction::OpenDefinition(file, line)) => {
+                                if let Err(error) = open_in_vscode(&file, line) {
+                                    self.errors.push(error);
+                                }
+                            }
+                            None => {}
+                        }
+                    }
                     None if self.env_loading.is_some() => {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -1286,7 +1335,7 @@ impl eframe::App for SleepyApp {
             let has_env = self.env.is_some();
             match (self.tabs.get_mut(active), &mut self.env) {
                 (Some(tab), Some(env)) => {
-                    tab.set_tool(self.tool);
+                    tab.set_tool(self.tool.current());
                     let edit = EditInput {
                         visibility: &self.visibility,
                         multi_z: self.multi_z,
@@ -1309,6 +1358,7 @@ impl eframe::App for SleepyApp {
         self.size_window(&ctx);
         self.unsaved_dialog(&ctx);
         self.errors_window(&ctx);
+        self.about_window(&ctx);
         self.update_title(&ctx);
         self.run_bench(&ctx, dt);
     }

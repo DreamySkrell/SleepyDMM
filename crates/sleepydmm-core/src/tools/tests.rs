@@ -759,3 +759,30 @@ fn an_atom_is_found_again_after_its_tile_changes() {
     put(&mut doc, 1, 1, &["/turf/floor", "/area/hall"]);
     assert_eq!(lamp.find_again(doc.map()), None);
 }
+
+#[test]
+fn held_tool_falls_back_to_the_chosen_one() {
+    let mut choice = ToolChoice::new(Tool::Add);
+    assert_eq!(choice.current(), Tool::Add);
+
+    // Hold Pick, with key repeats, then release: Add again.
+    choice.hold(Tool::Pick);
+    choice.hold(Tool::Pick);
+    assert_eq!(choice.current(), Tool::Pick);
+    assert!(choice.is_held());
+    assert_eq!(choice.chosen(), Tool::Add);
+    choice.release();
+    assert_eq!(choice.current(), Tool::Add);
+    assert!(!choice.is_held());
+
+    // Choosing a tool during a hold keeps it after the release.
+    choice.hold(Tool::Pick);
+    choice.choose(Tool::Fill);
+    assert_eq!(choice.current(), Tool::Fill);
+    choice.release();
+    assert_eq!(choice.current(), Tool::Fill);
+
+    // A release with no hold changes nothing.
+    choice.release();
+    assert_eq!(choice.current(), Tool::Fill);
+}

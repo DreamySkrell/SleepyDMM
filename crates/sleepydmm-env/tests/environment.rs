@@ -390,3 +390,16 @@ fn check_report() {
     assert!(report.unknown_types.contains("/obj/gone"));
     assert!(report.not_constant["icon_state"].contains("/obj/computed"));
 }
+
+#[test]
+fn type_definition() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let pipe = env.find("/obj/pipe").unwrap();
+    let (file, line) = env.definition(pipe).unwrap();
+    assert_eq!(file, fixture._dir.path().join("code.dm"));
+    let expected = CODE.lines().position(|l| l == "/obj/pipe").unwrap() + 1;
+    assert_eq!(line as usize, expected);
+    // Built into BYOND and never declared in the code.
+    assert_eq!(env.definition(env.find("/mob").unwrap()), None);
+}

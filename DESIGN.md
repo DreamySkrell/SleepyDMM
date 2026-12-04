@@ -321,9 +321,14 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 
 ### UI layout
 
-- **Left:** environment tree of atom types, with a filter box and visibility toggles.
+- **Left:** environment tree of atom types, with a filter box and visibility toggles. Right click
+  on a type: Find on Map (search by type), Copy Type, Go to Definition (VS Code, `code.cmd -g
+  file:line`, at the first place the code declares the type: `Environment::definition`).
 - **Centre:** map tabs and the map view, with a toolbar (tools), z-level controls, a status bar
-  (hovered coordinates) and a right-click tile menu.
+  (hovered coordinates) and a right-click tile menu. Holding Space pans as the middle mouse
+  button does, without a click. Holding S switches to Pick until it is released
+  (`tools::ToolChoice`), so a mapper can pick an atom and go straight back to Add or Fill; 5
+  switches to Pick for good.
 - **Top right:** prefabs (variants of the selected type) and search. Prefabs are listed by where
   they are used: the plain type, then those on the current map (most used first),
   a line, then those only on other open maps or on none.
@@ -460,13 +465,13 @@ own tests require sanitized maps.
 ### Stage 5 — polish
 Split in three, like stage 4. StrongDMM is no longer the reference (except for hotkeys).
 
-#### Stage 5a — small UI wins
+#### Stage 5a — small UI wins (done)
 - [x] No more reading StrongDMM source (except for hotkeys); we are improving beyond StrongDMM now
-- [ ] Left panel right click on a type: find on map (search by type), copy type, go to definition
+- [x] Left panel right click on a type: find on map (search by type), copy type, go to definition
   (opens VS Code at the type's first definition, `code -g file:line`)
-- [ ] Hotkeys: holding Space pans as the middle mouse button does (no click needed); holding S
+- [x] Hotkeys: holding Space pans as the middle mouse button does (no click needed); holding S
   switches to Pick until it is released (5 still switches for good)
-- [ ] Help > About: name, version, license
+- [x] Help > About: name, version, license
 
 #### Stage 5b — map feedback
 - [ ] Atom tinted green when mousing over it with the pick tool (the green square can stay too)

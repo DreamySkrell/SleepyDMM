@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use dreammaker::FileList;
 use dreammaker::constants::Constant;
 use dreammaker::objtree::{NodeIndex, ObjectTree, Type, VarDeclaration};
 use sleepydmm_map::Prefab;
@@ -62,6 +63,8 @@ pub struct EnvStats {
 pub struct Environment {
     dme: PathBuf,
     objtree: ObjectTree,
+    /// The code files read, for where types are defined.
+    files: FileList,
     /// Path parent of each type, indexed by `TypeId`. The root has none.
     parents: Vec<Option<TypeId>>,
     /// Path children of each type, sorted by name.
@@ -87,6 +90,7 @@ impl Environment {
         Ok(Environment::from_objtree(
             dme.to_owned(),
             objtree,
+            context.clone_file_list(),
             diagnostics,
             start.elapsed(),
         ))
@@ -95,6 +99,7 @@ impl Environment {
     fn from_objtree(
         dme: PathBuf,
         objtree: ObjectTree,
+        files: FileList,
         diagnostics: usize,
         load_time: Duration,
     ) -> Environment {
@@ -113,6 +118,7 @@ impl Environment {
         Environment {
             dme,
             objtree,
+            files,
             parents,
             children,
             diagnostics,
@@ -128,6 +134,19 @@ impl Environment {
     /// The folder icon paths are relative to: the `.dme`'s folder.
     pub fn root_dir(&self) -> &Path {
         self.dme.parent().unwrap_or(Path::new("."))
+    }
+
+    /// Where a type is first defined in the code: its file and line (from 1). `None` for types
+    /// built into BYOND that the code never declares.
+    pub fn definition(&self, id: TypeId) -> Option<(PathBuf, u32)> {
+        let location = self.ty(id).location;
+        if location.is_builtins() {
+            return None;
+        }
+        // Paths are relative to the `.dme`'s folder, with `/` separators; rebuilding the path
+        // from its components gives the platform's separators throughout.
+        let path = self.root_dir().join(self.files.get_path(location.file));
+        Some((path.components().collect(), location.line))
     }
 
     /// SpacemanDMM's object tree, for anything this API does not cover.

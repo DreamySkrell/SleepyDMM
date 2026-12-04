@@ -81,13 +81,65 @@ impl Tool {
                 "Drag an atom to another tile.\n\
                  Hold Shift while dragging to nudge it by pixels (pixel_x, pixel_y)."
             }
-            Tool::Pick => "Select the atom under the mouse.",
+            Tool::Pick => {
+                "Select the atom under the mouse.
+                 Hold S to pick with any tool; releasing it goes back to that tool."
+            }
             Tool::Delete => {
                 "Delete the atom under the mouse.\n\
                  Hold Alt: drag to delete every visible atom on the tiles."
             }
             Tool::Replace => "Replace the atom under the mouse with the selected prefab.",
         }
+    }
+}
+
+/// The tool in use: the one chosen, or one used only while its key is held (S holds Pick), after
+/// which the chosen tool is back. So a mapper can hold S, pick an atom, release S and place it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolChoice {
+    chosen: Tool,
+    held: Option<Tool>,
+}
+
+impl ToolChoice {
+    pub fn new(tool: Tool) -> ToolChoice {
+        ToolChoice {
+            chosen: tool,
+            held: None,
+        }
+    }
+
+    pub fn current(&self) -> Tool {
+        self.held.unwrap_or(self.chosen)
+    }
+
+    /// The tool chosen for good, which a hold falls back to.
+    pub fn chosen(&self) -> Tool {
+        self.chosen
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Switches to `tool` for good, ending any hold.
+    pub fn choose(&mut self, tool: Tool) {
+        self.chosen = tool;
+        self.held = None;
+    }
+
+    /// Uses `tool` until [`release`](Self::release). While a hold lasts, more holds (key repeats)
+    /// change nothing.
+    pub fn hold(&mut self, tool: Tool) {
+        if self.held.is_none() {
+            self.held = Some(tool);
+        }
+    }
+
+    /// The held key is up: back to the chosen tool.
+    pub fn release(&mut self) {
+        self.held = None;
     }
 }
 

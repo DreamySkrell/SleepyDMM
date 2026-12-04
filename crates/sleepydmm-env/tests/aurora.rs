@@ -20,6 +20,21 @@ fn aurora_environment() -> eyre::Result<()> {
     assert_eq!(env.default_area().as_deref(), Some("/area/space"));
     assert_eq!(CodebaseConfig::for_dme(&dme).unwrap().name, "Aurora");
 
+    // Go to definition: a real file, at a line that declares the type.
+    let (file, line) = env
+        .definition(env.find("/turf/simulated/floor").unwrap())
+        .unwrap();
+    eprintln!(
+        "/turf/simulated/floor is defined at {}:{line}",
+        file.display()
+    );
+    let code = std::fs::read_to_string(&file)?;
+    let declaration = code.lines().nth(line as usize - 1).unwrap_or_default();
+    assert!(
+        declaration.contains("floor"),
+        "line {line} is {declaration:?}"
+    );
+
     let mut sprites = SpriteAtlas::new(env.root_dir(), 4096);
     let floor = env.render_vars(&Prefab::from_path("/turf/simulated/floor"));
     assert!(floor.icon.is_some());

@@ -616,11 +616,14 @@ impl MapTab {
     }
 
     fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect) {
-        let space = ui.input(|i| i.key_down(Key::Space));
-        if response.dragged_by(PointerButton::Middle)
-            || (space && response.dragged_by(PointerButton::Primary))
-        {
+        // Middle drag pans; so does moving the mouse over the map with Space held (no click
+        // needed), unless Space is being typed into a text box.
+        let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+        if response.dragged_by(PointerButton::Middle) {
             self.camera.pan_by(to_point(response.drag_delta()));
+        } else if space && (response.contains_pointer() || response.dragged()) {
+            self.camera
+                .pan_by(to_point(ui.input(|i| i.pointer.delta())));
         }
 
         self.hovered = None;

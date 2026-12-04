@@ -1,13 +1,16 @@
-//! The environment panel: the atom type tree, as StrongDMM's (`cpenvironment`).
+//! The environment panel: the atom type tree.
 //!
 //! It shows `/area`, `/turf`, `/obj` and `/mob`, each type with its icon. Typing in the filter box
 //! turns it into a flat list of paths containing the text. In visibility mode each type has a
 //! checkbox that hides it (and its subtypes) on the map; a partly checked box means some subtype
-//! is hidden.
+//! is hidden. Right click on a type: find it on the map, copy its path, or open its definition in
+//! VS Code.
 //!
 //! The tree is flattened into rows and drawn with `show_rows`, so only rows on screen are laid out.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use eframe::egui::{self, TextEdit};
 use sleepydmm_core::env::TypeId;
@@ -22,8 +25,19 @@ const INDENT: f32 = 14.0;
 /// Width of the expand arrow's slot at text scale 1, kept empty for types without subtypes.
 const ARROW: f32 = 12.0;
 
+/// What a type's right-click menu asks the app to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeAction {
+    /// Search the map for this type.
+    Find(String),
+    /// Open this file at this line in VS Code.
+    OpenDefinition(PathBuf, u32),
+}
+
 #[derive(Default)]
 pub struct EnvTree {
+    /// Chosen in a right-click menu this frame.
+    action: Option<TreeAction>,
     filter: String,
     /// Checkbox mode: toggle visibility instead of showing icons.
     pub visibility_mode: bool,
@@ -53,6 +67,18 @@ impl EnvTree {
     }
 
     pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &mut EnvState,
+        visibility: &mut Visibility,
+        selected: &mut Option<String>,
+        scale: f32,
+    ) -> Option<TreeAction> {
+        self.show_tree(ui, env, visibility, selected, scale);
+        self.action.take()
+    }
+
+    fn show_tree(
         &mut self,
         ui: &mut egui::Ui,
         env: &mut EnvState,
@@ -205,6 +231,30 @@ impl EnvTree {
             if label.double_clicked() && has_children && !full_path {
                 self.toggle(id);
             }
+            label.context_menu(|ui| {
+                ui.label(egui::RichText::new(&path).monospace().weak());
+                ui.separator();
+                if ui
+                    .button("Find on Map")
+                    .on_hover_text("Search the current map for this type")
+                    .clicked()
+                {
+                    self.action = Some(TreeAction::Find(path.clone()));
+                }
+                if ui.button("Copy Type").clicked() {
+                    ui.ctx().copy_text(path.clone());
+                }
+                let definition = env.env.definition(id);
+                let button = ui
+                    .add_enabled(definition.is_some(), egui::Button::new("Go to Definition"))
+                    .on_disabled_hover_text("Built into BYOND, not defined in the code");
+                if let Some((file, line)) = definition {
+                    let button = button.on_hover_text(format!("{}:{line}", file.display()));
+                    if button.clicked() {
+                        self.action = Some(TreeAction::OpenDefinition(file, line));
+                    }
+                }
+            });
         });
     }
 
@@ -214,6 +264,19 @@ impl EnvTree {
         }
         self.rows = None;
     }
+}
+
+/// Opens `file` at `line` in VS Code (`code -g`), which must be on `PATH`.
+pub fn open_in_vscode(file: &Path, line: u32) -> Result<(), String> {
+    let mut target = file.as_os_str().to_owned();
+    target.push(format!(":{line}"));
+    // `code` is a batch file; Rust only finds it on PATH under its full name.
+    Command::new("code.cmd")
+        .arg("-g")
+        .arg(target)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("Couldn't start VS Code (code.cmd on PATH): {e}"))
 }
 
 fn flatten(
