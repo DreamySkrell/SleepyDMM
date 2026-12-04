@@ -356,16 +356,16 @@ Split in three; each ends with something usable. StrongDMM has 7 tools (Add, Fil
 Pick, Delete, Replace); we follow them, Alt and Ctrl behaviour included.
 Space to pan the view was done in stage 3.
 
-#### Stage 4a — place and save
-- [ ] Tool framework in core (press, drag, release on tiles; Alt/Ctrl; one undo step per stroke;
+#### Stage 4a — place and save (done)
+- [x] Tool framework in core (press, drag, release on tiles; Alt/Ctrl; one undo step per stroke;
   highlight of affected tiles)
-- [ ] Atom under the mouse: pixel hit test on the drawn sprites, topmost visible first
-- [ ] Add (Alt: an obj replaces every obj, a turf/area stacks), Fill (Ctrl: border only), Pick,
+- [x] Atom under the mouse: pixel hit test on the drawn sprites, topmost visible first
+- [x] Add (Alt: an obj replaces every obj, a turf/area stacks), Fill (Ctrl: border only), Pick,
   Delete (Alt: drag to clear tiles of visible atoms), Replace
-- [ ] Deleting the last turf or area puts back `/world`'s default
-- [ ] Selected prefab from the prefabs panel is what tools place
-- [ ] Undo/redo, save, save as, save all; warn about unsaved maps on close
-- [ ] Toolbar, tool hotkeys (1 Add, 2 Fill, 3 Select, 4 Move as StrongDMM; 5–7 Pick, Delete, Replace)
+- [x] Deleting the last turf or area puts back `/world`'s default
+- [x] Selected prefab from the prefabs panel is what tools place
+- [x] Undo/redo, save, save as, save all; warn about unsaved maps on close
+- [x] Toolbar, tool hotkeys (1 Add, 2 Fill, 3 Select, 4 Move as StrongDMM; 5–7 Pick, Delete, Replace)
 
 #### Stage 4b — selection and tile menu
 - [ ] Select tool: a rectangle (stored as a set of tiles), drag inside it to move its contents
