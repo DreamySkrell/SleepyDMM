@@ -711,17 +711,50 @@ still no freely dockable views.
 - [x] Changing layout keeps every map open, moving tabs to the nearest pane
 - [x] Middle click closes a view (any but the main one), stepping down to a smaller layout
 
+### Stage 9 — editing atoms
+Finer control over single atoms and their vars.
+
+#### Stage 9a — variables panel
+- [ ] With "Modified only", the pinned section still shows every pinned var, modified or not
+- [ ] Pinned vars the atom lacks are listed last in the pinned section, greyed out and read-only
+- [ ] The pinned section is on top also when grouping by type
+
+#### Stage 9b — var inputs
+The text box stays for every var, and a value changes only when it is edited, so spellings in the
+map aren't rewritten.
+- [ ] `dir`: a dropdown with arrows and names (`↓ S (2)`) of the dirs the icon state has, and
+  previous/next buttons
+- [ ] `color` (that var only): a swatch that opens a colour picker, for a hex value or none; other
+  values (named colours, matrices) are text only
+- [ ] `pixel_x`, `pixel_y`: drag to change, one undo step per drag
+
+#### Stage 9c — atom order in a tile
+The order of a tile's atoms in the file is their draw order within a plane and layer, and their
+spawn order in game. Only that order is edited, never `layer`. Move Up/Down exist in each atom's
+submenu; this makes them quick.
+- [ ] ▲▼ buttons on each obj and mob row of the tile menu, left of the submenu arrow; the menu stays
+  open. Turfs and areas have none, and nothing moves below them
+- [ ] The menu lists objs and mobs topmost first (the reverse of file order), then the turf and
+  area, so ▲ moves a row up and draws it over the one it passes
+- [ ] egui's `SubMenu` can be attached to a custom row. If that doesn't work well, a tile panel
+  beside Prefabs and Search instead
+
+#### Stage 9d — place with direction
+- [ ] In Add (not Fill), the mouse's position in the tile picks the `dir`: with a 4-dir icon state
+  the nearest edge (four triangles), with an 8-dir one a 3×3 grid whose centre keeps the prefab's
+  dir. States with one dir are placed as usual. The ghost shows the result
+- [ ] On while a toolbar toggle is set or Ctrl is held; combines with Shift (pixel offset) and Alt
+- [ ] Only `dir` is set (a type's default removes the var); no pixel offsets for wall-mounted things
+
+#### Stage 9e — code
+- [ ] Go to Definition on an atom in the tile menu, as in the environment tree
+
 ### Stage X — Unorganized TODO
-- [ ] variables panel visibility improvements (show pins and/or modified at the same time, show pinned vars last that the atom doesn't have)
-- [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
-- [ ] an easy way to rearrange order of atoms in a tile (so X draws on top of Y)
-- [ ] Place with dir mode (dir set based on tile corner when placing an atom)
 - [ ] view without any environment loaded (recent envs, recent maps in any env)
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
-- [ ] Right-click to open an atom's location in code
 - [ ] Auto floor decals on room edges
 - [ ] Mapmanip preview, and editing submaps
 - [ ] mapmerge2 tool integration (it solves map merge conflicts)
