@@ -426,16 +426,22 @@ Core in `sleepydmm_core::tools`, `selection` and `clipboard`, tested; see
 - [ ] New map, resize map
 
 ### Stage 5 — polish
-- [ ] Hotkeys, preferences, recent environments and maps
+- [ ] Hotkeys
+- [ ] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
 - [ ] Remaining StrongDMM features found by going through its source
 
 ### Stage 6 — beyond StrongDMM
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
 - [ ] Select a non-rectangular room (flood fill bounded by walls, windows, doors)
-- [ ] Filter non-selected (filter everything outside of selection)
-- [ ] Select-in-selection
+- [ ] Filter non-selected (filter/hide everything outside of selection)
+- [ ] Select-in-selection (example: select a room, then select only tiles in that room)
+- [ ] Adjusting selection (shift-click or ctrl-click to add/remove selected tiles or atoms)
 - [ ] Search subtypes (with or without base type)
-- [ ] Replace base type (showing candidates)
+- [ ] Search prefabs
+- [ ] Search variable changes (in a single type, select subtypes, or all types)
+- [ ] Search combinations (example: search X prefabs, and then search Y var changes in those)
+- [ ] Filter searched atoms (all found, or all other than found)
+- [ ] Replace base type (by showing candidates)
 - [ ] Right-click to open an atom's location in code
 - [ ] Auto floor decals on room edges
 - [ ] Mapmanip preview, and editing submaps
