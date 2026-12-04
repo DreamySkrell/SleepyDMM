@@ -5,6 +5,9 @@
 //! sleepydmm-app --dme <file.dme> --map <file.dmm> --bench 5   vsync off; prints frame rates zoomed-to-fit and at 1:1, then exits
 //! ```
 
+// Release builds are GUI programs: no console window opens with them. See `attach_console`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod env_state;
 mod filters;
@@ -62,7 +65,25 @@ fn parse_args() -> eyre::Result<Args> {
     Ok(args)
 }
 
+/// A GUI program has no console, so when started from a terminal, borrow that terminal's: argument
+/// errors and `--bench` results then still show. Started from Explorer there is none, and this
+/// does nothing.
+#[cfg(windows)]
+fn attach_console() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    // SAFETY: a plain Win32 call with no pointers. It fails harmlessly if there is no parent
+    // console, or if this process already has one (debug builds).
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() -> eyre::Result<()> {
+    #[cfg(windows)]
+    attach_console();
     let args = parse_args()?;
 
     let mut options = eframe::NativeOptions {

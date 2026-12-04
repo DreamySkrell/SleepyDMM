@@ -2416,7 +2416,8 @@ impl SleepyApp {
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
-        let mut title = "SleepyDMM".to_owned();
+        // The version, so users can tell which release they run.
+        let mut title = concat!("SleepyDMM ", env!("CARGO_PKG_VERSION")).to_owned();
         if let Some(env) = &self.env {
             title = format!("{title} - {}", env.name());
         }
