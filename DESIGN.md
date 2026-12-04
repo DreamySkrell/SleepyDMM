@@ -66,8 +66,9 @@ crates/
                    .dmi loading, frame selection, the CPU side of the texture atlas,
                    and the "can every map atom be drawn" check. Loads codebase config.
   sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, the panes
-                   and views showing them (workspace), bulk edits by type, selection, tools (place/fill/pick/delete...),
-                   visibility filters, building the per-tile draw list.
+                   and views showing them (workspace), the scratchpad, bulk edits by type,
+                   selection, tools (place/fill/pick/delete...), visibility filters, building
+                   the per-tile draw list.
   sleepydmm-cli    Command-line front end for scripting (roundtrip, set-var, replace, diff...).
   sleepydmm-app    eframe GUI.
 configs/
@@ -93,7 +94,9 @@ author is this project's author, and it was copied in with permission.
 - A tile never has an empty prefab list: SpacemanDMM reads `()` as one prefab with an empty path.
   `apply` rejects such edits and saving refuses such maps.
 - `GridMap`: the grid plus what saving needs from the source file: key length, source dictionary,
-  line ending and value spellings. `GridMap::from_file` loads through SpacemanDMM's `dmm::Map`.
+  line ending and value spellings. `GridMap::from_file` loads through SpacemanDMM's `dmm::Map`,
+  and makes an error of the broken files its parser lets through (no tiles, a key that has no
+  dictionary entry).
 
 ### Saving and keys
 
@@ -273,10 +276,23 @@ are added with the features that use them.
   an open map; several views can show one map, sharing its `Document` (so its undo history) while
   each has its own camera, z-level, chunk cache, tool stroke, selection and focus. A map closes
   with its last view (only then is saving asked about), and a pane with its last tab. Split Editor
-  Right (pane menu, View menu, `Ctrl+\`) shows the current map in a new pane, starting where the
-  old view looks; with two panes it shows it in the other one. Opening a map puts it in the
-  focused pane. The pane menu, a ⏷ after each pane's tabs, opens maps in that pane (Open Available
-  Map, Open, New Map) and splits; further per-pane actions go there.
+  Right (pane menu, View menu, `Ctrl+\`) opens a new pane with the scratchpad; splitting the
+  scratchpad itself instead shows it twice, the new view starting where the old one looks (so it
+  does if the scratchpad can't be opened, with whatever map is shown). With two panes it shows the
+  current map in the other one. Opening a map puts it in the focused pane. The pane menu, a ⏷
+  after each pane's tabs, opens maps in that pane (Open Available Map, Open, New Map, Open
+  Scratchpad) and splits; further per-pane actions go there.
+- Scratchpad (`scratchpad`): one map per codebase, for common prefabs and trial edits, at
+  `scratchpads/<name>.dmm` in the app's data folder (`%APPDATA%\SleepyDMM\data`). A codebase with
+  a config is named by it, so all its checkouts share one; any other by its `.dme`'s name and a
+  hash of its path. A missing file is made as a new 64×64 map; it is an ordinary map from then on
+  (Map > Resize works). It saves itself once left unchanged for a second with no stroke in
+  progress, and before it or the environment or app is closed, writing a second file and renaming
+  it over the first; closing it asks nothing unless that fails. It is never sanitized and not
+  listed under recent maps: the codebase may have changed since (another branch), and atoms of
+  types it lacks keep their vars and are drawn as placeholders, as on any map. A file that can't
+  be read is reported and left as it is. Save As turns the open tab into an ordinary map at the
+  new path. Two running editors don't merge their scratchpads: the last to save wins.
 - Variables panel (`var_edit`): instance mode edits the picked atom
   (`edit_instance`), prefab mode replaces every copy of the prefab **on the current map**
   (`edit_prefab`). Each edit is one undo
@@ -650,12 +666,13 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
 - [x] Open Available Map has a collapsible section of recent maps above the list of all of them
 
 #### Stage 8b — scratchpad
-- [ ] One scratchpad map per codebase, for common prefabs and trial edits: an ordinary `.dmm` in
-  the app's data folder, kept between sessions
-- [ ] It copes with types the loaded codebase lacks or has changed (mappers switch branches):
+- [x] One scratchpad map per codebase, for common prefabs and trial edits: an ordinary `.dmm` in
+  the app's data folder, kept between sessions (it saves itself)
+- [x] It copes with types the loaded codebase lacks or has changed (mappers switch branches):
   such atoms are kept with their vars and drawn as placeholders, as on any map. A scratchpad file
   that can't be read at all is reported and never overwritten
-- [ ] Split Editor Right opens it in the new pane, and the pane menu has Open Scratchpad
+- [x] Split Editor Right opens it in the new pane, and the pane menu (and File menu) has Open
+  Scratchpad
 
 #### Stage 8c — edit in a temporary map
 - [ ] Take the selected tiles (rectangle, room or area) into a temporary map, whole: hidden atoms

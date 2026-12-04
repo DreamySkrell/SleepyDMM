@@ -21,6 +21,10 @@ use std::path::PathBuf;
 use eframe::egui;
 use eyre::eyre;
 
+/// The window's title, and the name of the folder in the user's app data that eframe and the
+/// scratchpads keep their files in.
+const APP_NAME: &str = "SleepyDMM";
+
 struct Args {
     dme: Option<PathBuf>,
     maps: Vec<PathBuf>,
@@ -70,7 +74,7 @@ fn main() -> eyre::Result<()> {
     }
 
     eframe::run_native(
-        "SleepyDMM",
+        APP_NAME,
         options,
         Box::new(move |cc| {
             Ok(Box::new(app::SleepyApp::new(

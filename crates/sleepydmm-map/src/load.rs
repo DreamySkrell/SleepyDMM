@@ -8,10 +8,13 @@ use crate::{GridMap, LineEnding, MapError, Tile, TileGrid, TileKey, ValueSpellin
 impl GridMap {
     /// Loads a `.dmm` file (TGM or classic DMM format).
     pub fn from_file(path: &Path) -> Result<GridMap, MapError> {
-        let dict_map = dmm::Map::from_file(path).map_err(|e| MapError::Parse {
+        let broken = |message: String| MapError::Parse {
             path: path.to_owned(),
-            message: e.to_string(),
-        })?;
+            message,
+        };
+        let dict_map = dmm::Map::from_file(path).map_err(|e| broken(e.to_string()))?;
+        // The parser lets some broken files through: cut short, say.
+        check(&dict_map).map_err(|message| broken(message.to_owned()))?;
         let bytes = std::fs::read(path).map_err(|e| MapError::io(path, e))?;
         let text = String::from_utf8_lossy(&bytes);
 
@@ -52,6 +55,24 @@ impl GridMap {
             value_spellings: ValueSpellings::default(),
         }
     }
+}
+
+/// That the parsed map has tiles, each with a dictionary entry.
+fn check(map: &dmm::Map) -> Result<(), &'static str> {
+    let (x, y, z) = map.dim_xyz();
+    if x == 0 || y == 0 || z == 0 {
+        return Err("it has no tiles");
+    }
+    for z in 1..=z as i32 {
+        for y in 1..=y as i32 {
+            for x in 1..=x as i32 {
+                if !map.dictionary.contains_key(&map[Coord3::new(x, y, z)]) {
+                    return Err("a tile uses a key the dictionary lacks");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Looks at the first line break of the file.

@@ -12,8 +12,9 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::Environment;
-use sleepydmm_core::map::{Coord3, format_prefab};
+use sleepydmm_core::map::{Coord3, MapError, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
+use sleepydmm_core::scratchpad::{self, Autosave, Due};
 use sleepydmm_core::search::{AtomQuery, Query};
 use sleepydmm_core::tools::{Tool, ToolChoice};
 use sleepydmm_core::var_edit::sanitize_document;
@@ -141,7 +142,22 @@ enum PaneAction {
     Available,
     Open,
     New,
+    Scratchpad,
     Split,
+}
+
+const SCRATCHPAD_HINT: &str =
+    "This codebase's scratchpad, for common prefabs and trial edits. It saves itself.";
+
+/// What to report when the scratchpad can't be opened.
+fn scratchpad_error(error: MapError) -> String {
+    format!("Opening the scratchpad failed, and its file was left as it is: {error}")
+}
+
+/// True if the paths name one file, however either is written.
+fn same_path(a: &Path, b: &Path) -> bool {
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    canonical(a) == canonical(b)
 }
 
 /// The narrowest a pane of a split view gets, in points.
@@ -202,6 +218,12 @@ pub struct SleepyApp {
     queued_maps: Vec<(PathBuf, usize)>,
     /// The open maps, in panes of tabs.
     workspace: Workspace<MapView>,
+    /// The user's app data folder, if there is one.
+    data_dir: Option<PathBuf>,
+    /// The environment's scratchpad file. An open map with this path is the scratchpad: it saves
+    /// itself and is never sanitized.
+    scratchpad: Option<PathBuf>,
+    autosave: Autosave,
     visibility: Visibility,
     multi_z: bool,
     tree: EnvTree,
@@ -262,6 +284,9 @@ impl SleepyApp {
             map_loading: Vec::new(),
             queued_maps: Vec::new(),
             workspace: Workspace::new(),
+            data_dir: eframe::storage_dir(crate::APP_NAME),
+            scratchpad: None,
+            autosave: Autosave::default(),
             visibility: start_visibility(),
             multi_z: settings.multi_z,
             tree: EnvTree::default(),
@@ -360,6 +385,8 @@ impl SleepyApp {
         self.env_loading = None;
         self.queued_maps.clear();
         self.close_all();
+        self.scratchpad = None;
+        self.autosave = Autosave::default();
         // View settings outlive the environment: they are saved between runs too.
         let checkboxes = self.tree.visibility_mode;
         let (by_area, by_type) = (self.search.by_area, self.search.by_type);
@@ -381,6 +408,9 @@ impl SleepyApp {
     }
 
     fn open_map_in(&mut self, ctx: &egui::Context, path: &Path, pane: usize) {
+        // However it was asked for, the scratchpad goes by the one spelling of its path.
+        let scratch = self.scratchpad.clone().filter(|own| same_path(own, path));
+        let path = scratch.as_deref().unwrap_or(path);
         let open = self
             .workspace
             .docs()
@@ -397,7 +427,7 @@ impl SleepyApp {
             }
             return;
         }
-        if self.env.is_none() {
+        let Some(env) = &self.env else {
             if self.env_loading.is_some() {
                 self.queued_maps.push((path.to_owned(), pane));
             } else {
@@ -405,9 +435,11 @@ impl SleepyApp {
                     .push("Open an environment (.dme) before opening a map.".to_owned());
             }
             return;
-        }
-        let loading = Loading::spawn(ctx, path, |path| {
-            Document::open(path).map_err(|e| e.to_string())
+        };
+        let defaults = scratch.is_some().then(|| env.defaults.clone());
+        let loading = Loading::spawn(ctx, path, move |path| match defaults {
+            Some(defaults) => scratchpad::open(path, &defaults).map_err(scratchpad_error),
+            None => Document::open(path).map_err(|e| e.to_string()),
         });
         self.map_loading.push(MapLoading {
             loading,
@@ -438,10 +470,124 @@ impl SleepyApp {
         }
     }
 
-    /// Split Editor Right.
+    /// Split Editor Right: a new pane opens with the scratchpad. When the scratchpad is what's
+    /// split (or can't be opened), or there are two panes already, the current map is shown in the
+    /// other pane instead.
     fn split(&mut self) {
         self.end_focused_stroke();
+        if self.workspace.panes().len() == 1
+            && let Some((view, _)) = self.workspace.current()
+            && Some(view.doc) != self.scratchpad_map()
+            && self.open_scratchpad_in(1)
+        {
+            return;
+        }
         self.workspace.split(MapView::beside);
+    }
+
+    /// The scratchpad, if it is open.
+    fn scratchpad_map(&self) -> Option<DocId> {
+        let mut docs = self.workspace.docs();
+        let found = docs.find(|(_, doc)| self.is_scratchpad(doc));
+        found.map(|(id, _)| id)
+    }
+
+    fn is_scratchpad(&self, doc: &Document) -> bool {
+        doc.path().is_some() && doc.path() == self.scratchpad.as_deref()
+    }
+
+    /// Shows the scratchpad in `pane`, opening it (or making it) first if need be. False if that
+    /// failed, which is reported.
+    fn open_scratchpad_in(&mut self, pane: usize) -> bool {
+        let Some(env) = &self.env else {
+            self.errors
+                .push("Open an environment (.dme) before its scratchpad.".to_owned());
+            return false;
+        };
+        let Some(path) = self.scratchpad.clone() else {
+            self.errors
+                .push("There is no app data folder to keep a scratchpad in.".to_owned());
+            return false;
+        };
+        if let Some(map) = self.scratchpad_map() {
+            self.end_focused_stroke();
+            self.workspace.show(pane, map, MapView::new);
+        } else if let Some(map) = self.map_loading.iter_mut().find(|m| m.loading.path == path) {
+            if !map.panes.contains(&pane) {
+                map.panes.push(pane);
+            }
+        } else {
+            // Small, so opened here and now: the pane it goes in is there at once.
+            match scratchpad::open(&path, &env.defaults) {
+                Ok(doc) => {
+                    self.end_focused_stroke();
+                    self.workspace.open(pane, doc, MapView::new);
+                }
+                Err(error) => {
+                    self.errors.push(scratchpad_error(error));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Writes the open scratchpad to its file. A failure is reported.
+    fn write_scratchpad(&mut self, map: DocId) -> bool {
+        let Some(&view) = self.workspace.views_of(map).first() else {
+            return false;
+        };
+        let Some(tab) = self.workspace.tab_mut(view) else {
+            return false;
+        };
+        match tab.doc.save_replacing() {
+            Ok(()) => true,
+            Err(error) => {
+                self.autosave.failed(tab.doc);
+                self.errors.push(format!("Saving the scratchpad: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Saves the scratchpad's changes now, ending any stroke on it: before maps are closed.
+    fn flush_scratchpad(&mut self) {
+        let Some(map) = self.scratchpad_map() else {
+            return;
+        };
+        let unsaved = |doc: &Document| doc.is_modified() || doc.is_editing();
+        if self.workspace.doc(map).is_some_and(unsaved) {
+            self.end_strokes(map);
+            self.write_scratchpad(map);
+        }
+    }
+
+    /// Lets the scratchpad save itself once it has been left alone a moment.
+    fn autosave_scratchpad(&mut self, ctx: &egui::Context) {
+        let Some(map) = self.scratchpad_map() else {
+            self.autosave = Autosave::default();
+            return;
+        };
+        let Some(doc) = self.workspace.doc(map) else {
+            return;
+        };
+        match self.autosave.poll(doc, Instant::now()) {
+            Due::Nothing => {}
+            Due::Later(wait) => ctx.request_repaint_after(wait),
+            Due::Now => {
+                self.write_scratchpad(map);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// What a map is called in tabs and titles.
+    fn map_title(&self, doc: &Document) -> String {
+        if self.is_scratchpad(doc) {
+            "Scratchpad".to_owned()
+        } else {
+            doc_title(doc)
+        }
     }
 
     /// Opens a `.dme` as the environment or a `.dmm` as a map.
@@ -474,6 +620,8 @@ impl SleepyApp {
 
     /// Does `action`, first asking whether to save the modified maps it would close.
     fn request_close(&mut self, ctx: &egui::Context, action: CloseAction) {
+        // The scratchpad saves itself, so it is only asked about if that fails.
+        self.flush_scratchpad();
         // Closing a tab closes its map only if no other tab shows it.
         let maps: Vec<DocId> = self
             .workspace
@@ -519,7 +667,7 @@ impl SleepyApp {
             .workspace
             .docs()
             .filter(|(id, _)| pending.maps.contains(id))
-            .map(|(_, doc)| doc_title(doc).trim_end_matches('*').to_owned())
+            .map(|(_, doc)| self.map_title(doc).trim_end_matches('*').to_owned())
             .collect();
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
@@ -558,10 +706,20 @@ impl SleepyApp {
     /// Saves a map to its file, asking for one if it has none or `ask` is set. Returns false if
     /// the user cancelled or saving failed.
     fn save_map(&mut self, map: DocId, ask: bool) -> bool {
+        let scratch = Some(map) == self.scratchpad_map();
+        if scratch {
+            // It is never sanitized: it may hold things this branch of the codebase doesn't know.
+            self.end_strokes(map);
+            let written = self.write_scratchpad(map);
+            if !ask {
+                return written;
+            }
+        }
         let Some(doc) = self.workspace.doc(map) else {
             return false;
         };
-        let path = match doc.path() {
+        // Saving the scratchpad elsewhere starts from no particular file.
+        let path = match doc.path().filter(|_| !(scratch && ask)) {
             Some(path) if !ask => path.to_owned(),
             current => {
                 let mut dialog = rfd::FileDialog::new()
@@ -630,6 +788,8 @@ impl SleepyApp {
     }
 
     fn close_all(&mut self) {
+        // It may have changed since the close was asked for.
+        self.flush_scratchpad();
         self.workspace.close_all();
         self.map_loading.clear();
     }
@@ -652,7 +812,13 @@ impl SleepyApp {
                     push_recent(&mut self.settings.recent_envs, &loading.path, RECENT_ENVS);
                     let queued = std::mem::take(&mut self.queued_maps);
                     self.close_env();
-                    self.env = Some(EnvState::new(env));
+                    let env = EnvState::new(env);
+                    let codebase = env.config.as_ref().map(|config| config.name.as_str());
+                    self.scratchpad = self
+                        .data_dir
+                        .as_deref()
+                        .map(|data| scratchpad::path(data, env.env.dme(), codebase));
+                    self.env = Some(env);
                     for (path, pane) in queued {
                         self.open_map_in(ctx, &path, pane);
                     }
@@ -675,7 +841,9 @@ impl SleepyApp {
                         doc.map().size(),
                         loading.started.elapsed()
                     );
-                    push_recent(&mut self.settings.recent_maps, &loading.path, RECENT_MAPS);
+                    if self.scratchpad.as_ref() != Some(&loading.path) {
+                        push_recent(&mut self.settings.recent_maps, &loading.path, RECENT_MAPS);
+                    }
                     self.end_focused_stroke();
                     let first = panes.first().copied().unwrap_or(0);
                     let map = self.workspace.open(first, doc, MapView::new);
@@ -896,6 +1064,13 @@ impl SleepyApp {
                     .clicked()
                 {
                     self.available = Some(String::new());
+                }
+                if ui
+                    .add_enabled(self.env.is_some(), egui::Button::new("Open Scratchpad"))
+                    .on_hover_text(SCRATCHPAD_HINT)
+                    .clicked()
+                {
+                    self.open_scratchpad_in(self.workspace.focused());
                 }
                 self.recent_menus(ui);
                 ui.separator();
@@ -1239,14 +1414,18 @@ impl SleepyApp {
                                 continue;
                             };
                             let is_shown = Some(view.id) == shown;
-                            let mut text = egui::RichText::new(doc_title(doc));
+                            let mut text = egui::RichText::new(self.map_title(doc));
                             // With two panes, which one the keyboard goes to.
                             if split && is_shown {
                                 text = if focused { text.strong() } else { text.weak() };
                             }
                             let mut label = ui.selectable_label(is_shown, text);
                             if let Some(path) = doc.path() {
-                                label = label.on_hover_text(path.display().to_string());
+                                let mut hint = path.display().to_string();
+                                if self.is_scratchpad(doc) {
+                                    hint = format!("{SCRATCHPAD_HINT}\n{hint}");
+                                }
+                                label = label.on_hover_text(hint);
                             }
                             if label.clicked() {
                                 activate = Some(view.id);
@@ -1265,7 +1444,11 @@ impl SleepyApp {
                         for map in &self.map_loading {
                             if map.panes.iter().any(|&pane| pane.min(last) == index) {
                                 ui.spinner();
-                                ui.weak(file_name(&map.loading.path));
+                                if self.scratchpad.as_ref() == Some(&map.loading.path) {
+                                    ui.weak("Scratchpad");
+                                } else {
+                                    ui.weak(file_name(&map.loading.path));
+                                }
                                 ui.separator();
                             }
                         }
@@ -1281,6 +1464,7 @@ impl SleepyApp {
                     ),
                     ("Open...", "Ctrl+O", PaneAction::Open, true),
                     ("New Map...", "", PaneAction::New, has_env),
+                    ("Open Scratchpad", "", PaneAction::Scratchpad, has_env),
                     (
                         if split {
                             "Show in Other Pane"
@@ -1316,6 +1500,9 @@ impl SleepyApp {
                 PaneAction::Available => self.available = Some(String::new()),
                 PaneAction::Open => self.open_dialog(ui.ctx()),
                 PaneAction::New => self.new_map_dialog(),
+                PaneAction::Scratchpad => {
+                    self.open_scratchpad_in(index);
+                }
                 PaneAction::Split => self.split(),
             }
         }
@@ -1338,7 +1525,7 @@ impl SleepyApp {
             if self.env.is_some() {
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        "Open a map: File > Open... (Ctrl+O) or Open Available Map (Ctrl+Shift+O).",
+                        "Open a map: File > Open... (Ctrl+O), Open Available Map (Ctrl+Shift+O) or Open Scratchpad.",
                     );
                 });
             }
@@ -1671,7 +1858,7 @@ impl SleepyApp {
             title = format!("{title} - {}", env.name());
         }
         if let Some((_, doc)) = self.workspace.current() {
-            title = format!("{title} - {}", doc_title(doc));
+            title = format!("{title} - {}", self.map_title(doc));
         }
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1772,12 +1959,12 @@ impl eframe::App for SleepyApp {
         self.frame_ms = self.frame_ms * 0.9 + dt.as_secs_f32() * 1000.0 * 0.1;
 
         self.poll_loading(&ctx);
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.exit_confirmed
-            && self.workspace.docs().any(|(_, doc)| doc.is_modified())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.request_close(&ctx, CloseAction::Exit);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exit_confirmed {
+            self.flush_scratchpad();
+            if self.workspace.docs().any(|(_, doc)| doc.is_modified()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.request_close(&ctx, CloseAction::Exit);
+            }
         }
         // Edits can come after other views of the map were drawn: draw those again.
         let revisions =
@@ -1890,6 +2077,7 @@ impl eframe::App for SleepyApp {
         self.size_window(&ctx);
         self.replace_base_window(&ctx);
         self.unsaved_dialog(&ctx);
+        self.autosave_scratchpad(&ctx);
         self.errors_window(&ctx);
         self.about_window(&ctx);
         self.update_title(&ctx);

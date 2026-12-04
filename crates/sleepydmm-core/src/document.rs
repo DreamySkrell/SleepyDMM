@@ -108,6 +108,24 @@ impl Document {
         Ok(())
     }
 
+    /// As [`save`](Document::save), but writes a file next to the map's and then renames it over
+    /// it, so that a crash part way can't leave half a map. For files saved without being asked.
+    pub fn save_replacing(&mut self) -> Result<(), MapError> {
+        let path = self
+            .path
+            .clone()
+            .expect("document has no file; use save_as");
+        let part = path.with_extension("dmm.part");
+        self.commit();
+        self.map.save(&part)?;
+        std::fs::rename(&part, &path).map_err(|source| MapError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        self.saved_state = Some(self.state());
+        Ok(())
+    }
+
     /// True if the map differs from its file (or, for a new map, has been edited).
     pub fn is_modified(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| !p.inverse.is_empty())
