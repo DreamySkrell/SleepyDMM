@@ -15,7 +15,9 @@
 use std::collections::{HashMap, HashSet};
 
 use sleepydmm_env::Environment;
-use sleepydmm_map::{Changes, Constant, Coord3, EditError, GridMap, Prefab, Transaction};
+use sleepydmm_map::{
+    AtomKind, Changes, Constant, Coord3, EditError, GridMap, Prefab, Transaction, atom_kind,
+};
 
 use crate::Document;
 use crate::clipboard::{Clipboard, delete_tiles};
@@ -24,7 +26,7 @@ use crate::tile_edit::{
     TileDefaults, add_prefab, clear_visible, int_var, place_atom, remove_atom, replace_atom,
     replace_visible, set_var, type_default, visible_atoms,
 };
-use crate::view::{Point, Visibility};
+use crate::view::{Point, TILE_SIZE, Visibility};
 
 /// StrongDMM's seven map tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,7 +68,8 @@ impl Tool {
         match self {
             Tool::Add => {
                 "Place the selected prefab: objs on top, a turf or area replaces the old one.\n\
-                 Hold Alt: an obj replaces every obj, a turf or area is stacked."
+                 Hold Alt: an obj replaces every obj, a turf or area is stacked.
+                 Hold Shift: place one obj or mob where the mouse is, by pixels (pixel_x,                  pixel_y)."
             }
             Tool::Fill => {
                 "Drag a rectangle to fill it with the selected prefab, placed as by Add.\n\
@@ -254,6 +257,8 @@ pub struct Preview {
     /// it: the hovered tile, or Fill's rectangle (its border with Ctrl) while dragging. Empty if
     /// its type is hidden, since it wouldn't show once placed either.
     pub ghost: Vec<Coord3>,
+    /// Pixels (x right, y up) the ghost is moved by on top of its own offset: Add with Shift.
+    pub ghost_offset: [i32; 2],
 }
 
 /// A stroke in progress.
@@ -547,12 +552,23 @@ impl ToolState {
         let Some(tile) = input.tile else {
             return Ok(result);
         };
+        let offset = add_offset(self.tool, &input);
         match &mut self.stroke {
+            // With Shift, one atom per click, put down exactly where the mouse is.
+            Some(Stroke::Add(done)) if offset.is_some() && !done.is_empty() => {}
             Some(Stroke::Add(done)) => {
                 if let Some(prefab) = input.prefab
                     && done.insert(tile)
                 {
-                    let prefabs = add_prefab(tile_prefabs(doc, tile), prefab, input.mods.alt);
+                    let prefab = match offset {
+                        Some([dx, dy]) => {
+                            let x = int_var(input.env, prefab, "pixel_x") + dx;
+                            let y = int_var(input.env, prefab, "pixel_y") + dy;
+                            with_pixel_offset(prefab, x, y, input.env)
+                        }
+                        None => prefab.clone(),
+                    };
+                    let prefabs = add_prefab(tile_prefabs(doc, tile), &prefab, input.mods.alt);
                     result.changes = doc.edit(one_tile(tile, prefabs))?;
                 }
             }
@@ -711,6 +727,9 @@ impl ToolState {
                 (None, Tool::Add | Tool::Fill) => input.tile.into_iter().collect(),
                 _ => Vec::new(),
             };
+            if self.stroke.is_none() {
+                preview.ghost_offset = add_offset(self.tool, &input).unwrap_or_default();
+            }
         }
         preview
     }
@@ -807,16 +826,7 @@ fn drag_atom(
     // World y grows downwards, pixel_y upwards.
     let x = x0 + (world.x - from.x).trunc() as i32;
     let y = y0 - (world.y - from.y).trunc() as i32;
-    let mut prefab = atom.prefab.clone();
-    for (name, value) in [("pixel_x", x), ("pixel_y", y)] {
-        let default = input.env.and_then(|env| type_default(env, &prefab, name));
-        set_var(
-            &mut prefab,
-            name,
-            Constant::Float(value as f32),
-            default.as_ref(),
-        );
-    }
+    let prefab = with_pixel_offset(&atom.prefab, x, y, input.env);
     if prefab == atom.prefab {
         return Ok(Changes::default());
     }
@@ -825,6 +835,36 @@ fn drag_atom(
     let changes = doc.edit(one_tile(atom.coord, prefabs))?;
     atom_move.atom.prefab = prefab;
     Ok(changes)
+}
+
+/// `prefab` with `pixel_x` and `pixel_y` set; a value equal to its type's default is removed.
+fn with_pixel_offset(prefab: &Prefab, x: i32, y: i32, env: Option<&Environment>) -> Prefab {
+    let mut prefab = prefab.clone();
+    for (name, value) in [("pixel_x", x), ("pixel_y", y)] {
+        let default = env.and_then(|env| type_default(env, &prefab, name));
+        set_var(
+            &mut prefab,
+            name,
+            Constant::Float(value as f32),
+            default.as_ref(),
+        );
+    }
+    prefab
+}
+
+/// Add with Shift places an obj or mob moved by how far the mouse is from the tile's centre:
+/// that distance in pixels (x right, y up). `None` when that doesn't apply.
+fn add_offset(tool: Tool, input: &ToolInput) -> Option<[i32; 2]> {
+    let prefab = input.prefab?;
+    if tool != Tool::Add || !input.mods.shift || atom_kind(&prefab.path) != AtomKind::Movable {
+        return None;
+    }
+    // Tiles start at multiples of the tile size; world y grows downwards.
+    let world = input.world?;
+    let half = TILE_SIZE / 2.0;
+    let x = world.x.rem_euclid(TILE_SIZE) - half;
+    let y = half - world.y.rem_euclid(TILE_SIZE);
+    Some([x.round() as i32, y.round() as i32])
 }
 
 /// Edits one atom's tile (the tile menu's edits). `edit` gets the tile's prefabs and the atom's

@@ -835,3 +835,64 @@ fn ghost_shows_where_add_and_fill_would_place() {
     assert_eq!(ghost.len(), 8);
     assert!(!ghost.contains(&tile(2, 2)));
 }
+
+#[test]
+fn shift_add_places_one_movable_where_the_mouse_is() {
+    let mut doc = doc();
+    let before = doc.map().clone();
+    let mut env = Env::new(Some("/obj/lamp"));
+    env.prefab
+        .as_mut()
+        .unwrap()
+        .vars
+        .insert("pixel_x".to_owned(), Constant::Float(4.0));
+    env.mods.shift = true;
+    // Tile (2,2) of the 3×3 map covers world x 32..64, y 32..64 (y downwards). The mouse is 12
+    // pixels right of its centre and 13 above.
+    fn at(env: &Env, x: i32, y: i32, world: Point) -> ToolInput<'_> {
+        ToolInput {
+            world: Some(world),
+            ..env.at(x, y)
+        }
+    }
+    let mouse = Point::new(60.0, 35.0);
+    let mut tools = ToolState::new(Tool::Add);
+    assert_eq!(tools.preview(at(&env, 2, 2, mouse)).ghost_offset, [12, 13]);
+
+    tools.press(&mut doc, at(&env, 2, 2, mouse)).unwrap();
+    // One atom per click: dragging on places nothing more.
+    tools
+        .drag(&mut doc, at(&env, 3, 2, Point::new(70.0, 40.0)))
+        .unwrap();
+    tools
+        .release(&mut doc, at(&env, 3, 2, Point::new(70.0, 40.0)))
+        .unwrap();
+    let lamp = &doc.map().grid().get(Coord3::new(2, 2, 1)).unwrap().prefabs[0];
+    assert_eq!(lamp.path, "/obj/lamp");
+    // Its own pixel_x plus the mouse's offset.
+    assert_eq!(lamp.vars.get("pixel_x"), Some(&Constant::Float(16.0)));
+    assert_eq!(lamp.vars.get("pixel_y"), Some(&Constant::Float(13.0)));
+    assert_eq!(paths_at(&doc, 3, 2), ["/turf/floor", "/area/hall"]);
+    assert_eq!(doc.undo_name(), Some("Add Atoms"));
+    assert_undo_restores(&mut doc, &before);
+
+    // Turfs and areas ignore Shift: placed as usual, painting as the mouse drags.
+    let env = Env {
+        mods: env.mods,
+        ..Env::new(Some("/turf/wall"))
+    };
+    let mut tools = ToolState::new(Tool::Add);
+    assert_eq!(tools.preview(at(&env, 2, 2, mouse)).ghost_offset, [0, 0]);
+    tools.press(&mut doc, at(&env, 2, 2, mouse)).unwrap();
+    tools
+        .drag(&mut doc, at(&env, 3, 2, Point::new(70.0, 40.0)))
+        .unwrap();
+    tools
+        .release(&mut doc, at(&env, 3, 2, Point::new(70.0, 40.0)))
+        .unwrap();
+    for x in [2, 3] {
+        let wall = &doc.map().grid().get(Coord3::new(x, 2, 1)).unwrap().prefabs[0];
+        assert_eq!(wall, &Prefab::from_path("/turf/wall"));
+    }
+    assert_undo_restores(&mut doc, &before);
+}

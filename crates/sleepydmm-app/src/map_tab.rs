@@ -603,8 +603,13 @@ impl MapTab {
             }
             painter.ctx().request_repaint();
         }
-        if let Some(look) = ghost_look {
-            let quads = view::ghost_quads(look, &preview.ghost, size, visible);
+        if let Some(&look) = ghost_look {
+            let [dx, dy] = preview.ghost_offset;
+            let look = view::Look {
+                offset: [look.offset[0] + dx, look.offset[1] + dy],
+                ..look
+            };
+            let quads = view::ghost_quads(&look, &preview.ghost, size, visible);
             for mesh in quad_meshes(env, &quads, |color| color.gamma_multiply(GHOST_OPACITY)) {
                 painter.add(Shape::Mesh(mesh));
             }

@@ -215,7 +215,9 @@ that use them.
   prefab, Alt/Ctrl/Shift, visibility, tile defaults, environment); `ToolState` edits the
   `Document` and returns what changed and what Pick picked. A stroke is one undo step. Add,
   Alt+Delete, moving the selection and Move edit as the mouse moves (`begin`/`edit`/`commit`),
-  Add and Alt+Delete each tile once per stroke; Fill edits on release. If something else
+  Add and Alt+Delete each tile once per stroke; Fill edits on release. Add with Shift places one
+  obj or mob per click, moved by the mouse's distance from the tile's centre in pixels (Move's
+  Shift nudges `pixel_x/y` too, so Shift means "by pixels" for both). If something else
   commits the document mid-stroke (undo, save), the stroke ends. `preview` says what to
   highlight.
 - Tile edits (`tile_edit`) are pure functions on a tile's prefab list: `add_prefab`, `remove_atom`, `replace_atom`, `clear_visible` and `replace_visible` (hidden
@@ -484,6 +486,9 @@ Split in three, like stage 4. StrongDMM is no longer the reference (except for h
   also with Replace and Move, and red with Delete
 - [x] Show atom ghost when in Add or Fill tool (on the hovered tile; while dragging Fill, on every
   tile of the rectangle)
+- [x] Add tool with pixel offset: with Shift, an obj or mob is placed moved by how far the mouse
+  is from the tile's centre (added to its own `pixel_x/y`), one per click; the ghost follows the
+  mouse. Turfs and areas ignore Shift.
 
 #### Stage 5c — saved data, filters, search
 - [ ] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
