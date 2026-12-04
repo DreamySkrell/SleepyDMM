@@ -25,6 +25,18 @@ pub struct CodebaseConfig {
     pub name: String,
     /// File name of the codebase's `.dme`, e.g. `aurorastation.dme`. Matched without case.
     pub dme: String,
+    /// Visibility presets for the environment panel, shown after Area, Turf, Obj and Mob.
+    #[serde(default)]
+    pub filters: Vec<FilterPreset>,
+}
+
+/// A named group of types the environment panel can hide or show at once, e.g. all pipes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterPreset {
+    pub name: String,
+    /// Types it covers, with their subtypes.
+    pub paths: Vec<String>,
 }
 
 impl CodebaseConfig {
@@ -40,6 +52,14 @@ impl CodebaseConfig {
                 "version {} is not supported (expected {CONFIG_VERSION})",
                 config.version
             )));
+        }
+        for filter in &config.filters {
+            if let Some(path) = filter.paths.iter().find(|p| !p.starts_with('/')) {
+                return Err(error(format!(
+                    "filter {:?}: {path:?} is not a type path",
+                    filter.name
+                )));
+            }
         }
         Ok(config)
     }
@@ -100,5 +120,37 @@ mod tests {
         let future = ok.replace("version = 1", "version = 2");
         let error = CodebaseConfig::parse(&future, "test").unwrap_err();
         assert!(error.to_string().contains("version 2"), "{error}");
+    }
+
+    #[test]
+    fn filters() {
+        let ok = "version = 1
+name = \"X\"
+dme = \"x.dme\"
+";
+        assert!(
+            CodebaseConfig::parse(ok, "test")
+                .unwrap()
+                .filters
+                .is_empty()
+        );
+        let with = format!(
+            "{ok}[[filters]]
+name = \"Pipes\"
+paths = [\"/obj/pipe\"]
+"
+        );
+        let config = CodebaseConfig::parse(&with, "test").unwrap();
+        assert_eq!(
+            config.filters,
+            [FilterPreset {
+                name: "Pipes".to_owned(),
+                paths: vec!["/obj/pipe".to_owned()],
+            }]
+        );
+        let bad = with.replace("\"/obj/pipe\"", "\"obj/pipe\"");
+        assert!(CodebaseConfig::parse(&bad, "test").is_err());
+        let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
+        assert!(aurora.filters.iter().any(|f| f.name == "Pipes"));
     }
 }

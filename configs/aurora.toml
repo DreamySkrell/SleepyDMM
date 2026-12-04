@@ -10,3 +10,21 @@ name = "Aurora"
 
 # The config is picked for an environment whose .dme has this file name.
 dme = "aurorastation.dme"
+
+# Visibility presets in the environment panel (after Area, Turf, Obj and Mob). Clicking one hides
+# or shows its types, with their subtypes; its right-click menu can show only it.
+[[filters]]
+name = "Pipes"
+paths = ["/obj/structure/machinery/atmospherics"]
+
+[[filters]]
+name = "Wires"
+paths = ["/obj/structure/cable"]
+
+[[filters]]
+name = "Map Effects"
+paths = ["/obj/effect/map_effect"]
+
+[[filters]]
+name = "Floor Decals"
+paths = ["/obj/effect/floor_decal"]

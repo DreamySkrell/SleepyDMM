@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 pub use atlas::{Atlas, AtlasSlot, Page, Region};
 pub use check::{CheckReport, check_prefabs};
-pub use config::{CONFIG_VERSION, CodebaseConfig};
+pub use config::{CONFIG_VERSION, CodebaseConfig, FilterPreset};
 pub use environment::{EnvStats, Environment, TypeId, VarValue, is_subpath};
 pub use icons::{IconCache, IconId, Sprite, SpriteError, select_frame};
 pub use render::{DrawOrder, RenderVars, SOUTH, parse_color};

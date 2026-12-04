@@ -95,6 +95,45 @@ impl Visibility {
         self.rules.clear();
         self.generation += 1;
     }
+
+    /// The stored rules, for saving: each toggled path and whether it is hidden.
+    pub fn rules(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.rules
+            .iter()
+            .map(|(path, &hidden)| (path.as_str(), hidden))
+    }
+
+    /// Visibility with these rules, as [`rules`](Self::rules) gave them.
+    pub fn from_rules(rules: impl IntoIterator<Item = (String, bool)>) -> Visibility {
+        Visibility {
+            rules: rules.into_iter().collect(),
+            generation: 0,
+        }
+    }
+
+    /// True if every one of `paths` is hidden: a preset filter of them is off.
+    pub fn all_hidden<S: AsRef<str>>(&self, paths: &[S]) -> bool {
+        paths.iter().all(|path| self.is_hidden(path.as_ref()))
+    }
+
+    /// A preset filter's click: shows all of `paths` if they are all hidden, else hides them all.
+    pub fn toggle_all<S: AsRef<str>>(&mut self, paths: &[S]) {
+        let hidden = !self.all_hidden(paths);
+        for path in paths {
+            self.set_hidden(path.as_ref(), hidden);
+        }
+    }
+
+    /// Of the types under `among` (e.g. `/obj` and `/mob`), shows only `paths`, with their
+    /// subtypes. Types outside `among` stay as they are.
+    pub fn show_only<S: AsRef<str>, T: AsRef<str>>(&mut self, paths: &[S], among: &[T]) {
+        for root in among {
+            self.set_hidden(root.as_ref(), true);
+        }
+        for path in paths {
+            self.set_hidden(path.as_ref(), false);
+        }
+    }
 }
 
 /// `/obj/item` for `/obj/item/tool`; `None` for `/obj`.
@@ -166,6 +205,55 @@ mod tests {
         assert!(v.generation() > before);
         assert!(v.is_visible("/area/space"));
         assert!(v.is_visible("/mob/living/carbon"));
+    }
+
+    #[test]
+    fn presets() {
+        let pipes = ["/obj/pipe", "/obj/machinery/vent"];
+        let mut v = Visibility::new();
+        assert!(!v.all_hidden(&pipes));
+        v.toggle_all(&pipes);
+        assert!(v.all_hidden(&pipes));
+        assert!(v.is_hidden("/obj/pipe/manifold"));
+        assert!(v.is_visible("/obj/machinery"));
+        v.toggle_all(&pipes);
+        assert!(v.shows_all());
+
+        // Partly hidden: a click hides the rest.
+        v.set_hidden("/obj/pipe", true);
+        v.toggle_all(&pipes);
+        assert!(v.all_hidden(&pipes));
+        v.clear();
+
+        // Only pipes among objs and mobs: turfs and areas stay as they were.
+        v.set_hidden("/area", true);
+        v.set_hidden("/obj/item", false);
+        v.show_only(&pipes, &["/obj", "/mob"]);
+        assert!(v.is_visible("/obj/pipe/manifold"));
+        assert!(v.is_visible("/obj/machinery/vent"));
+        assert!(v.is_hidden("/obj/machinery"));
+        assert!(v.is_hidden("/obj/item"));
+        assert!(v.is_hidden("/mob/living"));
+        assert!(v.is_hidden("/area/hall"));
+        assert!(v.is_visible("/turf/floor"));
+
+        // Only pipes among everything.
+        v.show_only(&pipes, &["/area", "/turf", "/obj", "/mob"]);
+        assert!(v.is_hidden("/turf/floor"));
+        assert!(v.is_visible("/obj/pipe"));
+    }
+
+    #[test]
+    fn rules_round_trip() {
+        let mut v = Visibility::new();
+        v.set_hidden("/obj", true);
+        v.set_hidden("/obj/pipe", false);
+        v.set_hidden("/area", true);
+        let rules: Vec<(String, bool)> = v.rules().map(|(p, h)| (p.to_owned(), h)).collect();
+        let back = Visibility::from_rules(rules);
+        for path in ["/obj/item", "/obj/pipe/a", "/area/x", "/turf/y"] {
+            assert_eq!(back.is_hidden(path), v.is_hidden(path), "{path}");
+        }
     }
 
     #[test]

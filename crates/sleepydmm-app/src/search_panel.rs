@@ -1,13 +1,17 @@
-//! The search panel, as StrongDMM's (`cpsearch`): finds atoms on the current map by exact type
-//! (typed) or by prefab (from the prefabs and tile menus), and jumps to, picks, deletes or
-//! replaces them, one at a time or all at once. Results can be limited to the selection.
+//! The search panel: finds atoms on the current map by exact type (typed) or by prefab (from the
+//! prefabs and tile menus), and jumps to, picks, deletes or replaces them, one at a time or all at
+//! once. Results can be limited to the selection, and grouped by area (most results first; each
+//! group can be collapsed).
 //!
 //! Results are worked out again whenever the map, the tab or the selection changes, so they never
 //! point at atoms that have gone.
 
+use std::collections::HashSet;
+use std::ops::Range;
+
 use eframe::egui::{self, RichText, vec2};
 use sleepydmm_core::map::{Prefab, format_prefab};
-use sleepydmm_core::search::{Query, delete_found, find, replace_found};
+use sleepydmm_core::search::{Query, delete_found, find, group_by_area, replace_found};
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tile_edit::{TileDefaults, remove_atom, replace_atom};
 use sleepydmm_core::tools::{AtomRef, edit_atom};
@@ -21,6 +25,16 @@ struct Found {
     tab: u64,
     revision: u64,
     within: Option<Selection>,
+    by_area: bool,
+}
+
+/// A line of the results list.
+#[derive(Clone, Copy)]
+enum Row {
+    /// An area's header: the index of its group.
+    Group(usize),
+    /// A result: its index.
+    Atom(usize),
 }
 
 #[derive(Default)]
@@ -31,6 +45,13 @@ pub struct SearchPanel {
     /// Only atoms on the selected tiles (when there is a selection).
     limit: bool,
     found: Option<Found>,
+    /// Group the results by area.
+    pub by_area: bool,
+    /// With `by_area`: each area's path and its results' range in `results`, which are then in
+    /// group order.
+    groups: Vec<(String, Range<usize>)>,
+    /// Areas whose results are folded away.
+    collapsed: HashSet<String>,
     results: Vec<AtomRef>,
     /// The result last jumped to.
     current: Option<usize>,
@@ -84,9 +105,27 @@ impl SearchPanel {
             tab: tab.id(),
             revision: tab.doc.revision(),
             within: (self.limit && !selection.is_empty()).then(|| selection.clone()),
+            by_area: self.by_area,
         };
         if self.found.as_ref() != Some(&found) {
-            self.results = find(tab.doc.map(), query, found.within.as_ref());
+            let map = tab.doc.map();
+            self.results = find(map, query, found.within.as_ref());
+            self.groups.clear();
+            if self.by_area {
+                let groups = group_by_area(map, std::mem::take(&mut self.results));
+                for (area, atoms) in groups {
+                    let start = self.results.len();
+                    self.results.extend(atoms);
+                    self.groups.push((area, start..self.results.len()));
+                }
+            }
+            if self
+                .found
+                .as_ref()
+                .is_some_and(|f| f.by_area != found.by_area)
+            {
+                self.current = None;
+            }
             if self.found.as_ref().is_none_or(|f| f.tab != found.tab) {
                 self.current = None;
             }
@@ -109,7 +148,26 @@ impl SearchPanel {
             None => count - 1,
         } as usize;
         self.current = Some(next);
+        // Unfold its group, so it shows in the list.
+        if let Some((area, _)) = self.groups.iter().find(|(_, range)| range.contains(&next)) {
+            self.collapsed.remove(area);
+        }
         tab.focus(self.results[next].coord);
+    }
+
+    /// The lines of the results list: every result, or groups with their unfolded results.
+    fn rows(&self) -> Vec<Row> {
+        if !self.by_area {
+            return (0..self.results.len()).map(Row::Atom).collect();
+        }
+        let mut rows = Vec::new();
+        for (group, (area, range)) in self.groups.iter().enumerate() {
+            rows.push(Row::Group(group));
+            if !self.collapsed.contains(area) {
+                rows.extend(range.clone().map(Row::Atom));
+            }
+        }
+        rows
     }
 
     /// Shows the panel for the current map. `prefab` is the selected prefab, which Replace puts
@@ -151,6 +209,8 @@ impl SearchPanel {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.limit, "In selection")
                 .on_hover_text("Only atoms on the selected tiles (Select tool)");
+            ui.checkbox(&mut self.by_area, "By area")
+                .on_hover_text("Group the results by area, the area with the most first");
             ui.separator();
             let any = !self.results.is_empty();
             if ui
@@ -189,14 +249,35 @@ impl SearchPanel {
 
         let row_height = ui.spacing().interact_size.y;
         let show_prefab = matches!(self.query, Some(Query::Type(_)));
+        let rows = self.rows();
+        let mut fold = None;
         egui::ScrollArea::both()
             .id_salt("search")
             .auto_shrink(false)
-            .show_rows(ui, row_height, self.results.len(), |ui, range| {
-                for index in range {
+            .show_rows(ui, row_height, rows.len(), |ui, range| {
+                for &row in &rows[range] {
+                    let index = match row {
+                        Row::Group(group) => {
+                            let (area, atoms) = &self.groups[group];
+                            let open = !self.collapsed.contains(area);
+                            let arrow = if open { "⏷" } else { "⏵" };
+                            let name = if area.is_empty() { "(no area)" } else { area };
+                            let label = format!("{arrow} {name} ({})", atoms.len());
+                            ui.allocate_ui(vec2(ui.available_width(), row_height), |ui| {
+                                if ui.selectable_label(false, label).clicked() {
+                                    fold = Some(area.clone());
+                                }
+                            });
+                            continue;
+                        }
+                        Row::Atom(index) => index,
+                    };
                     let atom = &self.results[index];
                     ui.allocate_ui(vec2(ui.available_width(), row_height), |ui| {
                         ui.horizontal(|ui| {
+                            if self.by_area {
+                                ui.add_space(row_height);
+                            }
                             let c = atom.coord;
                             let mut text =
                                 RichText::new(format!("X:{:03} Y:{:03} Z:{}", c.x, c.y, c.z))
@@ -237,6 +318,11 @@ impl SearchPanel {
                     });
                 }
             });
+        if let Some(area) = fold
+            && !self.collapsed.remove(&area)
+        {
+            self.collapsed.insert(area);
+        }
         match action {
             Some(action) => self.act(tab, action, prefab, defaults),
             None => TabOutput::default(),

@@ -24,7 +24,8 @@ use crate::inspector::Inspector;
 use crate::map_tab::{EditInput, MapTab, TabOutput, TileAction};
 use crate::panel_text::PanelText;
 use crate::search_panel::SearchPanel;
-use crate::tree::{EnvTree, TreeAction, open_in_vscode};
+use crate::settings::{Settings, push_recent};
+use crate::tree::{EnvTree, Preset, TreeAction, open_in_vscode, preset_buttons};
 
 /// Something loading on a background thread.
 struct Loading<T> {
@@ -71,6 +72,23 @@ const LAYERS: [(&str, &str, Key, &str); 4] = [
     ("Show Object", "/obj", Key::Num3, "Ctrl+3"),
     ("Show Mob", "/mob", Key::Num4, "Ctrl+4"),
 ];
+
+/// The preset filters: the View menu's layers, then the codebase config's.
+fn presets(env: &EnvState) -> Vec<Preset> {
+    let layers = LAYERS.iter().map(|&(label, path, _, shortcut)| Preset {
+        name: label.trim_start_matches("Show ").to_owned(),
+        paths: vec![path.to_owned()],
+        shortcut: Some(shortcut),
+    });
+    let config = env.config.iter().flat_map(|config| &config.filters);
+    layers
+        .chain(config.map(|filter| Preset {
+            name: filter.name.clone(),
+            paths: filter.paths.clone(),
+            shortcut: None,
+        }))
+        .collect()
+}
 
 /// Tool hotkeys: StrongDMM's 1 Add, 2 Fill, 3 Select, 4 Move, and ours for the tools it has none
 /// for.
@@ -178,6 +196,8 @@ pub struct SleepyApp {
     layout: u32,
     /// The Help > About window is open.
     about: bool,
+    /// What is saved between runs; the parts kept elsewhere are copied in by `eframe::App::save`.
+    settings: Settings,
     /// Text sizes of the side panels (Ctrl+wheel over a panel).
     tree_text: PanelText,
     prefabs_text: PanelText,
@@ -185,12 +205,18 @@ pub struct SleepyApp {
 }
 
 impl SleepyApp {
+    /// Starts with the saved settings from `storage`. Without `dme`, reopens the last session's
+    /// environment and maps if the settings say so.
     pub fn new(
         ctx: &egui::Context,
+        storage: Option<&dyn eframe::Storage>,
         dme: Option<PathBuf>,
         maps: Vec<PathBuf>,
         bench: Option<Bench>,
     ) -> SleepyApp {
+        let settings: Settings = storage
+            .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
+            .unwrap_or_default();
         let mut app = SleepyApp {
             env: None,
             env_loading: None,
@@ -198,8 +224,8 @@ impl SleepyApp {
             queued_maps: Vec::new(),
             tabs: Vec::new(),
             active: 0,
-            visibility: Visibility::new(),
-            multi_z: true,
+            visibility: Visibility::from_rules(settings.hidden.iter().cloned()),
+            multi_z: settings.multi_z,
             tree: EnvTree::default(),
             inspector: Inspector::default(),
             search: SearchPanel::default(),
@@ -212,24 +238,67 @@ impl SleepyApp {
             errors: Vec::new(),
             available: None,
             size_dialog: None,
-            sanitize: true,
+            sanitize: settings.sanitize,
             title: String::new(),
             bench,
             last_frame: Instant::now(),
             frame_ms: 0.0,
-            layout: 0,
+            layout: settings.layout,
             about: false,
             tree_text: PanelText::new(1.5),
             prefabs_text: PanelText::new(2.0),
             vars_text: PanelText::new(1.0),
+            settings,
         };
-        if let Some(dme) = dme {
-            app.load_env(ctx, &dme);
+        app.tree.visibility_mode = app.settings.tree_checkboxes;
+        app.search.by_area = app.settings.search_by_area;
+        app.inspector.set_vars_view(app.settings.vars.clone());
+        app.tree_text.scale = app.settings.tree_text;
+        app.prefabs_text.scale = app.settings.prefabs_text;
+        app.vars_text.scale = app.settings.vars_text;
+
+        let mut maps = maps;
+        match dme {
+            Some(dme) => app.load_env(ctx, &dme),
+            None if app.settings.reopen => {
+                if let Some(last) = app.settings.recent_envs.first().cloned()
+                    && last.is_file()
+                {
+                    app.load_env(ctx, &last);
+                    let open = app.settings.open_maps.iter().filter(|m| m.is_file());
+                    maps.splice(0..0, open.cloned());
+                }
+            }
+            None => {}
         }
         for map in maps {
             app.open_map(ctx, &map);
         }
         app
+    }
+
+    /// Copies what is kept elsewhere into the settings, to save them.
+    fn sync_settings(&mut self) {
+        let settings = &mut self.settings;
+        settings.open_maps = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.path().map(Path::to_owned))
+            .collect();
+        settings.sanitize = self.sanitize;
+        settings.multi_z = self.multi_z;
+        settings.hidden = self
+            .visibility
+            .rules()
+            .map(|(path, hidden)| (path.to_owned(), hidden))
+            .collect();
+        settings.tree_checkboxes = self.tree.visibility_mode;
+        settings.search_by_area = self.search.by_area;
+        settings.vars = self.inspector.vars_view();
+        settings.tree_text = self.tree_text.scale;
+        settings.prefabs_text = self.prefabs_text.scale;
+        settings.vars_text = self.vars_text.scale;
+        settings.layout = self.layout;
     }
 
     fn load_env(&mut self, ctx: &egui::Context, dme: &Path) {
@@ -244,11 +313,14 @@ impl SleepyApp {
         self.env_loading = None;
         self.queued_maps.clear();
         self.close_all();
+        // View settings outlive the environment: they are saved between runs too.
+        let (checkboxes, by_area) = (self.tree.visibility_mode, self.search.by_area);
         self.tree = EnvTree::default();
+        self.tree.visibility_mode = checkboxes;
         self.inspector.reset();
         self.search = SearchPanel::default();
+        self.search.by_area = by_area;
         self.selected_type = None;
-        self.visibility = Visibility::new();
         self.available = None;
         self.size_dialog = None;
     }
@@ -424,7 +496,10 @@ impl SleepyApp {
             }
         }
         match tab.save_as(&path) {
-            Ok(()) => true,
+            Ok(()) => {
+                push_recent(&mut self.settings.recent_maps, &path);
+                true
+            }
             Err(error) => {
                 self.errors.push(error);
                 false
@@ -470,6 +545,7 @@ impl SleepyApp {
                         env.types().count(),
                         env.diagnostics
                     );
+                    push_recent(&mut self.settings.recent_envs, &loading.path);
                     let queued = std::mem::take(&mut self.queued_maps);
                     self.close_env();
                     self.env = Some(EnvState::new(env));
@@ -495,6 +571,7 @@ impl SleepyApp {
                         doc.map().size(),
                         loading.started.elapsed()
                     );
+                    push_recent(&mut self.settings.recent_maps, &loading.path);
                     self.tabs.push(MapTab::new(doc));
                     self.active = self.tabs.len() - 1;
                 }
@@ -670,6 +747,7 @@ impl SleepyApp {
                 {
                     self.available = Some(String::new());
                 }
+                self.recent_menus(ui);
                 ui.separator();
                 let has_tab = !self.tabs.is_empty();
                 if ui
@@ -855,6 +933,60 @@ impl SleepyApp {
                 }
             });
         });
+    }
+
+    /// File > Recent Environments and Recent Maps (those under the environment's folder), and
+    /// whether to reopen the last session at startup.
+    fn recent_menus(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let envs = self.settings.recent_envs.clone();
+        ui.add_enabled_ui(!envs.is_empty(), |ui| {
+            ui.menu_button("Recent Environments", |ui| {
+                for dme in &envs {
+                    if ui
+                        .button(dme.display().to_string())
+                        .on_hover_text("Load this environment (closes the maps)")
+                        .clicked()
+                    {
+                        self.request_close(&ctx, CloseAction::LoadEnv(dme.clone()));
+                    }
+                }
+            });
+        });
+        let root = self.env.as_ref().map(|env| env.env.root_dir().to_owned());
+        let maps: Vec<PathBuf> = match &root {
+            Some(root) => self
+                .settings
+                .recent_maps
+                .iter()
+                .filter(|map| map.starts_with(root))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        ui.add_enabled_ui(!maps.is_empty(), |ui| {
+            ui.menu_button("Recent Maps", |ui| {
+                for map in &maps {
+                    let name = match &root {
+                        Some(root) => map.strip_prefix(root).unwrap_or(map),
+                        None => map,
+                    };
+                    if ui.button(name.display().to_string()).clicked() {
+                        self.open_map(&ctx, map);
+                    }
+                }
+            });
+        });
+        if ui
+            .add(check_item(
+                "Reopen Last Session at Startup",
+                self.settings.reopen,
+            ))
+            .on_hover_text("Load the last environment and the maps that were open")
+            .clicked()
+        {
+            self.settings.reopen = !self.settings.reopen;
+        }
     }
 
     fn about_window(&mut self, ctx: &egui::Context) {
@@ -1192,6 +1324,15 @@ fn scaled_panel_contents<R>(
 }
 
 impl eframe::App for SleepyApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // A benchmark's maps aren't a session to come back to.
+        if self.bench.is_some() {
+            return;
+        }
+        self.sync_settings();
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
@@ -1221,6 +1362,8 @@ impl eframe::App for SleepyApp {
             .show(ui, |ui| {
                 scaled_panel_contents(ui, &mut self.tree_text, |ui, scale| match &mut self.env {
                     Some(env) => {
+                        preset_buttons(ui, &presets(env), &mut self.visibility);
+                        ui.separator();
                         let action = self.tree.show(
                             ui,
                             env,

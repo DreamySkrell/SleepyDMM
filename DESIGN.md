@@ -275,13 +275,14 @@ that use them.
   copy from the current map (`delete_prefab`, defaults put back for turfs and areas); Generate Icon
   States and Generate Directions add a prefab per state of the icon (movement states left out) or
   per direction of the state (4 or 8), except the one it has; Copy Type; Search by Type or Prefab.
-- Search (`search`): by exact type (typed, or from the prefabs and tile menus) or by prefab (from
-  the menus). Results are
-  atoms in coordinate order, found again whenever the map, tab or selection changes. Each can be
-  jumped to (the tile flashes), selected (picked into instance mode), deleted or replaced with the
-  selected prefab; Delete All and Replace All are one undo step (`delete_found`, `replace_found`,
-  several atoms per tile at once). F3 / Shift+F3 step through them. "In selection" limits them to
-  the Select tool's tiles.
+- Search (`search`): by exact type (typed, or from the prefabs, tile and environment tree menus)
+  or by prefab (from the menus). Results are atoms in coordinate order, found again whenever the
+  map, tab or selection changes. Each can be jumped to (the tile flashes), selected (picked into
+  instance mode), deleted or replaced with the selected prefab; Delete All and Replace All are one
+  undo step (`delete_found`, `replace_found`, several atoms per tile at once). F3 / Shift+F3 step
+  through them. "In selection" limits them to the Select tool's tiles. "By area" groups them by
+  the area on their tile (`group_by_area`), the area with the most results first; groups fold,
+  and F3 follows the grouped order, unfolding the group it lands in.
 - New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
   Map > Resize is one undo step (`Op::Resize`). New tiles get `/world`'s turf and area.
 
@@ -337,6 +338,11 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   button does, without a click. Holding S switches to Pick until it is released
   (`tools::ToolChoice`), so a mapper can pick an atom and go straight back to Add or Fill; 5
   switches to Pick for good.
+- **Left, above the tree:** preset filters: Area, Turf, Obj, Mob, then the codebase config's
+  `[[filters]]` (Aurora: Pipes, Wires, Map Effects, Floor Decals). A click hides or shows all
+  their types (lit while not all hidden; `Visibility::toggle_all`); right click: Show Only This,
+  Show Only This Among Objects (other objs and mobs hidden, turfs and areas untouched;
+  `Visibility::show_only`), Show All.
 - **Top right:** prefabs (variants of the selected type) and search. Prefabs are listed by where
   they are used: the plain type, then those on the current map (most used first),
   a line, then those only on other open maps or on none.
@@ -353,6 +359,17 @@ config lives in a `.jsonc` file next to the map. In SleepyDMM this means:
 
 Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`,
 `tools/extract_submap.rs`).
+
+### Saved settings
+
+eframe's storage (`persistence` feature; a RON file in the user's app data folder) keeps window
+and panel sizes, and our `Settings` (`sleepydmm-app/src/settings.rs`): recent environments and
+maps (10 each, newest first; File > Recent Maps lists those under the environment's folder),
+whether to reopen the last session at startup (on by default: the last environment and the maps
+open at exit, when no `--dme` is given), sanitize, multi-z, visibility rules, tree checkbox mode,
+search by area, the variables panel's options, pins and divider, text sizes, and the layout salt.
+Every field has a default, so files from other builds still load. Visibility, pins and view
+options outlive an environment change. A `--bench` run saves nothing.
 
 ## Testing
 
@@ -490,14 +507,15 @@ Split in three, like stage 4. StrongDMM is no longer the reference (except for h
   is from the tile's centre (added to its own `pixel_x/y`), one per click; the ghost follows the
   mouse. Turfs and areas ignore Shift.
 
-#### Stage 5c — saved data, filters, search
-- [ ] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
-- [ ] Preset filters in the left panel from `configs/aurora.toml` (pipes, wires, map_effects,
+#### Stage 5c — saved data, filters, search (done)
+- [x] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
+  (also: reopen the last session at startup, visibility, multi-z, variables panel options)
+- [x] Preset filters in the left panel from `configs/aurora.toml` (pipes, wires, map_effects,
   floor_decals): click hides/shows like Ctrl+1..4; right click: "show only this" and "show only
   this among objects" (turfs and areas stay as they are)
-- [ ] Search can group found atoms by area (toggle), groups sorted by number of results
-- [ ] Maybe: Perf work in loading the .dme (time-boxed; reopening the last environment at startup
-  hides most of the wait)
+- [x] Search can group found atoms by area (toggle), groups sorted by number of results
+- [ ] Maybe: Perf work in loading the .dme (moved to its own session; reopening the last
+  environment at startup already hides most of the wait)
 
 ### Stage X — Unorganized TODO
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)

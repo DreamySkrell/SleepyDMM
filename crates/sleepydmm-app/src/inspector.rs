@@ -16,6 +16,7 @@ use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab
 
 use crate::env_state::EnvState;
 use crate::map_tab::MapTab;
+use crate::settings::VarsView;
 
 /// Prefab icon size at text scale 1.
 const ICON: f32 = 16.0;
@@ -157,7 +158,7 @@ pub struct Inspector {
     by_type: bool,
     /// Show the pin toggles (StrongDMM shows them by default).
     show_pins: bool,
-    /// Vars listed first, for this session (saving them is stage 5).
+    /// Vars listed first.
     pins: Vec<String>,
     name_filter: String,
     type_filter: String,
@@ -191,9 +192,32 @@ impl Default for Inspector {
 }
 
 impl Inspector {
-    /// Forgets everything (another environment was loaded).
+    /// Forgets everything (another environment was loaded) but the view options and pins.
     pub fn reset(&mut self) {
+        let view = self.vars_view();
         *self = Inspector::default();
+        self.set_vars_view(view);
+    }
+
+    /// The view options and pins, to save.
+    pub fn vars_view(&self) -> VarsView {
+        VarsView {
+            modified_only: self.modified_only,
+            show_tmp: self.show_tmp,
+            by_type: self.by_type,
+            show_pins: self.show_pins,
+            pins: self.pins.clone(),
+            name_fraction: self.name_fraction,
+        }
+    }
+
+    pub fn set_vars_view(&mut self, view: VarsView) {
+        self.modified_only = view.modified_only;
+        self.show_tmp = view.show_tmp;
+        self.by_type = view.by_type;
+        self.show_pins = view.show_pins;
+        self.pins = view.pins;
+        self.name_fraction = view.name_fraction.clamp(0.1, 0.9);
     }
 
     /// Puts the variables panel's column divider back in the middle.

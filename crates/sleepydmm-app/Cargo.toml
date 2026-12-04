@@ -12,7 +12,14 @@ path = "src/main.rs"
 
 [dependencies]
 sleepydmm-core.workspace = true
-eframe.workspace = true
+# Persistence: window and panel sizes, and our settings, kept between runs.
+eframe = { workspace = true, features = ["persistence"] }
 egui.workspace = true
 eyre.workspace = true
 rfd.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+# The format eframe stores settings in, to test that old files still load.
+ron = "0.12"
+

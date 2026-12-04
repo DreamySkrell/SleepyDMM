@@ -11,6 +11,7 @@ mod inspector;
 mod map_tab;
 mod panel_text;
 mod search_panel;
+mod settings;
 mod tree;
 
 use std::path::PathBuf;
@@ -72,6 +73,7 @@ fn main() -> eyre::Result<()> {
         Box::new(move |cc| {
             Ok(Box::new(app::SleepyApp::new(
                 &cc.egui_ctx,
+                cc.storage,
                 args.dme,
                 args.maps,
                 args.bench_secs.map(app::Bench::new),

@@ -18,7 +18,18 @@ fn aurora_environment() -> eyre::Result<()> {
     assert!(env.stats().types > 30_000);
     assert_eq!(env.default_turf().as_deref(), Some("/turf/space"));
     assert_eq!(env.default_area().as_deref(), Some("/area/space"));
-    assert_eq!(CodebaseConfig::for_dme(&dme).unwrap().name, "Aurora");
+    let config = CodebaseConfig::for_dme(&dme).unwrap();
+    assert_eq!(config.name, "Aurora");
+    // Preset filters name types the codebase has.
+    for filter in &config.filters {
+        for path in &filter.paths {
+            assert!(
+                env.find(path).is_some(),
+                "filter {}: no {path}",
+                filter.name
+            );
+        }
+    }
 
     // Go to definition: a real file, at a line that declares the type.
     let (file, line) = env

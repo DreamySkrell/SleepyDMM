@@ -1,9 +1,9 @@
-//! Finding atoms on a map by type or prefab, and editing what was found, as StrongDMM's search
-//! panel (`cpsearch`). A type search matches the exact type (subtypes are stage 6).
+//! Finding atoms on a map by type or prefab, grouping them by area, and editing what was found.
+//! A type search matches the exact type.
 
 use std::collections::BTreeMap;
 
-use sleepydmm_map::{Coord3, GridMap, Prefab, Transaction};
+use sleepydmm_map::{AtomKind, Coord3, GridMap, Prefab, Transaction, atom_kind};
 
 use crate::selection::Selection;
 use crate::tile_edit::{TileDefaults, remove_atoms, replace_atoms};
@@ -46,6 +46,30 @@ pub fn find(map: &GridMap, query: &Query, within: Option<&Selection>) -> Vec<Ato
         }
     }
     found
+}
+
+/// Found atoms grouped by the area on their tile: (area path, atoms), the area with the most
+/// atoms first, ties by path. Atoms keep their order within a group. Atoms on a tile without an
+/// area are grouped under `""`.
+pub fn group_by_area(map: &GridMap, found: Vec<AtomRef>) -> Vec<(String, Vec<AtomRef>)> {
+    let mut groups: BTreeMap<String, Vec<AtomRef>> = BTreeMap::new();
+    for atom in found {
+        let area = map
+            .grid()
+            .get(atom.coord)
+            .and_then(|tile| {
+                tile.prefabs
+                    .iter()
+                    .rev()
+                    .find(|p| atom_kind(&p.path) == AtomKind::Area)
+            })
+            .map_or(String::new(), |area| area.path.clone());
+        groups.entry(area).or_default().push(atom);
+    }
+    let mut groups: Vec<(String, Vec<AtomRef>)> = groups.into_iter().collect();
+    // Stable, so equal counts stay in path order.
+    groups.sort_by_key(|(_, atoms)| std::cmp::Reverse(atoms.len()));
+    groups
 }
 
 /// Deletes the atoms (those still on the map). A tile that loses its last turf or area gets the
@@ -160,6 +184,42 @@ mod tests {
         let left = Selection::rect(Coord3::new(1, 1, 1), Coord3::new(2, 2, 1));
         let within = find(&map, &Query::Type("/obj/lamp".to_owned()), Some(&left));
         assert_eq!(places(&within), [(1, 1, 0), (1, 1, 1), (1, 2, 0)]);
+    }
+
+    #[test]
+    fn groups_by_area_most_first() {
+        let mut map = map();
+        // (3,1) is in /area/b, (1,2) in /area/c; (1,1) keeps /area/a with two lamps.
+        let mut tx = Transaction::new();
+        tx.set_tile(
+            Coord3::new(3, 1, 1),
+            vec![
+                lamp(None),
+                Prefab::from_path("/turf/floor"),
+                Prefab::from_path("/area/b"),
+            ],
+        );
+        tx.set_tile(
+            Coord3::new(1, 2, 1),
+            vec![lamp(None), Prefab::from_path("/turf/floor")],
+        );
+        map.apply(tx).unwrap();
+        let found = find(&map, &Query::Type("/obj/lamp".to_owned()), None);
+        let groups = group_by_area(&map, found);
+        let summary: Vec<_> = groups
+            .iter()
+            .map(|(area, atoms)| (area.as_str(), places(atoms)))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("/area/a", vec![(1, 1, 0), (1, 1, 1)]),
+                // One each: by path, no area first.
+                ("", vec![(1, 2, 0)]),
+                ("/area/b", vec![(3, 1, 0)]),
+            ]
+        );
+        assert!(group_by_area(&map, Vec::new()).is_empty());
     }
 
     #[test]
