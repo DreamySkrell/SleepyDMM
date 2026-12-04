@@ -40,13 +40,14 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-The corpus test (all Aurora maps, about a minute) and the Aurora environment test run only when
-the Aurora checkout path is set.
+The corpus test (all Aurora maps, about a minute), the Aurora environment test and the Aurora
+sanitize test run only when the Aurora checkout path is set.
 On this machine that is:
 
 ```
 SLEEPYDMM_AURORA_DIR=D:/Git/Aurora.3 cargo test -p sleepydmm-map --test corpus -- --nocapture
 SLEEPYDMM_AURORA_DIR=D:/Git/Aurora.3 cargo test -p sleepydmm-env --test aurora -- --nocapture
+SLEEPYDMM_AURORA_DIR=D:/Git/Aurora.3 cargo test --release -p sleepydmm-core --test aurora -- --nocapture
 ```
 
 Tools:

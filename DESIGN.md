@@ -116,8 +116,12 @@ rules. Each pass visits tiles in index order, so the result is deterministic:
 Mapmanip's original `to_dict_map` gave a key to the first tile in grid order that claimed it. If an
 edited tile came first, every unchanged tile sharing that key got renamed. Steps 1–3 fix this.
 
-Not done: StrongDMM's optional "sanitize variables" (drop instance vars equal to the type's
-default) needs the loaded codebase; see stage 4.
+**Sanitize** (`var_edit::sanitize`, StrongDMM's "sanitize variables"): before saving, the editor
+removes instance vars equal to their type's value, as its own undo step (StrongDMM does it inside
+the save, where it can't be undone). On by default (File > Sanitize Variables on Save), because
+Aurora's tests require sanitized maps. Vars whose type value isn't a constant, and types the
+codebase lacks, are left alone. It changes none of the 351 Aurora maps, so they still save
+byte-identical.
 
 **Key length** never shrinks below the source file's. SpacemanDMM's `adjust_key_length` would shrink
 it, rewriting every key in a small map with 3-character keys, and its `key_length` is private. This
@@ -366,6 +370,8 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
   was picked and that the atlas holds its pixels.
 - `sleepydmm-env/tests/aurora.rs` loads the Aurora `.dme` and checks a map's sprites, opt-in with
   the same `SLEEPYDMM_AURORA_DIR`. For every map, run `sleepydmm env-check`.
+- `sleepydmm-core/tests/aurora.rs` (same opt-in) checks that sanitizing changes no Aurora map, and
+  that it does remove redundant vars put back on each type of a real map.
 
 ## Roadmap
 
@@ -418,7 +424,7 @@ Core in `sleepydmm_core::view` and `inspect`, tested; checked by hand in the run
   steps (defaults 150%, 200%, 100%); Window > Reset Layout restores sizes, text sizes and the
   variables divider
 
-### Stage 4 — editing at StrongDMM parity
+### Stage 4 — editing at StrongDMM parity (done)
 Split in three; each ends with something usable. StrongDMM has 7 tools (Add, Fill, Select, Move,
 Pick, Delete, Replace); we follow them, Alt and Ctrl behaviour included.
 Space to pan the view was done in stage 3.
@@ -446,7 +452,7 @@ Core in `sleepydmm_core::tools`, `selection` and `clipboard`, tested; see
   move to top/up/down/bottom (objs and mobs), select, delete, replace, reset to default. Search
   moves to 4c, which builds search.
 
-#### Stage 4c — variables, prefabs, search, map settings
+#### Stage 4c — variables, prefabs, search, map settings (done)
 Search is by exact type, as StrongDMM (subtypes are stage 6), and "limit to selection" uses the
 Select tool's tiles rather than StrongDMM's bounds sliders. Sanitize is on by default: Aurora's
 own tests require sanitized maps.
@@ -456,7 +462,7 @@ own tests require sanitized maps.
 - [x] Prefabs panel menu: new, delete, generate icon states, generate directions, copy type, search
 - [x] Search by type or prefab (no typed prefab IDs): jump, select, delete, replace, delete/replace
   all, limit to selection; "Search" in the tile menu
-- [ ] StrongDMM's "sanitize variables" (a toggle, on by default): its own undo step before
+- [x] StrongDMM's "sanitize variables" (a toggle, on by default): its own undo step before
   writing, dropping vars equal to the type default
 - [x] New map, resize map
 

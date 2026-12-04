@@ -3670,10 +3670,12 @@ dependencies = [
 name = "sleepydmm-core"
 version = "0.1.0"
 dependencies = [
+ "eyre",
  "sleepydmm-env",
  "sleepydmm-map",
  "tempfile",
  "thiserror 2.0.21",
+ "walkdir",
 ]
 
 [[package]]

@@ -151,6 +151,50 @@ pub fn edit_prefab(
     doc.apply(name, tx)
 }
 
+/// `prefab` without the vars set to their type's value, or `None` if it has none (StrongDMM's
+/// "sanitize variables"). Vars whose type value isn't a constant, and prefabs of types the
+/// codebase lacks, are left alone.
+pub fn sanitized(env: &Environment, prefab: &Prefab) -> Option<Prefab> {
+    if prefab.vars.is_empty() {
+        return None;
+    }
+    let mut out = prefab.clone();
+    out.vars
+        .retain(|name, value| type_default(env, prefab, name).as_ref() != Some(value));
+    (out.vars.len() != prefab.vars.len()).then_some(out)
+}
+
+/// Removes every instance var on the map that is set to its type's value.
+pub fn sanitize(map: &GridMap, env: &Environment) -> Transaction {
+    let mut tx = Transaction::new();
+    let mut seen = std::collections::HashMap::new();
+    for (coord, tile) in map.grid().iter() {
+        let mut changed = false;
+        let prefabs: Vec<Prefab> = tile
+            .prefabs
+            .iter()
+            .map(|prefab| {
+                let clean = seen
+                    .entry(prefab.clone())
+                    .or_insert_with(|| sanitized(env, prefab))
+                    .clone();
+                changed |= clean.is_some();
+                clean.unwrap_or_else(|| prefab.clone())
+            })
+            .collect();
+        if changed {
+            tx.set_tile(coord, prefabs);
+        }
+    }
+    tx
+}
+
+/// [`sanitize`] on a document, as its own undo step, as StrongDMM does on save.
+pub fn sanitize_document(doc: &mut Document, env: &Environment) -> Result<Changes, EditError> {
+    let tx = sanitize(doc.map(), env);
+    doc.apply("Sanitize Variables", tx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

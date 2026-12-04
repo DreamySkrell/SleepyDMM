@@ -15,6 +15,7 @@ use sleepydmm_core::env::Environment;
 use sleepydmm_core::map::{Coord3, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
 use sleepydmm_core::tools::Tool;
+use sleepydmm_core::var_edit::sanitize_document;
 use sleepydmm_core::view::Visibility;
 
 use crate::env_state::{EnvState, file_name};
@@ -162,6 +163,8 @@ pub struct SleepyApp {
     available: Option<String>,
     /// The New Map or Resize window, when open.
     size_dialog: Option<SizeDialog>,
+    /// Remove vars equal to their type's value before saving (StrongDMM's "sanitize variables").
+    sanitize: bool,
     title: String,
     bench: Option<Bench>,
     last_frame: Instant,
@@ -203,6 +206,7 @@ impl SleepyApp {
             errors: Vec::new(),
             available: None,
             size_dialog: None,
+            sanitize: true,
             title: String::new(),
             bench,
             last_frame: Instant::now(),
@@ -402,6 +406,16 @@ impl SleepyApp {
                 }
             }
         };
+        if self.sanitize
+            && let Some(env) = &self.env
+        {
+            tab.tools.end_stroke(&mut tab.doc);
+            let result = sanitize_document(&mut tab.doc, &env.env);
+            if let Some(error) = tab.changed(result) {
+                self.errors.push(error);
+                return false;
+            }
+        }
         match tab.save_as(&path) {
             Ok(()) => true,
             Err(error) => {
@@ -663,6 +677,15 @@ impl SleepyApp {
                     .clicked()
                 {
                     self.save_all();
+                }
+                if ui
+                    .add(check_item("Sanitize Variables on Save", self.sanitize))
+                    .on_hover_text(
+                        "Before saving, remove vars set to their type's value (its own undo step)",
+                    )
+                    .clicked()
+                {
+                    self.sanitize = !self.sanitize;
                 }
                 ui.separator();
                 if ui

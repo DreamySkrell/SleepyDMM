@@ -7,7 +7,9 @@ use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::prefabs::{dir_variants, icon_state_variants};
 use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::tools::AtomRef;
-use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
+use sleepydmm_core::var_edit::{
+    VarChange, change_var, edit_instance, edit_prefab, parse_var_text, sanitize_document,
+};
 use sleepydmm_core::view::LookCache;
 
 const CODE: &str = r#"
@@ -359,4 +361,53 @@ fn generated_prefabs() {
     assert_eq!(dir_variants(env, &dir(1.0), 8).len(), 7);
     assert!(dir_variants(env, &dir(1.0), 8).contains(&lamp));
     assert!(dir_variants(env, &lamp, 1).is_empty());
+}
+
+#[test]
+fn sanitizing_removes_vars_equal_to_the_type_value() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let mut redundant = lamp_with("brightness", Constant::Float(4.0));
+    redundant
+        .vars
+        .insert("color".to_owned(), Constant::string("#f00"));
+    redundant
+        .vars
+        .insert("name".to_owned(), Constant::string("lamp"));
+    // Not constant on the type: can't tell, so it stays.
+    let mut computed = Prefab::from_path("/obj/lamp/computed");
+    computed
+        .vars
+        .insert("brightness".to_owned(), Constant::Float(1.0));
+    // A type the codebase lacks: left alone.
+    let mut unknown = Prefab::from_path("/obj/gone");
+    unknown.vars.insert("dir".to_owned(), Constant::Float(2.0));
+
+    let base = [
+        Prefab::from_path("/turf/floor"),
+        Prefab::from_path("/area/hall"),
+    ];
+    let mut map = GridMap::new(Coord3::new(2, 1, 1), base.to_vec());
+    let mut tx = Transaction::new();
+    let first: Vec<Prefab> = [redundant, computed.clone(), unknown.clone()]
+        .into_iter()
+        .chain(base.clone())
+        .collect();
+    tx.set_tile(Coord3::new(1, 1, 1), first);
+    map.apply(tx).unwrap();
+    let mut doc = Document::new(map);
+    let before = doc.map().clone();
+
+    let changes = sanitize_document(&mut doc, env).unwrap();
+    assert_eq!(changes.tiles, vec![Coord3::new(1, 1, 1)]);
+    let tile = &doc.map().grid().get(Coord3::new(1, 1, 1)).unwrap().prefabs;
+    assert_eq!(tile[0], lamp_with("color", Constant::string("#f00")));
+    assert_eq!((&tile[1], &tile[2]), (&computed, &unknown));
+    assert_eq!(doc.undo_name(), Some("Sanitize Variables"));
+
+    // Clean already: no step.
+    assert!(sanitize_document(&mut doc, env).unwrap().is_empty());
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+    assert!(!doc.can_undo());
 }

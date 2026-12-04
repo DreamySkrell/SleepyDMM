@@ -12,4 +12,6 @@ sleepydmm-env.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+eyre.workspace = true
 tempfile.workspace = true
+walkdir.workspace = true
