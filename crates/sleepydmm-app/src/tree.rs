@@ -6,9 +6,6 @@
 //! is hidden. Right click on a type: find it on the map, copy its path, or open its definition in
 //! VS Code.
 //!
-//! Above the tree, preset filters (Area, Turf, Obj, Mob, then the codebase config's) hide or show
-//! groups of types with one click.
-//!
 //! The tree is flattened into rows and drawn with `show_rows`, so only rows on screen are laid out.
 
 use std::collections::HashSet;
@@ -17,64 +14,11 @@ use std::process::Command;
 
 use eframe::egui::{self, TextEdit};
 use sleepydmm_core::env::TypeId;
-use sleepydmm_core::map::is_subtype;
 use sleepydmm_core::view::Visibility;
 
 use crate::env_state::EnvState;
 
 const ROOTS: [&str; 4] = ["/area", "/turf", "/obj", "/mob"];
-/// Objs and mobs, for "Show Only This Among Objects".
-const MOVABLES: [&str; 2] = ["/obj", "/mob"];
-
-/// A preset filter: a name and the types it hides or shows.
-pub struct Preset {
-    pub name: String,
-    pub paths: Vec<String>,
-    /// Shortcut, for the tooltip.
-    pub shortcut: Option<&'static str>,
-}
-
-/// The preset filters as toggle buttons. Click: hide or show (lit while not all hidden). Right
-/// click: show only this, among everything or among objs and mobs.
-pub fn preset_buttons(ui: &mut egui::Ui, presets: &[Preset], visibility: &mut Visibility) {
-    ui.horizontal_wrapped(|ui| {
-        for preset in presets {
-            let on = !visibility.all_hidden(&preset.paths);
-            let mut hover = format!("Hide or show {}", preset.paths.join(", "));
-            if let Some(shortcut) = preset.shortcut {
-                hover.push_str(&format!(" ({shortcut})"));
-            }
-            hover.push_str(
-                "
-Right click: show only these",
-            );
-            let button = ui.selectable_label(on, &preset.name).on_hover_text(hover);
-            if button.clicked() {
-                visibility.toggle_all(&preset.paths);
-            }
-            button.context_menu(|ui| {
-                if ui.button("Show Only This").clicked() {
-                    visibility.show_only(&preset.paths, &ROOTS);
-                }
-                let movables = preset
-                    .paths
-                    .iter()
-                    .all(|p| MOVABLES.iter().any(|m| is_subtype(p, m)));
-                if movables
-                    && ui
-                        .button("Show Only This Among Objects")
-                        .on_hover_text("Hide other objs and mobs; turfs and areas stay as they are")
-                        .clicked()
-                {
-                    visibility.show_only(&preset.paths, &MOVABLES);
-                }
-                if ui.button("Show All").clicked() {
-                    visibility.clear();
-                }
-            });
-        }
-    });
-}
 /// Icon size and indent per depth at text scale 1.
 const ICON: f32 = 16.0;
 const INDENT: f32 = 14.0;

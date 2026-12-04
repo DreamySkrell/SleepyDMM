@@ -32,6 +32,7 @@ pub struct Settings {
     pub vars: VarsView,
     /// Text scales of the environment tree, prefabs and variables panels.
     pub tree_text: f32,
+    pub filters_text: f32,
     pub prefabs_text: f32,
     pub vars_text: f32,
     /// Salts the panel ids (Window > Reset Layout bumps it), so eframe's saved panel sizes match.
@@ -47,11 +48,13 @@ impl Default for Settings {
             open_maps: Vec::new(),
             sanitize: true,
             multi_z: true,
-            hidden: Vec::new(),
+            // Areas are usually placed last, so they start hidden.
+            hidden: vec![("/area".to_owned(), true)],
             tree_checkboxes: false,
             search_by_area: false,
             vars: VarsView::default(),
             tree_text: 1.5,
+            filters_text: 1.5,
             prefabs_text: 2.0,
             vars_text: 1.0,
             layout: 0,

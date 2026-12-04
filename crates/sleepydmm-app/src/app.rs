@@ -20,12 +20,13 @@ use sleepydmm_core::var_edit::sanitize_document;
 use sleepydmm_core::view::Visibility;
 
 use crate::env_state::{EnvState, file_name};
+use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
 use crate::map_tab::{EditInput, MapTab, TabOutput, TileAction};
 use crate::panel_text::PanelText;
 use crate::search_panel::SearchPanel;
 use crate::settings::{Settings, push_recent};
-use crate::tree::{EnvTree, Preset, TreeAction, open_in_vscode, preset_buttons};
+use crate::tree::{EnvTree, TreeAction, open_in_vscode};
 
 /// Something loading on a background thread.
 struct Loading<T> {
@@ -65,29 +66,33 @@ impl<T: Send + 'static> Loading<T> {
     }
 }
 
-/// View menu layer toggles, as StrongDMM's: label, path, shortcut key.
+/// The main visibility filters (View menu, filters panel): name, path, shortcut key.
 const LAYERS: [(&str, &str, Key, &str); 4] = [
-    ("Show Area", "/area", Key::Num1, "Ctrl+1"),
-    ("Show Turf", "/turf", Key::Num2, "Ctrl+2"),
-    ("Show Object", "/obj", Key::Num3, "Ctrl+3"),
-    ("Show Mob", "/mob", Key::Num4, "Ctrl+4"),
+    ("Areas", "/area", Key::Num1, "Ctrl+1"),
+    ("Turfs", "/turf", Key::Num2, "Ctrl+2"),
+    ("Objects", "/obj", Key::Num3, "Ctrl+3"),
+    ("Mobs", "/mob", Key::Num4, "Ctrl+4"),
 ];
 
-/// The preset filters: the View menu's layers, then the codebase config's.
-fn presets(env: &EnvState) -> Vec<Preset> {
-    let layers = LAYERS.iter().map(|&(label, path, _, shortcut)| Preset {
-        name: label.trim_start_matches("Show ").to_owned(),
-        paths: vec![path.to_owned()],
-        shortcut: Some(shortcut),
-    });
+/// The preset filters: the main ones (the View menu's), and the codebase config's.
+fn presets(env: &EnvState) -> (Vec<Preset>, Vec<Preset>) {
+    let main = LAYERS
+        .iter()
+        .map(|&(name, path, _, shortcut)| Preset {
+            name: name.to_owned(),
+            paths: vec![path.to_owned()],
+            shortcut: Some(shortcut),
+        })
+        .collect();
     let config = env.config.iter().flat_map(|config| &config.filters);
-    layers
-        .chain(config.map(|filter| Preset {
+    let extra = config
+        .map(|filter| Preset {
             name: filter.name.clone(),
             paths: filter.paths.clone(),
             shortcut: None,
-        }))
-        .collect()
+        })
+        .collect();
+    (main, extra)
 }
 
 /// Tool hotkeys: StrongDMM's 1 Add, 2 Fill, 3 Select, 4 Move, and ours for the tools it has none
@@ -200,6 +205,7 @@ pub struct SleepyApp {
     settings: Settings,
     /// Text sizes of the side panels (Ctrl+wheel over a panel).
     tree_text: PanelText,
+    filters_text: PanelText,
     prefabs_text: PanelText,
     vars_text: PanelText,
 }
@@ -214,7 +220,9 @@ impl SleepyApp {
         maps: Vec<PathBuf>,
         bench: Option<Bench>,
     ) -> SleepyApp {
+        // A benchmark starts from the defaults, so its numbers don't depend on saved settings.
         let settings: Settings = storage
+            .filter(|_| bench.is_none())
             .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
             .unwrap_or_default();
         let mut app = SleepyApp {
@@ -246,6 +254,7 @@ impl SleepyApp {
             layout: settings.layout,
             about: false,
             tree_text: PanelText::new(1.5),
+            filters_text: PanelText::new(1.5),
             prefabs_text: PanelText::new(2.0),
             vars_text: PanelText::new(1.0),
             settings,
@@ -254,6 +263,7 @@ impl SleepyApp {
         app.search.by_area = app.settings.search_by_area;
         app.inspector.set_vars_view(app.settings.vars.clone());
         app.tree_text.scale = app.settings.tree_text;
+        app.filters_text.scale = app.settings.filters_text;
         app.prefabs_text.scale = app.settings.prefabs_text;
         app.vars_text.scale = app.settings.vars_text;
 
@@ -296,6 +306,7 @@ impl SleepyApp {
         settings.search_by_area = self.search.by_area;
         settings.vars = self.inspector.vars_view();
         settings.tree_text = self.tree_text.scale;
+        settings.filters_text = self.filters_text.scale;
         settings.prefabs_text = self.prefabs_text.scale;
         settings.vars_text = self.vars_text.scale;
         settings.layout = self.layout;
@@ -881,21 +892,16 @@ impl SleepyApp {
             });
             ui.menu_button("View", |ui| {
                 let has_env = self.env.is_some();
-                for (label, path, _, shortcut) in LAYERS {
+                for (name, path, _, shortcut) in LAYERS {
                     let shown = self.visibility.is_visible(path);
-                    if ui
-                        .add_enabled(has_env, check_item(label, shown).shortcut_text(shortcut))
-                        .clicked()
-                    {
+                    let item = check_item(&format!("Show {name}"), shown).shortcut_text(shortcut);
+                    if ui.add_enabled(has_env, item).clicked() {
                         self.visibility.toggle(path);
                     }
                 }
-                if ui
-                    .add_enabled(has_env, egui::Button::new("Show All"))
-                    .clicked()
-                {
-                    self.visibility.clear();
-                }
+                ui.add_enabled_ui(has_env, |ui| {
+                    filters::show_all_buttons(ui, &mut self.visibility);
+                });
                 ui.separator();
                 if ui
                     .add(check_item("Multi-Z Rendering", self.multi_z).shortcut_text("Ctrl+0"))
@@ -932,6 +938,43 @@ impl SleepyApp {
                         .on_hover_text(env.env.dme().display().to_string());
                 }
             });
+        });
+    }
+
+    /// The environment tree, or what to do without one.
+    fn tree_panel(&mut self, ui: &mut egui::Ui) {
+        scaled_panel_contents(ui, &mut self.tree_text, |ui, scale| match &mut self.env {
+            Some(env) => {
+                let action = self.tree.show(
+                    ui,
+                    env,
+                    &mut self.visibility,
+                    &mut self.selected_type,
+                    scale,
+                );
+                match action {
+                    Some(TreeAction::Find(path)) => {
+                        self.search.search(Query::Type(path));
+                        self.top_right = TopRight::Search;
+                    }
+                    Some(TreeAction::OpenDefinition(file, line)) => {
+                        if let Err(error) = open_in_vscode(&file, line) {
+                            self.errors.push(error);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None if self.env_loading.is_some() => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading environment...");
+                });
+            }
+            None => {
+                ui.label("No environment loaded.");
+                ui.label("File > Open... (Ctrl+O) a .dme to begin.");
+            }
         });
     }
 
@@ -1004,6 +1047,7 @@ impl SleepyApp {
     fn reset_layout(&mut self) {
         self.layout += 1;
         self.tree_text.reset();
+        self.filters_text.reset();
         self.prefabs_text.reset();
         self.vars_text.reset();
         self.inspector.reset_layout();
@@ -1360,40 +1404,19 @@ impl eframe::App for SleepyApp {
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| {
-                scaled_panel_contents(ui, &mut self.tree_text, |ui, scale| match &mut self.env {
-                    Some(env) => {
-                        preset_buttons(ui, &presets(env), &mut self.visibility);
-                        ui.separator();
-                        let action = self.tree.show(
-                            ui,
-                            env,
-                            &mut self.visibility,
-                            &mut self.selected_type,
-                            scale,
-                        );
-                        match action {
-                            Some(TreeAction::Find(path)) => {
-                                self.search.search(Query::Type(path));
-                                self.top_right = TopRight::Search;
-                            }
-                            Some(TreeAction::OpenDefinition(file, line)) => {
-                                if let Err(error) = open_in_vscode(&file, line) {
-                                    self.errors.push(error);
-                                }
-                            }
-                            None => {}
-                        }
+                fixed_panel_contents(ui, |ui| {
+                    if let Some(env) = &self.env {
+                        let (main, extra) = presets(env);
+                        egui::Panel::bottom(("filters", self.layout))
+                            .resizable(true)
+                            .default_size(ui.available_height() / 4.0)
+                            .show(ui, |ui| {
+                                scaled_panel_contents(ui, &mut self.filters_text, |ui, _| {
+                                    filters::show(ui, &main, &extra, &mut self.visibility);
+                                })
+                            });
                     }
-                    None if self.env_loading.is_some() => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Loading environment...");
-                        });
-                    }
-                    None => {
-                        ui.label("No environment loaded.");
-                        ui.label("File > Open... (Ctrl+O) a .dme to begin.");
-                    }
+                    egui::CentralPanel::default_margins().show(ui, |ui| self.tree_panel(ui));
                 })
             });
 

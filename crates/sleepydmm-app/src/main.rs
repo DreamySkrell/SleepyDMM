@@ -7,6 +7,7 @@
 
 mod app;
 mod env_state;
+mod filters;
 mod inspector;
 mod map_tab;
 mod panel_text;

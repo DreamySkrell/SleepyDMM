@@ -96,6 +96,14 @@ impl Visibility {
         self.generation += 1;
     }
 
+    /// Shows everything but `hidden` (with their subtypes), e.g. everything but areas.
+    pub fn show_all_except<S: AsRef<str>>(&mut self, hidden: &[S]) {
+        self.clear();
+        for path in hidden {
+            self.set_hidden(path.as_ref(), true);
+        }
+    }
+
     /// The stored rules, for saving: each toggled path and whether it is hidden.
     pub fn rules(&self) -> impl Iterator<Item = (&str, bool)> {
         self.rules
@@ -241,6 +249,18 @@ mod tests {
         v.show_only(&pipes, &["/area", "/turf", "/obj", "/mob"]);
         assert!(v.is_hidden("/turf/floor"));
         assert!(v.is_visible("/obj/pipe"));
+    }
+
+    #[test]
+    fn show_all_but_areas() {
+        let mut v = Visibility::new();
+        v.set_hidden("/obj", true);
+        v.set_hidden("/area/hall", false);
+        v.show_all_except(&["/area"]);
+        assert!(v.is_visible("/obj/item"));
+        assert!(v.is_hidden("/area/hall"));
+        v.show_all_except::<&str>(&[]);
+        assert!(v.shows_all());
     }
 
     #[test]

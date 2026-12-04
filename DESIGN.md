@@ -338,11 +338,14 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   button does, without a click. Holding S switches to Pick until it is released
   (`tools::ToolChoice`), so a mapper can pick an atom and go straight back to Add or Fill; 5
   switches to Pick for good.
-- **Left, above the tree:** preset filters: Area, Turf, Obj, Mob, then the codebase config's
-  `[[filters]]` (Aurora: Pipes, Wires, Map Effects, Floor Decals). A click hides or shows all
-  their types (lit while not all hidden; `Visibility::toggle_all`); right click: Show Only This,
-  Show Only This Among Objects (other objs and mobs hidden, turfs and areas untouched;
-  `Visibility::show_only`), Show All.
+- **Bottom left:** the filters panel (resizable, scrolls; `filters.rs`): Areas, Turfs, Objects,
+  Mobs, a line, then the codebase config's `[[filters]]` (Aurora: Pipes, Wires, Map Effects,
+  Floor Decals), as clickable text like the tree's rows. A click hides or shows all their types
+  (lit while not all hidden; `Visibility::toggle_all`); right click: Show Only This, Show Only
+  This Among Objects (other objs and mobs hidden, turfs and areas untouched;
+  `Visibility::show_only`), Show All (all but areas: `Visibility::show_all_except`) and Show All
+  (incl. Areas). Areas start hidden: they are usually placed last, and most mapping is objects,
+  then turfs and mobs. The View menu has the same two Show Alls.
 - **Top right:** prefabs (variants of the selected type) and search. Prefabs are listed by where
   they are used: the plain type, then those on the current map (most used first),
   a line, then those only on other open maps or on none.
@@ -512,7 +515,9 @@ Split in three, like stage 4. StrongDMM is no longer the reference (except for h
   (also: reopen the last session at startup, visibility, multi-z, variables panel options)
 - [x] Preset filters in the left panel from `configs/aurora.toml` (pipes, wires, map_effects,
   floor_decals): click hides/shows like Ctrl+1..4; right click: "show only this" and "show only
-  this among objects" (turfs and areas stay as they are)
+  this among objects" (turfs and areas stay as they are). In their own resizable panel below the
+  tree, as plain clickable text; areas hidden by default; Show All (but areas) and Show All (incl.
+  Areas)
 - [x] Search can group found atoms by area (toggle), groups sorted by number of results
 - [ ] Maybe: Perf work in loading the .dme (moved to its own session; reopening the last
   environment at startup already hides most of the wait)
