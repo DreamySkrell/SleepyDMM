@@ -1,16 +1,19 @@
 //! The right-click tile menu, as StrongDMM's (`pmap/tilemenu`, `pquickedit`): the tile's
 //! coordinates, undo/redo, the clipboard actions, then every atom on the tile (hidden ones too)
-//! with a submenu of quick edits and atom actions.
+//! with a submenu of quick edits and atom actions. Objs and mobs are listed topmost first, each
+//! row with buttons that move it up and down.
 //!
 //! The menu acts on the tile that was right-clicked. Its edits are core calls; quick edits that are
 //! dragged change the map live and become one undo step when let go, as StrongDMM's.
 
-use eframe::egui::{self, PopupCloseBehavior, Response, TextWrapMode};
+use eframe::egui::containers::menu::{MenuState, SubMenu, SubMenuButton};
+use eframe::egui::{self, Atom, PopupCloseBehavior, Response, Sense};
 use sleepydmm_core::map::{AtomKind, Constant, Coord3, atom_kind};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::{RoomBounds, area_of, select_area, select_room};
 use sleepydmm_core::tile_edit::{
-    MoveTo, int_var, move_atom, remove_atom, replace_atom, reset_atom, set_atom_var, type_default,
+    MoveTo, can_move, int_var, menu_order, move_atom, remove_atom, replace_atom, reset_atom,
+    set_atom_var, type_default,
 };
 use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
@@ -19,6 +22,25 @@ use crate::env_state::EnvState;
 
 /// The widest the menu gets, in points; longer atom labels are shortened to fit.
 const MENU_WIDTH: f32 = 320.0;
+
+/// The width of a row's move up and move down buttons, in points.
+const MOVE_WIDTH: f32 = 18.0;
+
+/// The move buttons of an obj or mob row, left to right.
+const ROW_MOVES: [(MoveTo, &str, &str, &str); 2] = [
+    (
+        MoveTo::Up,
+        "⏶",
+        "Move Up",
+        "Move up: drawn over the atom above",
+    ),
+    (
+        MoveTo::Down,
+        "⏷",
+        "Move Down",
+        "Move down: drawn under the atom below",
+    ),
+];
 
 /// Dirs in the order StrongDMM's dir slider steps through them: a 4-dir icon uses the first four.
 const DIRS: [(i32, &str); 8] = [
@@ -56,6 +78,82 @@ fn elide_label(name: &str, path: &str, fits: impl Fn(&str) -> bool) -> String {
     label
 }
 
+/// A row of the tile menu that opens a submenu. With `moves` (whether the atom can move up and
+/// down) it has the [`ROW_MOVES`] buttons left of the arrow; also returns the one clicked.
+fn atom_row(
+    ui: &mut egui::Ui,
+    icon: Option<egui::Image<'_>>,
+    label: String,
+    moves: Option<[bool; 2]>,
+    submenu: impl FnOnce(&mut egui::Ui),
+) -> (Response, Option<MoveTo>) {
+    // `SubMenuButton` doesn't say where its atoms went, so this does what it does around a button
+    // that does.
+    let id = ui.next_auto_id();
+    let open = MenuState::from_ui(ui, |state, _| {
+        state.open_item == Some(SubMenu::id_from_widget_id(id))
+    });
+    let button = match icon {
+        Some(icon) => egui::Button::image_and_text(icon, label),
+        None => egui::Button::new(label),
+    };
+    let slots = ROW_MOVES.map(|(_, _, name, _)| egui::IdSalt::new(("tile menu", name)));
+    let mut right = egui::Atoms::default();
+    if moves.is_some() {
+        let size = egui::vec2(MOVE_WIDTH, ui.spacing().icon_width);
+        for slot in slots {
+            right.push_right(Atom::custom(slot, size));
+        }
+    }
+    right.push_right(SubMenuButton::arrow_atom(None));
+    let inactive = ui.style().visuals.widgets.inactive;
+    if open {
+        ui.style_mut().visuals.widgets.inactive = ui.style().visuals.widgets.open;
+    }
+    let shown = button.right_text(right).truncate().atom_ui(ui);
+    ui.style_mut().visuals.widgets.inactive = inactive;
+    SubMenu::new().show(ui, &shown.response, submenu);
+
+    let mut clicked = None;
+    if let Some(enabled) = moves {
+        for (((to, arrow, _, help), slot), enabled) in ROW_MOVES.into_iter().zip(slots).zip(enabled)
+        {
+            let Some(rect) = shown.rect(slot) else {
+                continue;
+            };
+            let rect = egui::Rect::from_x_y_ranges(rect.x_range(), shown.response.rect.y_range());
+            // Added after the row's button, so on top of it: a click here doesn't reach the row.
+            let sense = if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let button = ui.interact(rect, shown.response.id.with(arrow), sense);
+            let color = if enabled {
+                let visuals = ui.style().interact(&button);
+                if button.hovered() {
+                    ui.painter()
+                        .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+                }
+                visuals.text_color()
+            } else {
+                ui.visuals().weak_text_color().gamma_multiply(0.5)
+            };
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                arrow,
+                egui::TextStyle::Button.resolve(ui.style()),
+                color,
+            );
+            if button.on_hover_text(help).clicked() {
+                clicked = Some(to);
+            }
+        }
+    }
+    (shown.response, clicked)
+}
+
 impl MapTab<'_> {
     /// Shows the menu of `menu_tile` while it is open.
     pub(super) fn tile_menu(
@@ -88,7 +186,7 @@ impl MapTab<'_> {
             ui.close();
             return;
         };
-        let count = tile.prefabs.len();
+        let order = menu_order(&tile.prefabs);
         ui.set_max_width(MENU_WIDTH);
         ui.add_enabled(
             false,
@@ -141,7 +239,9 @@ impl MapTab<'_> {
         self.focus_buttons(ui);
         ui.separator();
         let icon_size = ui.text_style_height(&egui::TextStyle::Button);
-        for index in 0..count {
+        // Made after the rows are drawn, so they all show the tile as it was.
+        let mut moved = None;
+        for index in order {
             let Some(atom) = AtomRef::at(self.doc.map(), coord, index) else {
                 break;
             };
@@ -153,11 +253,19 @@ impl MapTab<'_> {
                 .map(str::to_owned)
                 .unwrap_or_default();
             let full = format!("{name} [{}]", atom.prefab.path);
-            // What is left beside the button's padding, icon and submenu arrow.
+            let moves = (atom_kind(&atom.prefab.path) == AtomKind::Movable).then(|| {
+                let tile = self.doc.map().grid().get(coord);
+                let prefabs = tile.map_or(&[][..], |t| &t.prefabs);
+                ROW_MOVES.map(|(to, ..)| can_move(prefabs, index, to))
+            });
+            // What is left beside the button's padding, icon, submenu arrow and move buttons.
             let spacing = ui.spacing();
-            let room = MENU_WIDTH
+            let mut room = MENU_WIDTH
                 - 2.0 * spacing.button_padding.x
                 - 2.0 * (icon_size + spacing.icon_spacing);
+            if moves.is_some() {
+                room -= 2.0 * (MOVE_WIDTH + spacing.icon_spacing);
+            }
             let label = elide_label(&name, &atom.prefab.path, |text| {
                 text_width(ui, text) <= room
             });
@@ -166,18 +274,19 @@ impl MapTab<'_> {
             let icon = env.icon_of(ui.ctx(), look, icon_size);
             let submenu = |ui: &mut egui::Ui| self.atom_menu(ui, env, edit, &atom, output);
             // A name too long even beside the shortest path is cut off at the end.
-            let response = ui
-                .scope(|ui| {
-                    ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                    match icon {
-                        Some(icon) => ui.menu_image_text_button(icon, label, submenu).response,
-                        None => ui.menu_button(label, submenu).response,
-                    }
-                })
-                .inner;
+            let (response, clicked) = atom_row(ui, icon, label, moves, submenu);
             if shortened {
                 response.on_hover_text(full);
             }
+            if let Some(to) = clicked {
+                moved = Some((atom, to));
+            }
+        }
+        if let Some((atom, to)) = moved {
+            let name = ROW_MOVES.iter().find(|m| m.0 == to).map_or("Move", |m| m.2);
+            let result = edit_atom(self.doc, &atom, name, false, |p, i| move_atom(p, i, to));
+            output.error = output.error.take().or(edit_error(result));
+            ui.ctx().request_repaint();
         }
     }
 
@@ -447,7 +556,89 @@ impl MapTab<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::elide_label;
+    use eframe::egui::{self, Event, PointerButton, Pos2, Rect};
+    use sleepydmm_core::tile_edit::MoveTo;
+
+    use super::{atom_row, elide_label};
+
+    /// What one frame of a menu with a single movable row (it can only move up) showed.
+    #[derive(Default)]
+    struct Frame {
+        row: Option<egui::Response>,
+        clicked: Option<MoveTo>,
+        submenu: bool,
+        closing: bool,
+    }
+
+    fn frame(ctx: &egui::Context, events: Vec<Event>) -> Frame {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = Frame::default();
+        let output = ctx.run_ui(input, |ui| {
+            let anchor = ui.button("anchor");
+            let shown = egui::Popup::menu(&anchor)
+                .open(true)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_min_width(200.0);
+                    let mut submenu = false;
+                    let (row, clicked) =
+                        atom_row(ui, None, "cup".into(), Some([true, false]), |ui| {
+                            submenu = true;
+                            ui.label("inside");
+                        });
+                    (row, clicked, submenu)
+                });
+            if let Some(shown) = shown {
+                out.closing = shown.response.should_close();
+                let (row, clicked, submenu) = shown.inner;
+                (out.row, out.clicked, out.submenu) = (Some(row), clicked, submenu);
+            }
+        });
+        output.drop_without_applying_deltas();
+        out
+    }
+
+    fn click(ctx: &egui::Context, pos: Pos2) -> Frame {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, vec![Event::PointerMoved(pos)]);
+        frame(ctx, vec![button(true)]);
+        frame(ctx, vec![button(false)])
+    }
+
+    #[test]
+    fn move_buttons_click_without_closing_the_menu() {
+        let ctx = egui::Context::default();
+        frame(&ctx, vec![]);
+        let row = frame(&ctx, vec![]).row.expect("the menu is shown");
+        let button = |arrow: &str| {
+            let response = ctx.read_response(row.id.with(arrow));
+            response.expect("the row has the button").rect
+        };
+        let (up, down) = (button("⏶"), button("⏷"));
+        assert!(row.rect.contains_rect(up) && row.rect.contains_rect(down));
+        assert!(up.right() <= down.left());
+
+        let after = click(&ctx, up.center());
+        assert_eq!(after.clicked, Some(MoveTo::Up));
+        assert!(!after.closing);
+        // The atom can't move down.
+        let after = click(&ctx, down.center());
+        assert_eq!(after.clicked, None);
+        assert!(!after.closing);
+        // The rest of the row opens the submenu.
+        let after = click(&ctx, row.rect.left_center() + egui::vec2(10.0, 0.0));
+        assert_eq!(after.clicked, None);
+        assert!(after.submenu);
+    }
 
     fn elide(path: &str, max: usize) -> String {
         elide_label("cup", path, |text| text.chars().count() <= max)

@@ -256,8 +256,11 @@ are added with the features that use them.
   instead, from where Shift went down. It picks the atom.
 - Tile menu (right click): coordinates, undo/redo, the
   clipboard actions, then every atom of the tile, hidden ones included, with its icon, `name` and
-  path. The menu's width is capped: long paths lose middle segments (`/obj/…/green/dark`), and hovering
-  shows the whole label. Per atom: quick edit (Nudge X/Y for movables, a dir slider over the icon state's
+  path. Objs and mobs are listed topmost first (`menu_order`: the reverse of file order), then
+  the turf and area; each obj and mob row has ▲▼ buttons that move it one place and leave the
+  menu open (`can_move` greys out the ones that would change nothing). The menu's width is
+  capped: long paths lose middle segments (`/obj/…/green/dark`), and hovering shows the whole
+  label. Per atom: quick edit (Nudge X/Y for movables, a dir slider over the icon state's
   directions; dragging edits live and makes one undo step on release), Move to Top / Up / Down /
   to Bottom among the tile's objs and mobs, Select (pick), Delete, Replace, Reset to Default. `tools::edit_atom`
   applies these. Quick edit is always shown and nudges `pixel_x/y`.
@@ -740,16 +743,16 @@ map aren't rewritten.
   values (named colours, matrices) are text only
 - [x] `pixel_x`, `pixel_y`: drag to change, one undo step per drag
 
-#### Stage 9c — atom order in a tile
+#### Stage 9c — atom order in a tile (done)
 The order of a tile's atoms in the file is their draw order within a plane and layer, and their
 spawn order in game. Only that order is edited, never `layer`. Move Up/Down exist in each atom's
 submenu; this makes them quick.
-- [ ] ▲▼ buttons on each obj and mob row of the tile menu, left of the submenu arrow; the menu stays
+- [x] ▲▼ buttons on each obj and mob row of the tile menu, left of the submenu arrow; the menu stays
   open. Turfs and areas have none, and nothing moves below them
-- [ ] The menu lists objs and mobs topmost first (the reverse of file order), then the turf and
+- [x] The menu lists objs and mobs topmost first (the reverse of file order), then the turf and
   area, so ▲ moves a row up and draws it over the one it passes
-- [ ] egui's `SubMenu` can be attached to a custom row. If that doesn't work well, a tile panel
-  beside Prefabs and Search instead
+- [x] The rows are egui `SubMenu`s on a button of our own, which says where the ▲▼ go; no tile
+  panel was needed
 
 #### Stage 9d — place with direction
 - [ ] In Add (not Fill), the mouse's position in the tile picks the `dir`: with a 4-dir icon state

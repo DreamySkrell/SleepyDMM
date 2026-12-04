@@ -222,6 +222,22 @@ pub fn move_atom(prefabs: &[Prefab], index: usize, to: MoveTo) -> Vec<Prefab> {
     out
 }
 
+/// Whether [`move_atom`] would change the tile.
+pub fn can_move(prefabs: &[Prefab], index: usize, to: MoveTo) -> bool {
+    move_atom(prefabs, index, to) != prefabs
+}
+
+/// The indexes of a tile's atoms in the order the tile menu lists them: objs and mobs topmost
+/// first (the reverse of map order, so one moved [`MoveTo::Up`] goes up the list), then the turfs
+/// and areas in map order.
+pub fn menu_order(prefabs: &[Prefab]) -> Vec<usize> {
+    let movable = |i: &usize| atom_kind(&prefabs[*i].path) == AtomKind::Movable;
+    let all = 0..prefabs.len();
+    let mut order: Vec<usize> = all.clone().rev().filter(movable).collect();
+    order.extend(all.filter(|i| !movable(i)));
+    order
+}
+
 /// Drops every instance var of the atom at `index` (StrongDMM's "Reset to Default").
 pub fn reset_atom(prefabs: &[Prefab], index: usize) -> Vec<Prefab> {
     let mut out = prefabs.to_vec();
@@ -536,6 +552,35 @@ mod tests {
         // Turfs and areas don't move, nor does anything out of range.
         assert_eq!(move_atom(&tile, 3, MoveTo::Down), tile);
         assert_eq!(move_atom(&tile, 9, MoveTo::Up), tile);
+    }
+
+    #[test]
+    fn can_move_says_whether_the_tile_would_change() {
+        let tile = prefabs(&["/obj/a", "/obj/a", "/obj/b", "/turf/floor", "/area/hall"]);
+        assert!(can_move(&tile, 1, MoveTo::Up));
+        assert!(can_move(&tile, 2, MoveTo::Down));
+        // At the end of the movables.
+        assert!(!can_move(&tile, 2, MoveTo::Up));
+        assert!(!can_move(&tile, 0, MoveTo::Down));
+        // Swapping two copies changes nothing.
+        assert!(!can_move(&tile, 0, MoveTo::Up));
+        assert!(!can_move(&tile, 3, MoveTo::Up));
+        assert!(!can_move(&tile, 9, MoveTo::Up));
+    }
+
+    #[test]
+    fn menu_lists_movables_topmost_first() {
+        let tile = prefabs(&[
+            "/obj/a",
+            "/mob/m",
+            "/obj/b",
+            "/turf/a",
+            "/turf/b",
+            "/area/hall",
+        ]);
+        assert_eq!(menu_order(&tile), [2, 1, 0, 3, 4, 5]);
+        assert_eq!(menu_order(&prefabs(&["/turf/a", "/area/hall"])), [0, 1]);
+        assert!(menu_order(&[]).is_empty());
     }
 
     #[test]
