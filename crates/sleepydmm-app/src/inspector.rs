@@ -9,6 +9,7 @@
 use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
 use sleepydmm_core::inspect::{PrefabUse, TypePrefabs, VarRow, prefab_vars, type_prefabs};
 use sleepydmm_core::map::{GridMap, Prefab, format_prefab};
+use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
 
@@ -49,12 +50,79 @@ enum Line {
     Row(usize),
 }
 
+/// A line of the prefabs list.
+enum PrefabLine<'a> {
+    /// The new prefab being made.
+    Staged(&'a Prefab),
+    /// A prefab, and whether it is on the current map.
+    Used(&'a PrefabUse, bool),
+    /// Between the current map's prefabs and the others.
+    Separator,
+}
+
+/// What was chosen in the prefabs list.
+enum PrefabAction {
+    Select(Prefab),
+    New(Prefab),
+    Delete(Prefab),
+    IconStates(Prefab),
+    Dirs(Prefab),
+    CopyType(String),
+}
+
+/// The right-click menu of a prefab, as StrongDMM's.
+fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
+    let mut action = None;
+    let mut item = |ui: &mut egui::Ui, label: &str, hover: &str, chosen: PrefabAction| {
+        if ui.button(label).on_hover_text(hover).clicked() {
+            action = Some(chosen);
+            ui.close();
+        }
+    };
+    item(
+        ui,
+        "New",
+        "Start a new prefab from this one: editing its vars makes it, and leaves the map alone",
+        PrefabAction::New(prefab.clone()),
+    );
+    item(
+        ui,
+        "Delete",
+        "Delete every copy on the current map",
+        PrefabAction::Delete(prefab.clone()),
+    );
+    ui.separator();
+    item(
+        ui,
+        "Generate Icon States",
+        "Add a prefab for each state of its icon",
+        PrefabAction::IconStates(prefab.clone()),
+    );
+    item(
+        ui,
+        "Generate Directions",
+        "Add a prefab for each direction of its icon state",
+        PrefabAction::Dirs(prefab.clone()),
+    );
+    ui.separator();
+    item(
+        ui,
+        "Copy Type",
+        "Copy its type path",
+        PrefabAction::CopyType(prefab.path.clone()),
+    );
+    action
+}
+
 pub struct Inspector {
     prefabs: Option<(PrefabsKey, TypePrefabs)>,
     pub selected_prefab: Option<Prefab>,
     /// Prefabs made in this session that may not be on any map (edited in prefab mode), so the
     /// prefabs list still shows them. Forgotten with the environment.
     extra_prefabs: Vec<Prefab>,
+    /// A copy of a prefab made with "New": prefab-mode edits to it make a new prefab instead of
+    /// changing the copies on the map (StrongDMM's staged prefab).
+    staged: Option<Prefab>,
     /// The picked atom and the id of the tab it is on.
     instance: Option<(u64, AtomRef)>,
     mode: Mode,
@@ -86,6 +154,7 @@ impl Default for Inspector {
             prefabs: None,
             selected_prefab: None,
             extra_prefabs: Vec::new(),
+            staged: None,
             instance: None,
             mode: Mode::Prefab,
             vars: None,
@@ -117,6 +186,7 @@ impl Inspector {
     /// Edits the atom Pick picked on the tab `tab` (instance mode), selecting its prefab.
     pub fn pick(&mut self, tab: u64, atom: AtomRef) {
         self.selected_prefab = Some(atom.prefab.clone());
+        self.staged = None;
         self.instance = Some((tab, atom));
         self.mode = Mode::Instance;
         self.editing = None;
@@ -126,6 +196,7 @@ impl Inspector {
     /// Selects a prefab to place and edit (prefab mode).
     fn select_prefab(&mut self, prefab: Prefab) {
         self.selected_prefab = Some(prefab);
+        self.staged = None;
         self.instance = None;
         self.mode = Mode::Prefab;
         self.editing = None;
@@ -158,21 +229,22 @@ impl Inspector {
         }
     }
 
+    /// The prefabs panel. Returns an error to report, if an edit from its menu failed.
     pub fn show_prefabs(
         &mut self,
         ui: &mut egui::Ui,
         env: &mut EnvState,
-        tabs: &[MapTab],
+        tabs: &mut [MapTab],
         active: usize,
         selected_type: Option<&str>,
         scale: f32,
-    ) {
+    ) -> Option<String> {
         ui.strong("Prefabs");
         ui.separator();
         let Some(path) = selected_type else {
             self.selected_prefab = None;
             ui.weak("Select a type in the environment tree.");
-            return;
+            return None;
         };
         if self
             .selected_prefab
@@ -200,71 +272,152 @@ impl Inspector {
             let found = type_prefabs(&maps, current, path, &self.extra_prefabs);
             self.prefabs = Some((key, found));
         }
-        let Some((_, found)) = &self.prefabs else {
-            return;
-        };
-        // The current map's prefabs, a line, then the rest.
-        let mut lines: Vec<Option<(&PrefabUse, bool)>> =
-            found.here.iter().map(|p| Some((p, true))).collect();
+        let (_, found) = self.prefabs.clone()?;
+        // A new prefab being made, the current map's prefabs, a line, then the rest.
+        let mut lines: Vec<PrefabLine> = Vec::new();
+        if let Some(staged) = &self.staged {
+            lines.push(PrefabLine::Staged(staged));
+        }
+        lines.extend(found.here.iter().map(|p| PrefabLine::Used(p, true)));
         if !found.elsewhere.is_empty() {
-            lines.push(None);
-            lines.extend(found.elsewhere.iter().map(|p| Some((p, false))));
+            lines.push(PrefabLine::Separator);
+            lines.extend(found.elsewhere.iter().map(|p| PrefabLine::Used(p, false)));
         }
         let icon = ICON * scale;
         let row_height = ui.spacing().interact_size.y.max(icon + 2.0);
-        let mut clicked = None;
+        let mut action = None;
         egui::ScrollArea::both()
             .id_salt("prefabs")
             .auto_shrink(false)
             .show_rows(ui, row_height, lines.len(), |ui, range| {
                 for line in &lines[range] {
-                    let Some((used, here)) = line else {
-                        ui.add_sized(
-                            vec2(ui.available_width(), row_height),
-                            egui::Separator::default(),
-                        )
-                        .on_hover_text("Below: prefabs not on the current map");
-                        continue;
+                    let (prefab, text, hover, selected) = match line {
+                        PrefabLine::Separator => {
+                            ui.add_sized(
+                                vec2(ui.available_width(), row_height),
+                                egui::Separator::default(),
+                            )
+                            .on_hover_text("Below: prefabs not on the current map");
+                            continue;
+                        }
+                        PrefabLine::Staged(prefab) => (
+                            *prefab,
+                            RichText::new(format!("[new] {}", format_prefab(prefab))).italics(),
+                            "A new prefab: edit its vars to make it".to_owned(),
+                            true,
+                        ),
+                        PrefabLine::Used(used, here) => {
+                            let (count, hover) = if *here {
+                                (
+                                    used.here,
+                                    format!(
+                                        "{} on this map, {} in all open maps",
+                                        used.here, used.total
+                                    ),
+                                )
+                            } else if used.total > 0 {
+                                (used.total, format!("{} on other open maps", used.total))
+                            } else {
+                                (0, "Not on any open map".to_owned())
+                            };
+                            let mut text =
+                                RichText::new(format!("{}  ×{count}", format_prefab(&used.prefab)));
+                            if !here {
+                                text = text.weak();
+                            }
+                            let selected = self.staged.is_none()
+                                && self.selected_prefab.as_ref() == Some(&used.prefab);
+                            (&used.prefab, text, hover, selected)
+                        }
                     };
                     ui.horizontal(|ui| {
-                        let look = env.looks.look(&env.env, &used.prefab);
+                        let look = env.looks.look(&env.env, prefab);
                         match env.icon_of(ui.ctx(), look, icon) {
                             Some(image) => {
                                 ui.add(image);
                             }
                             None => ui.add_space(icon),
                         }
-                        let selected = self.selected_prefab.as_ref() == Some(&used.prefab);
-                        let (count, hover) = if *here {
-                            (
-                                used.here,
-                                format!(
-                                    "{} on this map, {} in all open maps",
-                                    used.here, used.total
-                                ),
-                            )
-                        } else if used.total > 0 {
-                            (used.total, format!("{} on other open maps", used.total))
-                        } else {
-                            (0, "Not on any open map".to_owned())
-                        };
-                        let mut text =
-                            RichText::new(format!("{}  ×{count}", format_prefab(&used.prefab)));
-                        if !here {
-                            text = text.weak();
+                        let response = ui.selectable_label(selected, text).on_hover_text(hover);
+                        if response.clicked() {
+                            action = Some(PrefabAction::Select(prefab.clone()));
                         }
-                        if ui
-                            .selectable_label(selected, text)
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
-                            clicked = Some(used.prefab.clone());
-                        }
+                        response.context_menu(|ui| {
+                            if let Some(chosen) = prefab_menu(ui, prefab) {
+                                action = Some(chosen);
+                            }
+                        });
                     });
                 }
             });
-        if let Some(prefab) = clicked {
-            self.select_prefab(prefab);
+        let action = action?;
+        self.prefab_action(ui.ctx(), env, tabs.get_mut(active), action)
+    }
+
+    /// Does what was chosen in the prefabs list. Returns an error to report, if an edit failed.
+    fn prefab_action(
+        &mut self,
+        ctx: &egui::Context,
+        env: &mut EnvState,
+        tab: Option<&mut MapTab>,
+        action: PrefabAction,
+    ) -> Option<String> {
+        match action {
+            PrefabAction::Select(prefab) => self.select_prefab(prefab),
+            PrefabAction::New(prefab) => {
+                self.select_prefab(prefab.clone());
+                self.staged = Some(prefab);
+            }
+            PrefabAction::Delete(prefab) => {
+                self.extra_prefabs.retain(|p| *p != prefab);
+                if self.selected_prefab.as_ref() == Some(&prefab) {
+                    self.select_prefab(Prefab::from_path(&prefab.path));
+                }
+                if let Some(tab) = tab {
+                    tab.tools.end_stroke(&mut tab.doc);
+                    let tx = delete_prefab(tab.doc.map(), &prefab, &env.defaults);
+                    if !tx.is_empty() {
+                        let result = tab.doc.apply("Delete Instances", tx);
+                        return tab.changed(result);
+                    }
+                }
+            }
+            PrefabAction::IconStates(prefab) => {
+                let vars = env.env.render_vars(&prefab);
+                let states = vars
+                    .icon
+                    .as_deref()
+                    .and_then(|icon| env.looks.sprites_mut().icons().state_names(icon))
+                    .unwrap_or_default();
+                let made = icon_state_variants(&env.env, &prefab, &states);
+                self.add_extras(made);
+            }
+            PrefabAction::Dirs(prefab) => {
+                let vars = env.env.render_vars(&prefab);
+                let dirs = vars
+                    .icon
+                    .as_deref()
+                    .and_then(|icon| {
+                        env.looks
+                            .sprites_mut()
+                            .icons()
+                            .state_dirs(icon, &vars.icon_state)
+                    })
+                    .unwrap_or(1);
+                let made = dir_variants(&env.env, &prefab, dirs);
+                self.add_extras(made);
+            }
+            PrefabAction::CopyType(path) => ctx.copy_text(path),
+        }
+        None
+    }
+
+    /// Lists prefabs made in the editor, unless they are plain types or listed already.
+    fn add_extras(&mut self, prefabs: impl IntoIterator<Item = Prefab>) {
+        for prefab in prefabs {
+            if !prefab.vars.is_empty() && !self.extra_prefabs.contains(&prefab) {
+                self.extra_prefabs.push(prefab);
+            }
         }
     }
 
@@ -615,16 +768,16 @@ impl Inspector {
             }
             (Mode::Instance, ..) => None,
             (Mode::Prefab, _, tab) => {
-                if let Some(tab) = tab {
+                if self.staged.take().is_some() {
+                    // A new prefab: the map's copies of the one it came from stay.
+                } else if let Some(tab) = tab {
                     tab.tools.end_stroke(&mut tab.doc);
                     let result = edit_prefab(&mut tab.doc, prefab, &new, "Replace Prefab");
                     if let Some(error) = tab.changed(result) {
                         return Some(error);
                     }
                 }
-                if !new.vars.is_empty() && !self.extra_prefabs.contains(&new) {
-                    self.extra_prefabs.push(new.clone());
-                }
+                self.add_extras([new.clone()]);
                 self.selected_prefab = Some(new);
                 None
             }

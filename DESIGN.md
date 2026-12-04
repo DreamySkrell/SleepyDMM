@@ -269,6 +269,11 @@ that use them.
   or another tab is current, the panel drops back to prefab mode, as StrongDMM's `Sync`.
 - Prefabs made in the editor that no map uses yet (edited in prefab mode, generated) are kept for
   the session, so the prefabs list still shows them; StrongDMM keeps them in its prefab storage.
+- Prefabs menu (`prefabs`, StrongDMM's `cpprefabs/menu.go`): New starts a copy whose prefab-mode
+  edits make a new prefab and leave the map alone (StrongDMM's staged prefab); Delete removes every
+  copy from the current map (`delete_prefab`, defaults put back for turfs and areas); Generate Icon
+  States and Generate Directions add a prefab per state of the icon (movement states left out) or
+  per direction of the state (4 or 8), except the one it has; Copy Type.
 
 ### Map diff
 

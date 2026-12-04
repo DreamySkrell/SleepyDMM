@@ -4,6 +4,7 @@ use sleepydmm_core::Document;
 use sleepydmm_core::env::{Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
+use sleepydmm_core::prefabs::{dir_variants, icon_state_variants};
 use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
@@ -13,6 +14,7 @@ const CODE: &str = r#"
 /obj/lamp
 	name = "lamp"
 	icon = 'icons/missing.dmi'
+	icon_state = "off"
 	layer = 3
 	var/brightness = 4
 	var/tmp/flicker = 0
@@ -324,4 +326,37 @@ fn tile_defaults_come_from_world() {
     );
     assert_eq!(unset.turf, Prefab::from_path("/turf"));
     assert_eq!(unset.area, Prefab::from_path("/area"));
+}
+
+#[test]
+fn generated_prefabs() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let lamp = Prefab::from_path("/obj/lamp");
+    let states = ["on".to_owned(), "off".to_owned(), "".to_owned()];
+
+    // The type's own state ("off") is the lamp itself, so it is left out.
+    assert_eq!(
+        icon_state_variants(env, &lamp, &states),
+        vec![
+            lamp_with("icon_state", Constant::string("on")),
+            lamp_with("icon_state", Constant::string("")),
+        ]
+    );
+    // From the "on" lamp, "off" is the plain lamp.
+    let on = lamp_with("icon_state", Constant::string("on"));
+    assert_eq!(
+        icon_state_variants(env, &on, &states),
+        vec![lamp.clone(), lamp_with("icon_state", Constant::string(""))]
+    );
+
+    let dir = |d: f32| lamp_with("dir", Constant::Float(d));
+    // Facing south, the default.
+    assert_eq!(
+        dir_variants(env, &lamp, 4),
+        vec![dir(1.0), dir(4.0), dir(8.0)]
+    );
+    assert_eq!(dir_variants(env, &dir(1.0), 8).len(), 7);
+    assert!(dir_variants(env, &dir(1.0), 8).contains(&lamp));
+    assert!(dir_variants(env, &lamp, 1).is_empty());
 }

@@ -99,6 +99,19 @@ impl IconCache {
         Some(dir_count(state))
     }
 
+    /// The names of the icon's states, in file order, each once; movement states are left out.
+    /// Empty for a plain PNG, `None` if the icon can't be read.
+    pub fn state_names(&mut self, icon: &str) -> Option<Vec<String>> {
+        let id = self.load(icon)?;
+        let mut names: Vec<String> = Vec::new();
+        for state in &self.get(id).metadata.states {
+            if !state.movement && !names.contains(&state.name) {
+                names.push(state.name.clone());
+            }
+        }
+        Some(names)
+    }
+
     /// The pixel rectangle `(x, y, width, height)` of a sprite in its icon's sheet.
     pub fn rect(&self, sprite: Sprite) -> (u32, u32, u32, u32) {
         self.get(sprite.icon).rect_of_index(sprite.frame)

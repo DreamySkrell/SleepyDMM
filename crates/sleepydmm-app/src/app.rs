@@ -1047,14 +1047,15 @@ impl eframe::App for SleepyApp {
                         .default_size(half)
                         .show(ui, |ui| {
                             scaled_panel_contents(ui, &mut self.prefabs_text, |ui, scale| {
-                                self.inspector.show_prefabs(
+                                let error = self.inspector.show_prefabs(
                                     ui,
                                     env,
-                                    &self.tabs,
+                                    &mut self.tabs,
                                     self.active,
                                     self.selected_type.as_deref(),
                                     scale,
                                 );
+                                self.errors.extend(error);
                             })
                         });
                     egui::CentralPanel::default_margins().show(ui, |ui| {

@@ -313,6 +313,16 @@ fn frame_selection() {
     );
     assert_eq!(icons.state_dirs("icons/plain.png", "x"), Some(1));
     assert_eq!(icons.state_dirs("icons/nope.dmi", ""), None);
+
+    assert_eq!(
+        icons.state_names("icons/test.dmi").unwrap(),
+        ["floor", "pipe", ""]
+    );
+    assert_eq!(
+        icons.state_names("icons/plain.png").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(icons.state_names("icons/nope.dmi"), None);
 }
 
 #[test]
