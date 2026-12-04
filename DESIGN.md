@@ -331,18 +331,22 @@ by hand in the running app** nor re-benchmarked on Horizon. Tick each item once 
 ### Stage 4 — editing at StrongDMM parity
 - [ ] Tools: add, fill, select, pick, delete, replace
 - [ ] Right-click tile menu (per-atom actions, turf/area passthrough)
-- [ ] Variables panel: instance vs prefab editing
+- [ ] Variables panel: instance vs prefab editing, variable visibility options (Show modified only, Show types, Show pins, Show tmp, const, and static)
 - [ ] StrongDMM's "sanitize variables" on save (optional; drops vars equal to the type default)
 - [ ] Prefabs panel, search (and search-and-replace)
 - [ ] Copy/cut/paste/delete, move selection
 - [ ] New map, resize map, save
+- [ ] Space to pan the view
 
 ### Stage 5 — polish
 - [ ] Hotkeys, preferences, recent environments and maps
 - [ ] Remaining StrongDMM features found by going through its source
 
 ### Stage 6 — beyond StrongDMM
-- [ ] Select a non-rectangular room (flood fill bounded by walls)
+- [ ] Select a non-rectangular room (flood fill bounded by walls, windows, doors)
+- [ ] Replace base type
+- [ ] Select-in-selection
+- [ ] Right-click to open an atom's location in code
 - [ ] Auto floor decals on room edges
 - [ ] Mapmanip preview, and editing submaps
 - [ ] Map diff against a PR or branch
