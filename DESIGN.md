@@ -401,6 +401,10 @@ them.
   straight pipe, which a later run can connect beyond; with none it stays and is reported. On
   Aurora's maps, 28 existing 4-ways are not connected on all sides and would be rewritten by a
   whole-map run.
+- A marker's pipe takes the place of its family's other pipes on the tile (either variant, further
+  markers included) whose sides it covers: typically the straight pipe a 4-way was dropped on to
+  branch off. One that shares some sides but has others too stays and is reported, as removing it
+  could lose a branch. Tiles without a marker are left alone.
 - Cables: a cable's ends are its `icon_state` (`"d1-d2"`), and cables belong together if their
   `color` vars match. The new types are found by `icon_state` among those beside the marker's
   (`green/straight/...` beside `green/autowire`), so no naming scheme is built in. A cable the
@@ -838,6 +842,7 @@ gets a dedicated autopipe helper type, support it too.
 - [x] Improvements over the originals: connections as in game (universal adapters, pumps, valves,
   every vent...), all pipe families and both variants, markers on the map edge, type defaults
 - [x] Tools menu: on the selection or the whole map; the selection runs in the tile menu too
+- [x] Pipes a marker's result makes redundant are removed
 - [x] Focus on Selection greyed out for a single tile
 - [x] CLI `autopipe` and `autowire`
 

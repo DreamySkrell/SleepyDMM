@@ -100,6 +100,9 @@ shape = "segment"
 types = ["/obj/atmos/pipe/manifold"]
 shape = "manifold"
 [[autopipe.ports]]
+types = ["/obj/atmos/pipe/manifold4w"]
+shape = "all"
+[[autopipe.ports]]
 types = ["/obj/atmos/vent", "/obj/atmos/scrubber"]
 shape = "forward"
 [[autopipe.ports]]
@@ -412,6 +415,82 @@ fn marker_vars_are_kept() {
     let new = applied(map, outcome, 2, 2).remove(0);
     assert_eq!(new.path, SIMPLE);
     assert_eq!(new.vars.get("name"), Some(&Constant::string("main")));
+}
+
+/// The user's flow: a marker dropped on a straight pipe to branch off to a vent. The straight
+/// pipe under it goes.
+#[test]
+fn pipes_the_result_covers_are_removed() {
+    let f = fixture();
+    let red = "/obj/atmos/pipe/simple/hidden/red";
+    let vent = with_dir("/obj/atmos/vent", 8);
+    let mut atoms = markers("ns");
+    atoms.extend([
+        (3, 2, vent),
+        (2, 2, prefab(SIMPLE)),
+        (2, 2, prefab(MARKER)),
+        (2, 2, prefab(MARKER)),
+        (2, 2, prefab(red)),
+        (2, 2, prefab("/obj/meter")),
+    ]);
+    let map = map(&atoms);
+    let view = View {
+        tiles: Some(Selection::rect(Coord3::new(2, 2, 1), Coord3::new(2, 2, 1))),
+        ..View::default()
+    };
+    let outcome = pipes(&f, &map, &view);
+    assert_eq!((outcome.replaced, outcome.removed), (1, 2));
+    assert!(outcome.unresolved.is_empty());
+    // Other families and other atoms stay.
+    assert_eq!(
+        applied(map, outcome, 2, 2),
+        [with_dir(MANIFOLD, 8), prefab(red), prefab("/obj/meter")]
+    );
+}
+
+#[test]
+fn a_four_way_that_stays_covers_every_pipe_of_its_family() {
+    let f = fixture();
+    let mut atoms = markers("nsew");
+    atoms.extend([(2, 2, with_dir(SIMPLE, 5)), (2, 2, prefab(MARKER))]);
+    let map = map(&atoms);
+    let view = View {
+        tiles: Some(Selection::rect(Coord3::new(2, 2, 1), Coord3::new(2, 2, 1))),
+        ..View::default()
+    };
+    let outcome = pipes(&f, &map, &view);
+    assert_eq!((outcome.replaced, outcome.removed), (0, 1));
+    assert_eq!(applied(map, outcome, 2, 2), [prefab(MARKER)]);
+}
+
+#[test]
+fn a_pipe_the_result_covers_only_partly_is_reported() {
+    let f = fixture();
+    // The marker only connects north and south; the bend under it also goes east.
+    let mut atoms = markers("ns");
+    atoms.extend([(2, 2, with_dir(SIMPLE, 5)), (2, 2, prefab(MARKER))]);
+    let map = map(&atoms);
+    let view = View {
+        tiles: Some(Selection::rect(Coord3::new(2, 2, 1), Coord3::new(2, 2, 1))),
+        ..View::default()
+    };
+    let outcome = pipes(&f, &map, &view);
+    assert_eq!((outcome.replaced, outcome.removed), (1, 0));
+    assert_eq!(outcome.unresolved[0].problem, Problem::Overlap);
+    assert_eq!(
+        applied(map, outcome, 2, 2),
+        [with_dir(SIMPLE, 5), prefab(SIMPLE)]
+    );
+}
+
+#[test]
+fn nothing_is_removed_without_a_marker_that_resolves() {
+    let f = fixture();
+    // Two identical pipes and no marker; then a marker with nothing around.
+    for second in [SIMPLE, MARKER] {
+        let map = map(&[(2, 2, prefab(SIMPLE)), (2, 2, prefab(second))]);
+        assert!(pipes(&f, &map, &View::default()).transaction.is_empty());
+    }
 }
 
 /// The cables a marker in the middle becomes, with markers on these sides.

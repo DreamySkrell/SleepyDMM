@@ -105,13 +105,16 @@ impl Report {
             .show(ctx, |ui| {
                 let outcome = &self.outcome;
                 ui.label(format!("Replaced: {}", outcome.replaced));
+                if outcome.removed > 0 {
+                    ui.label(format!("Removed as redundant: {}", outcome.removed));
+                }
                 if outcome.hidden > 0 {
                     ui.label(format!("Left alone because hidden: {}", outcome.hidden));
                 }
                 if outcome.unresolved.is_empty() {
                     return;
                 }
-                ui.label(format!("Could not replace: {}", outcome.unresolved.len()));
+                ui.label(format!("To check: {}", outcome.unresolved.len()));
                 let height = ui.text_style_height(&egui::TextStyle::Body);
                 egui::ScrollArea::vertical().max_height(240.0).show_rows(
                     ui,

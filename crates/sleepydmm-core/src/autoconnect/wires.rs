@@ -90,50 +90,59 @@ fn cable_type(env: &Environment, base: TypeId, wanted: (u8, u8)) -> Option<&str>
 
 /// Replaces the markers in scope with the cables their neighbours call for.
 pub fn autowire(map: &GridMap, env: &Environment, config: &Autowire, scope: &Scope) -> Outcome {
-    let judge = |coord: Coord3, tile: &[Prefab], marker: &Prefab| {
-        let sides = connected_sides(map, coord, |prefabs, side| {
-            prefabs.iter().any(|other| {
-                is_cable(config, other)
-                    && same_color(env, marker, other)
-                    && (is_marker(env, config, other)
-                        || ends(env, other).is_some_and(|(a, b)| a == side || b == side))
-            })
-        });
-        if sides == 0 {
-            return Fate::Unresolved(Problem::Unconnected);
-        }
-        // The cable types are beside the marker's, e.g. `green/straight/...` by `green/autowire`.
-        let parent = marker
-            .path
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| parent);
-        let Some(base) = env.find(parent) else {
-            return Fate::Unresolved(Problem::MissingType(parent.to_owned()));
-        };
-        let mut new = Vec::new();
-        for wanted in segments(sides) {
-            // A cable that is there already isn't laid twice.
-            let there = tile.iter().any(|other| {
-                is_cable(config, other)
-                    && same_color(env, marker, other)
-                    && ends(env, other) == Some(wanted)
+    run(
+        map,
+        scope,
+        |coord: Coord3, tile: &[Prefab], index: usize| {
+            let marker = &tile[index];
+            if !is_marker(env, config, marker) {
+                return Fate::Keep;
+            }
+            let sides = connected_sides(map, coord, |prefabs, side| {
+                prefabs.iter().any(|other| {
+                    is_cable(config, other)
+                        && same_color(env, marker, other)
+                        && (is_marker(env, config, other)
+                            || ends(env, other).is_some_and(|(a, b)| a == side || b == side))
+                })
             });
-            if there {
-                continue;
+            if sides == 0 {
+                return Fate::Unresolved(Problem::Unconnected);
             }
-            let Some(path) = cable_type(env, base, wanted) else {
-                let (a, b) = wanted;
-                return Fate::Unresolved(Problem::MissingType(format!("{parent} cable {a}-{b}")));
+            // The cable types are beside the marker's, e.g. `green/straight/...` by `green/autowire`.
+            let parent = marker
+                .path
+                .rsplit_once('/')
+                .map_or("", |(parent, _)| parent);
+            let Some(base) = env.find(parent) else {
+                return Fate::Unresolved(Problem::MissingType(parent.to_owned()));
             };
-            let mut cable = marker.clone();
-            cable.path = path.to_owned();
-            // The type says where it goes now.
-            for var in ["icon_state", "d1", "d2"] {
-                cable.vars.shift_remove(var);
+            let mut new = Vec::new();
+            for wanted in segments(sides) {
+                // A cable that is there already isn't laid twice.
+                let there = tile.iter().any(|other| {
+                    is_cable(config, other)
+                        && same_color(env, marker, other)
+                        && ends(env, other) == Some(wanted)
+                });
+                if there {
+                    continue;
+                }
+                let Some(path) = cable_type(env, base, wanted) else {
+                    let (a, b) = wanted;
+                    return Fate::Unresolved(Problem::MissingType(format!(
+                        "{parent} cable {a}-{b}"
+                    )));
+                };
+                let mut cable = marker.clone();
+                cable.path = path.to_owned();
+                // The type says where it goes now.
+                for var in ["icon_state", "d1", "d2"] {
+                    cable.vars.shift_remove(var);
+                }
+                new.push(cable);
             }
-            new.push(cable);
-        }
-        Fate::Replace(new)
-    };
-    run(map, scope, |p| is_marker(env, config, p), judge)
+            Fate::Replace(new)
+        },
+    )
 }

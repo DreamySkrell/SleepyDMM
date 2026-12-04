@@ -56,13 +56,16 @@ impl Scope<'_> {
     }
 }
 
-/// Why a marker was left as it was.
+/// Why an atom was left for the mapper to look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
     /// Nothing around it connects to it.
     Unconnected,
     /// The codebase lacks the type it would become.
     MissingType(String),
+    /// A pipe that shares some sides with what a marker beside it on the tile becomes, but has
+    /// others too.
+    Overlap,
 }
 
 impl std::fmt::Display for Problem {
@@ -70,11 +73,13 @@ impl std::fmt::Display for Problem {
         match self {
             Problem::Unconnected => f.write_str("nothing to connect to"),
             Problem::MissingType(what) => write!(f, "the codebase has no {what}"),
+            Problem::Overlap => f.write_str("overlaps the new pipe"),
         }
     }
 }
 
-/// A marker left as it was.
+/// An atom left for the mapper to look at: a marker that couldn't be replaced, or what is in a
+/// replaced one's way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unresolved {
     pub coord: Coord3,
@@ -89,26 +94,28 @@ pub struct Outcome {
     pub transaction: Transaction,
     /// Markers that become something else.
     pub replaced: usize,
+    /// Atoms removed as redundant beside what a marker becomes.
+    pub removed: usize,
     pub unresolved: Vec<Unresolved>,
-    /// Markers in scope left alone because the view hides them.
+    /// Atoms in scope that would be changed or reported, left alone because the view hides them.
     pub hidden: usize,
 }
 
-/// What becomes of a marker.
+/// What becomes of an atom.
 enum Fate {
     /// It is as it should be.
     Keep,
+    /// A marker becomes these.
     Replace(Vec<Prefab>),
+    /// What a marker becomes makes it redundant.
+    Remove,
+    /// It stays, for the mapper to look at.
     Unresolved(Problem),
 }
 
-/// Runs over the tiles in scope, asking `judge` about each atom that `is_marker`.
-fn run(
-    map: &GridMap,
-    scope: &Scope,
-    is_marker: impl Fn(&Prefab) -> bool,
-    judge: impl Fn(Coord3, &[Prefab], &Prefab) -> Fate,
-) -> Outcome {
+/// Runs over the tiles in scope, asking `judge` about each atom, given its tile and place in it.
+/// What it would change or report of an atom the view hides is only counted.
+fn run(map: &GridMap, scope: &Scope, judge: impl Fn(Coord3, &[Prefab], usize) -> Fate) -> Outcome {
     let mut outcome = Outcome::default();
     for (coord, tile) in map.grid().iter() {
         if !scope.covers(coord) {
@@ -116,21 +123,18 @@ fn run(
         }
         let mut prefabs = Vec::with_capacity(tile.prefabs.len());
         for (index, prefab) in tile.prefabs.iter().enumerate() {
-            if !is_marker(prefab) {
-                prefabs.push(prefab.clone());
-                continue;
-            }
-            if !scope.shows(coord, index, &prefab.path) {
+            let mut fate = judge(coord, &tile.prefabs, index);
+            if !matches!(fate, Fate::Keep) && !scope.shows(coord, index, &prefab.path) {
                 outcome.hidden += 1;
-                prefabs.push(prefab.clone());
-                continue;
+                fate = Fate::Keep;
             }
-            match judge(coord, &tile.prefabs, prefab) {
+            match fate {
                 Fate::Keep => prefabs.push(prefab.clone()),
                 Fate::Replace(new) => {
                     outcome.replaced += 1;
                     prefabs.extend(new);
                 }
+                Fate::Remove => outcome.removed += 1,
                 Fate::Unresolved(problem) => {
                     outcome.unresolved.push(Unresolved {
                         coord,

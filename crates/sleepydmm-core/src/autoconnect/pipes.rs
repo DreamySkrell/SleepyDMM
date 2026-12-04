@@ -1,6 +1,7 @@
 //! Autopipe: a 4-way manifold becomes the straight pipe, bend or manifold that joins the sides its
 //! neighbours connect to. With all four it stays; with one it becomes a straight pipe, which a
-//! later run can connect beyond.
+//! later run can connect beyond. Pipes of the marker's family under it that the result covers are
+//! removed.
 
 use sleepydmm_env::{Autopipe, Environment, PortShape, is_subpath};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
@@ -12,7 +13,7 @@ use crate::tile_edit::{set_var, type_default};
 
 const ALL: u8 = NORTH | SOUTH | EAST | WEST;
 
-/// A type of a pipe family.
+/// The family and variant of a pipe type.
 #[derive(Clone, Copy)]
 struct Marker<'a> {
     variant: &'a str,
@@ -26,14 +27,27 @@ fn type_path(shape: &str, marker: Marker) -> String {
     }
 }
 
-/// The family and variant of a 4-way manifold, if `path` is one.
-fn marker<'a>(config: &'a Autopipe, path: &str) -> Option<Marker<'a>> {
-    let rest = path.strip_prefix(&config.manifold4w)?.strip_prefix('/')?;
+/// The family and variant of the pipe of this shape that `path` is, if it is one.
+fn of_shape<'a>(config: &'a Autopipe, shape: &str, path: &str) -> Option<Marker<'a>> {
+    let rest = path.strip_prefix(shape)?.strip_prefix('/')?;
     let (variant, family) = rest.split_once('/').unwrap_or((rest, ""));
     Some(Marker {
         variant: config.variants.iter().find(|v| *v == variant)?,
         family: config.families.iter().find(|f| *f == family)?,
     })
+}
+
+/// The family and variant of a 4-way manifold, if `path` is one.
+fn marker<'a>(config: &'a Autopipe, path: &str) -> Option<Marker<'a>> {
+    of_shape(config, &config.manifold4w, path)
+}
+
+/// The family of a pipe of any shape.
+fn family<'a>(config: &'a Autopipe, path: &str) -> Option<&'a str> {
+    [&config.simple, &config.manifold, &config.manifold4w]
+        .into_iter()
+        .find_map(|shape| of_shape(config, shape, path))
+        .map(|pipe| pipe.family)
 }
 
 fn cardinal(dir: i32) -> u8 {
@@ -136,35 +150,79 @@ fn piece(config: &Autopipe, sides: u8) -> Option<(&str, u8)> {
     })
 }
 
-/// Replaces the markers in scope with the pipes their neighbours call for.
+/// What the marker becomes by what is around it; itself if all four sides connect.
+fn resolve(
+    map: &GridMap,
+    env: &Environment,
+    config: &Autopipe,
+    coord: Coord3,
+    prefab: &Prefab,
+) -> Result<Prefab, Problem> {
+    let found = marker(config, &prefab.path).expect("only markers are resolved");
+    let sides = connected_sides(map, coord, |prefabs, side| {
+        prefabs
+            .iter()
+            .any(|other| joins(env, config, prefab, found.family, other, side))
+    });
+    if sides == 0 {
+        return Err(Problem::Unconnected);
+    }
+    let mut new = prefab.clone();
+    let Some((shape, dir)) = piece(config, sides) else {
+        return Ok(new);
+    };
+    new.path = type_path(shape, found);
+    if env.find(&new.path).is_none() {
+        return Err(Problem::MissingType(new.path));
+    }
+    let default = type_default(env, &new, "dir");
+    set_var(
+        &mut new,
+        "dir",
+        Constant::Float(f32::from(dir)),
+        default.as_ref(),
+    );
+    Ok(new)
+}
+
+/// Replaces the markers in scope with the pipes their neighbours call for, and removes the pipes
+/// they make redundant.
 pub fn autopipe(map: &GridMap, env: &Environment, config: &Autopipe, scope: &Scope) -> Outcome {
-    let judge = |coord: Coord3, _: &[Prefab], prefab: &Prefab| {
-        let found = marker(config, &prefab.path).expect("only markers are judged");
-        let sides = connected_sides(map, coord, |prefabs, side| {
-            prefabs
-                .iter()
-                .any(|other| joins(env, config, prefab, found.family, other, side))
-        });
-        if sides == 0 {
-            return Fate::Unresolved(Problem::Unconnected);
-        }
-        let Some((shape, dir)) = piece(config, sides) else {
+    run(map, scope, |coord, tile, index| {
+        let prefab = &tile[index];
+        let Some(own) = family(config, &prefab.path) else {
             return Fate::Keep;
         };
-        let path = type_path(shape, found);
-        if env.find(&path).is_none() {
-            return Fate::Unresolved(Problem::MissingType(path));
+        let is_marker = marker(config, &prefab.path).is_some();
+        // The marker that decides this family's pipe on the tile: the first one shown that can
+        // be resolved.
+        let owner = tile.iter().enumerate().find_map(|(at, other)| {
+            let found = marker(config, &other.path)?;
+            if found.family != own || !scope.shows(coord, at, &other.path) {
+                return None;
+            }
+            Some((at, resolve(map, env, config, coord, other).ok()?))
+        });
+        match owner {
+            Some((at, new)) if at != index => {
+                if is_marker {
+                    return Fate::Remove;
+                }
+                let (open, covered) = (ports(env, config, prefab), ports(env, config, &new));
+                if open != 0 && open & !covered == 0 {
+                    Fate::Remove
+                } else if open & covered != 0 {
+                    Fate::Unresolved(Problem::Overlap)
+                } else {
+                    Fate::Keep
+                }
+            }
+            _ if is_marker => match resolve(map, env, config, coord, prefab) {
+                Ok(new) if new == *prefab => Fate::Keep,
+                Ok(new) => Fate::Replace(vec![new]),
+                Err(problem) => Fate::Unresolved(problem),
+            },
+            _ => Fate::Keep,
         }
-        let mut new = prefab.clone();
-        new.path = path;
-        let default = type_default(env, &new, "dir");
-        set_var(
-            &mut new,
-            "dir",
-            Constant::Float(f32::from(dir)),
-            default.as_ref(),
-        );
-        Fate::Replace(vec![new])
-    };
-    run(map, scope, |p| marker(config, &p.path).is_some(), judge)
+    })
 }
