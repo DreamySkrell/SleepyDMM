@@ -55,11 +55,13 @@ impl Env {
     fn input<'a>(&'a self, tile: Option<Coord3>, atom: Option<&'a AtomRef>) -> ToolInput<'a> {
         ToolInput {
             tile,
+            world: None,
             atom,
             prefab: self.prefab.as_ref(),
             mods: self.mods,
             visibility: &self.visibility,
             defaults: &self.defaults,
+            env: None,
         }
     }
 }
@@ -324,4 +326,395 @@ fn undo_mid_stroke_ends_it() {
     assert!(!tools.is_active());
     tools.release(&mut doc, env.at(2, 1)).unwrap();
     assert_eq!(doc.map().grid(), before.grid());
+}
+
+/// Undoes back to the last setup step and checks the map is `before`.
+fn undo_to_setup(doc: &mut Document, before: &GridMap) {
+    while doc.undo_name().is_some_and(|name| name != "setup") {
+        doc.undo();
+    }
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+/// Sets a tile of `doc` (z = 1) as a setup step of its own.
+fn put(doc: &mut Document, x: i32, y: i32, paths: &[&str]) {
+    let mut tx = Transaction::new();
+    tx.set_tile(Coord3::new(x, y, 1), prefabs(paths));
+    doc.apply("setup", tx).unwrap();
+}
+
+fn tile(x: i32, y: i32) -> Coord3 {
+    Coord3::new(x, y, 1)
+}
+
+/// Drags the Select tool from one tile to another.
+fn select(tools: &mut ToolState, doc: &mut Document, env: &Env, from: (i32, i32), to: (i32, i32)) {
+    tools.press(doc, env.at(from.0, from.1)).unwrap();
+    tools.drag(doc, env.at(to.0, to.1)).unwrap();
+    tools.release(doc, env.at(to.0, to.1)).unwrap();
+}
+
+#[test]
+fn select_drags_out_a_rectangle_without_editing() {
+    let mut doc = doc();
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    assert_eq!(tools.selection().len(), 1);
+    tools.drag(&mut doc, env.at(2, 3)).unwrap();
+    assert_eq!(tools.selection().len(), 6);
+    tools.release(&mut doc, env.at(2, 3)).unwrap();
+    assert!(!doc.can_undo());
+    assert_eq!(
+        tools.target_tiles(Some(tile(3, 3))).len(),
+        6,
+        "copy and delete act on the selection"
+    );
+    // A new press outside makes a new selection.
+    select(&mut tools, &mut doc, &env, (3, 3), (3, 3));
+    assert_eq!(tools.selection().tiles().collect::<Vec<_>>(), [tile(3, 3)]);
+    // Leaving the tool deselects; then the hovered tile is the target.
+    tools.set_tool(&mut doc, Tool::Add);
+    assert!(tools.selection().is_empty());
+    assert_eq!(tools.target_tiles(Some(tile(1, 1))), [tile(1, 1)]);
+    assert!(tools.target_tiles(None).is_empty());
+}
+
+#[test]
+fn dragging_the_selection_moves_its_contents_as_one_step() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/wall", "/area/hall"]);
+    let before = doc.map().clone();
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    // Everything is visible: the turf and area move too, and defaults fill the hole.
+    assert_eq!(paths_at(&doc, 1, 1), ["/turf/space", "/area/space"]);
+    assert_eq!(
+        paths_at(&doc, 2, 1),
+        ["/obj/lamp", "/turf/wall", "/area/hall"]
+    );
+    tools.drag(&mut doc, env.at(3, 2)).unwrap();
+    // The tile passed over is as it was.
+    assert_eq!(paths_at(&doc, 2, 1), ["/turf/floor", "/area/hall"]);
+    assert_eq!(
+        paths_at(&doc, 3, 2),
+        ["/obj/lamp", "/turf/wall", "/area/hall"]
+    );
+    // Off the map: stays where it was.
+    tools.drag(&mut doc, env.at(4, 2)).unwrap();
+    assert_eq!(paths_at(&doc, 3, 2)[0], "/obj/lamp");
+    tools.release(&mut doc, env.at(3, 2)).unwrap();
+
+    assert_eq!(tools.selection().tiles().collect::<Vec<_>>(), [tile(3, 2)]);
+    assert_eq!(doc.undo_name(), Some("Move Selection"));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn dragging_back_to_the_start_changes_nothing() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/wall", "/area/hall"]);
+    let before = doc.map().clone();
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(2, 2)).unwrap();
+    tools.drag(&mut doc, env.at(1, 1)).unwrap();
+    tools.release(&mut doc, env.at(1, 1)).unwrap();
+    assert_eq!(doc.map().grid(), before.grid());
+    assert_eq!(doc.undo_name(), Some("setup"));
+}
+
+#[test]
+fn moving_keeps_hidden_atoms_in_place() {
+    let mut doc = doc();
+    put(
+        &mut doc,
+        1,
+        1,
+        &["/obj/lamp", "/mob/cat", "/turf/wall", "/area/hall"],
+    );
+    put(
+        &mut doc,
+        2,
+        1,
+        &["/obj/x", "/mob/dog", "/turf/floor", "/area/office"],
+    );
+    let mut env = Env::new(None);
+    env.visibility.set_hidden("/mob", true);
+    env.visibility.set_hidden("/area", true);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    tools.release(&mut doc, env.at(2, 1)).unwrap();
+    assert_eq!(
+        paths_at(&doc, 1, 1),
+        ["/mob/cat", "/turf/space", "/area/hall"]
+    );
+    assert_eq!(
+        paths_at(&doc, 2, 1),
+        ["/mob/dog", "/obj/lamp", "/turf/wall", "/area/office"]
+    );
+}
+
+#[test]
+fn a_moved_selection_floats_over_what_it_covers() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/floor", "/area/hall"]);
+    put(&mut doc, 2, 1, &["/obj/table", "/turf/floor", "/area/hall"]);
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+    // Over the table...
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    tools.release(&mut doc, env.at(2, 1)).unwrap();
+    assert_eq!(paths_at(&doc, 2, 1)[0], "/obj/lamp");
+    // ...and on: the table comes back.
+    tools.press(&mut doc, env.at(2, 1)).unwrap();
+    tools.drag(&mut doc, env.at(3, 1)).unwrap();
+    tools.release(&mut doc, env.at(3, 1)).unwrap();
+    assert_eq!(
+        paths_at(&doc, 2, 1),
+        ["/obj/table", "/turf/floor", "/area/hall"]
+    );
+    assert_eq!(paths_at(&doc, 3, 1)[0], "/obj/lamp");
+    // Each move is its own undo step.
+    doc.undo();
+    assert_eq!(paths_at(&doc, 2, 1)[0], "/obj/lamp");
+    doc.undo();
+    assert_eq!(paths_at(&doc, 1, 1)[0], "/obj/lamp");
+    assert_eq!(paths_at(&doc, 2, 1)[0], "/obj/table");
+}
+
+#[test]
+fn any_other_edit_ends_the_floating() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/floor", "/area/hall"]);
+    put(&mut doc, 2, 1, &["/obj/table", "/turf/floor", "/area/hall"]);
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    tools.release(&mut doc, env.at(2, 1)).unwrap();
+    put(&mut doc, 3, 3, &["/turf/wall", "/area/hall"]);
+    tools.press(&mut doc, env.at(2, 1)).unwrap();
+    tools.drag(&mut doc, env.at(3, 1)).unwrap();
+    tools.release(&mut doc, env.at(3, 1)).unwrap();
+    // The table isn't brought back over a map that changed since.
+    assert_eq!(paths_at(&doc, 2, 1), ["/turf/space", "/area/space"]);
+}
+
+#[test]
+fn undo_during_a_move_ends_it() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/floor", "/area/hall"]);
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    doc.undo();
+    assert_eq!(paths_at(&doc, 1, 1)[0], "/obj/lamp");
+    tools.drag(&mut doc, env.at(3, 1)).unwrap();
+    tools.release(&mut doc, env.at(3, 1)).unwrap();
+    assert_eq!(paths_at(&doc, 3, 1), ["/turf/floor", "/area/hall"]);
+    assert_eq!(tools.selection().tiles().collect::<Vec<_>>(), [tile(1, 1)]);
+}
+
+#[test]
+fn copy_cut_and_delete_act_on_the_target_tiles() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/wall", "/area/hall"]);
+    let before = doc.map().clone();
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Add);
+    let clip = tools.copy(&doc, Some(tile(1, 1)), &env.visibility).unwrap();
+    assert_eq!(clip.len(), 1);
+    let (cut, _) = tools
+        .cut(&mut doc, Some(tile(1, 1)), &env.visibility, &env.defaults)
+        .unwrap();
+    assert_eq!(cut.unwrap().len(), 1);
+    assert_eq!(paths_at(&doc, 1, 1), ["/turf/space", "/area/space"]);
+    assert_eq!(doc.undo_name(), Some("Cut Tiles"));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+
+    tools.set_tool(&mut doc, Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (2, 1));
+    tools
+        .delete_tiles(&mut doc, Some(tile(3, 3)), &env.visibility, &env.defaults)
+        .unwrap();
+    assert_eq!(paths_at(&doc, 2, 1), ["/turf/space", "/area/space"]);
+    assert_eq!(paths_at(&doc, 3, 3), ["/turf/floor", "/area/hall"]);
+    assert_eq!(doc.undo_name(), Some("Delete Tiles"));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn paste_selects_the_pasted_tiles_and_they_float() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/wall", "/area/hall"]);
+    put(&mut doc, 2, 2, &["/obj/table", "/turf/floor", "/area/hall"]);
+    let before = doc.map().clone();
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Add);
+    let clip = tools.copy(&doc, Some(tile(1, 1)), &env.visibility).unwrap();
+    tools
+        .paste(&mut doc, &clip, tile(2, 2), &env.defaults)
+        .unwrap();
+    assert_eq!(tools.tool(), Tool::Select);
+    assert_eq!(tools.selection().tiles().collect::<Vec<_>>(), [tile(2, 2)]);
+    assert_eq!(
+        paths_at(&doc, 2, 2),
+        ["/obj/lamp", "/turf/wall", "/area/hall"]
+    );
+    assert_eq!(doc.undo_name(), Some("Paste Tiles"));
+
+    // Moving the pasted tile on brings back the table it was pasted over.
+    tools.press(&mut doc, env.at(2, 2)).unwrap();
+    tools.drag(&mut doc, env.at(3, 3)).unwrap();
+    tools.release(&mut doc, env.at(3, 3)).unwrap();
+    assert_eq!(
+        paths_at(&doc, 2, 2),
+        ["/obj/table", "/turf/floor", "/area/hall"]
+    );
+    assert_eq!(
+        paths_at(&doc, 3, 3),
+        ["/obj/lamp", "/turf/wall", "/area/hall"]
+    );
+    undo_to_setup(&mut doc, &before);
+}
+
+#[test]
+fn move_drags_an_atom_to_another_tile() {
+    let mut doc = doc();
+    put(
+        &mut doc,
+        1,
+        1,
+        &["/obj/lamp", "/obj/box", "/turf/floor", "/area/hall"],
+    );
+    put(&mut doc, 2, 2, &["/obj/table", "/turf/floor", "/area/hall"]);
+    let before = doc.map().clone();
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Move);
+    let atom = AtomRef::at(doc.map(), tile(1, 1), 0).unwrap();
+    let result = tools
+        .press(&mut doc, env.input(Some(tile(1, 1)), Some(&atom)))
+        .unwrap();
+    assert_eq!(result.picked, Some(atom));
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    tools.drag(&mut doc, env.at(2, 2)).unwrap();
+    tools.release(&mut doc, env.at(2, 2)).unwrap();
+    assert_eq!(
+        paths_at(&doc, 1, 1),
+        ["/obj/box", "/turf/floor", "/area/hall"]
+    );
+    assert_eq!(paths_at(&doc, 2, 1), ["/turf/floor", "/area/hall"]);
+    assert_eq!(
+        paths_at(&doc, 2, 2),
+        ["/obj/table", "/obj/lamp", "/turf/floor", "/area/hall"]
+    );
+    assert_eq!(doc.undo_name(), Some("Move Instance"));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn moving_a_turf_replaces_the_turf_it_lands_on() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/turf/wall", "/area/hall"]);
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Move);
+    let atom = AtomRef::at(doc.map(), tile(1, 1), 0).unwrap();
+    tools
+        .press(&mut doc, env.input(Some(tile(1, 1)), Some(&atom)))
+        .unwrap();
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    tools.release(&mut doc, env.at(2, 1)).unwrap();
+    assert_eq!(paths_at(&doc, 1, 1), ["/turf/space", "/area/hall"]);
+    assert_eq!(paths_at(&doc, 2, 1), ["/turf/wall", "/area/hall"]);
+}
+
+#[test]
+fn shift_drag_nudges_by_pixels() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/floor", "/area/hall"]);
+    let before = doc.map().clone();
+    let mut env = Env::new(None);
+    env.mods.shift = true;
+    let mut tools = ToolState::new(Tool::Move);
+    let atom = AtomRef::at(doc.map(), tile(1, 1), 0).unwrap();
+    let at = |x: f32, y: f32| ToolInput {
+        world: Some(Point::new(x, y)),
+        ..env.input(Some(tile(1, 1)), Some(&atom))
+    };
+    tools.press(&mut doc, at(10.0, 10.0)).unwrap();
+    tools.drag(&mut doc, at(15.7, 13.0)).unwrap();
+    // Right 5, down 3 (world y grows downwards).
+    let lamp = &doc.map().grid().get(tile(1, 1)).unwrap().prefabs[0];
+    assert_eq!(lamp.vars.get("pixel_x"), Some(&Constant::Float(5.0)));
+    assert_eq!(lamp.vars.get("pixel_y"), Some(&Constant::Float(-3.0)));
+    // Outside the map, still nudging.
+    let outside = ToolInput {
+        tile: None,
+        ..at(20.0, 13.0)
+    };
+    tools.drag(&mut doc, outside).unwrap();
+    let lamp = &doc.map().grid().get(tile(1, 1)).unwrap().prefabs[0];
+    assert_eq!(lamp.vars.get("pixel_x"), Some(&Constant::Float(10.0)));
+    tools.release(&mut doc, outside).unwrap();
+    assert_eq!(doc.undo_name(), Some("Move Instance"));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn edit_atom_is_one_step_or_joins_a_live_edit() {
+    let mut doc = doc();
+    put(
+        &mut doc,
+        1,
+        1,
+        &["/obj/a", "/obj/b", "/turf/floor", "/area/hall"],
+    );
+    let before = doc.map().clone();
+    let atom = AtomRef::at(doc.map(), tile(1, 1), 0).unwrap();
+    edit_atom(&mut doc, &atom, "Move to Top", false, |p, i| {
+        crate::tile_edit::move_atom(p, i, crate::tile_edit::MoveTo::Top)
+    })
+    .unwrap();
+    assert_eq!(paths_at(&doc, 1, 1)[..2], ["/obj/b", "/obj/a"]);
+    assert_eq!(doc.undo_name(), Some("Move to Top"));
+    // The reference is stale now: nothing happens.
+    let changes = edit_atom(&mut doc, &atom, "x", false, |p, _| p[1..].to_vec()).unwrap();
+    assert!(changes.is_empty());
+
+    let atom = AtomRef::at(doc.map(), tile(1, 1), 1).unwrap();
+    for dir in [4.0, 8.0] {
+        let atom = AtomRef::at(doc.map(), tile(1, 1), 1).unwrap();
+        edit_atom(&mut doc, &atom, "Quick Edit: Dir", true, |p, i| {
+            crate::tile_edit::set_atom_var(p, i, "dir", Constant::Float(dir), None)
+        })
+        .unwrap();
+    }
+    assert!(doc.is_editing());
+    doc.commit();
+    assert_eq!(doc.undo_name(), Some("Quick Edit: Dir"));
+    doc.undo();
+    assert_eq!(
+        doc.map().grid().get(tile(1, 1)).unwrap().prefabs[1],
+        atom.prefab
+    );
+    undo_to_setup(&mut doc, &before);
 }

@@ -303,6 +303,16 @@ fn frame_selection() {
         Ok(0)
     );
     assert_eq!(icons.len(), 2, "each file is loaded once");
+
+    assert_eq!(icons.state_dirs("icons/test.dmi", "pipe"), Some(4));
+    assert_eq!(icons.state_dirs("icons/test.dmi", "floor"), Some(1));
+    assert_eq!(
+        icons.state_dirs("icons/test.dmi", "nope"),
+        Some(1),
+        "the \"\" state"
+    );
+    assert_eq!(icons.state_dirs("icons/plain.png", "x"), Some(1));
+    assert_eq!(icons.state_dirs("icons/nope.dmi", ""), None);
 }
 
 #[test]

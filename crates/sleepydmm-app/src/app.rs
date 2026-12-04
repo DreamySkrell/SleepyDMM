@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use sleepydmm_core::Document;
+use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::Environment;
 use sleepydmm_core::map::format_prefab;
 use sleepydmm_core::tools::Tool;
@@ -17,7 +18,7 @@ use sleepydmm_core::view::Visibility;
 
 use crate::env_state::{EnvState, file_name};
 use crate::inspector::Inspector;
-use crate::map_tab::{EditInput, MapTab};
+use crate::map_tab::{EditInput, MapTab, TabOutput, TileAction};
 use crate::panel_text::PanelText;
 use crate::tree::EnvTree;
 
@@ -67,11 +68,13 @@ const LAYERS: [(&str, &str, Key, &str); 4] = [
     ("Show Mob", "/mob", Key::Num4, "Ctrl+4"),
 ];
 
-/// Tool hotkeys: StrongDMM's 1 Add, 2 Fill (3 Select and 4 Move come in stage 4b), and ours for
-/// the tools it has none for.
-const TOOL_KEYS: [(Tool, Key, &str); 5] = [
+/// Tool hotkeys: StrongDMM's 1 Add, 2 Fill, 3 Select, 4 Move, and ours for the tools it has none
+/// for.
+const TOOL_KEYS: [(Tool, Key, &str); 7] = [
     (Tool::Add, Key::Num1, "1"),
     (Tool::Fill, Key::Num2, "2"),
+    (Tool::Select, Key::Num3, "3"),
+    (Tool::Move, Key::Num4, "4"),
     (Tool::Pick, Key::Num5, "5"),
     (Tool::Delete, Key::Num6, "6"),
     (Tool::Replace, Key::Num7, "7"),
@@ -131,6 +134,8 @@ pub struct SleepyApp {
     tree: EnvTree,
     inspector: Inspector,
     selected_type: Option<String>,
+    /// Copied tiles, shared by all maps.
+    clipboard: Option<Clipboard>,
     tool: Tool,
     pending_close: Option<PendingClose>,
     /// The user chose to exit without saving: don't ask again.
@@ -170,6 +175,7 @@ impl SleepyApp {
             tree: EnvTree::default(),
             inspector: Inspector::default(),
             selected_type: None,
+            clipboard: None,
             tool: Tool::Add,
             pending_close: None,
             exit_confirmed: false,
@@ -496,6 +502,28 @@ impl SleepyApp {
                 self.tool = tool;
             }
         }
+        // egui turns Ctrl+C, Ctrl+X and Ctrl+V into events of their own. Ctrl+V comes only when
+        // the system clipboard has something on it, which is why copying puts text there.
+        let (copy, cut, paste) = ctx.input(|i| {
+            let has = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
+            (
+                has(|e| matches!(e, egui::Event::Copy)),
+                has(|e| matches!(e, egui::Event::Cut)),
+                has(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))),
+            )
+        });
+        let actions = [
+            (copy, TileAction::Copy),
+            (cut, TileAction::Cut),
+            (paste, TileAction::Paste),
+            (pressed(Modifiers::NONE, Key::Delete), TileAction::Delete),
+            (pressed(Modifiers::COMMAND, Key::D), TileAction::Deselect),
+        ];
+        for (on, action) in actions {
+            if on {
+                self.tile_action(ctx, action);
+            }
+        }
         if pressed(Modifiers::COMMAND, Key::Q) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -509,6 +537,40 @@ impl SleepyApp {
         if pressed(Modifiers::COMMAND, Key::Num0) {
             self.multi_z = !self.multi_z;
         }
+    }
+
+    /// Copy, cut, paste, delete or deselect on the active map.
+    fn tile_action(&mut self, ctx: &egui::Context, action: TileAction) {
+        let (Some(tab), Some(env)) = (self.tabs.get_mut(self.active), &self.env) else {
+            return;
+        };
+        let edit = EditInput {
+            visibility: &self.visibility,
+            multi_z: self.multi_z,
+            prefab: self.inspector.selected_prefab.as_ref(),
+            clipboard: self.clipboard.as_ref(),
+        };
+        let output = tab.tile_action(action, None, &edit, env);
+        self.take_output(ctx, output);
+    }
+
+    /// Acts on what a map tab did: picked atoms, copied tiles, tool changes, errors.
+    fn take_output(&mut self, ctx: &egui::Context, output: TabOutput) {
+        if let Some(atom) = output.picked {
+            if let Some(env) = &self.env {
+                self.tree.reveal(env, &atom.prefab.path);
+            }
+            self.selected_type = Some(atom.prefab.path.clone());
+            self.inspector.selected_prefab = Some(atom.prefab);
+        }
+        if let Some(copied) = output.copied {
+            ctx.copy_text(copied.to_text());
+            self.clipboard = Some(copied);
+        }
+        if let Some(tool) = output.tool {
+            self.tool = tool;
+        }
+        self.errors.extend(output.error);
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -601,6 +663,7 @@ impl SleepyApp {
                 let undo_button = egui::Button::new(label("Undo", &undo)).shortcut_text("Ctrl+Z");
                 let redo_button =
                     egui::Button::new(label("Redo", &redo)).shortcut_text("Ctrl+Shift+Z");
+                let has_tab = tab.is_some();
                 if let Some(tab) = tab {
                     if ui.add_enabled(undo.is_some(), undo_button).clicked() {
                         tab.undo();
@@ -611,6 +674,30 @@ impl SleepyApp {
                 } else {
                     ui.add_enabled(false, undo_button);
                     ui.add_enabled(false, redo_button);
+                }
+                ui.separator();
+                let actions = [
+                    ("Copy", "Ctrl+C", TileAction::Copy, has_tab),
+                    ("Cut", "Ctrl+X", TileAction::Cut, has_tab),
+                    (
+                        "Paste",
+                        "Ctrl+V",
+                        TileAction::Paste,
+                        has_tab && self.clipboard.is_some(),
+                    ),
+                    ("Delete", "Delete", TileAction::Delete, has_tab),
+                    ("Deselect", "Ctrl+D", TileAction::Deselect, has_tab),
+                ];
+                for (label, shortcut, action, enabled) in actions {
+                    if ui
+                        .add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut))
+                        .on_hover_text(
+                            "On the selection (Select tool), or else the tile last under the mouse",
+                        )
+                        .clicked()
+                    {
+                        self.tile_action(&ctx, action);
+                    }
                 }
             });
             ui.menu_button("View", |ui| {
@@ -992,14 +1079,10 @@ impl eframe::App for SleepyApp {
                         visibility: &self.visibility,
                         multi_z: self.multi_z,
                         prefab: self.inspector.selected_prefab.as_ref(),
+                        clipboard: self.clipboard.as_ref(),
                     };
                     let output = tab.show(ui, env, &edit);
-                    if let Some(atom) = output.picked {
-                        self.tree.reveal(env, &atom.prefab.path);
-                        self.selected_type = Some(atom.prefab.path.clone());
-                        self.inspector.selected_prefab = Some(atom.prefab);
-                    }
-                    self.errors.extend(output.error);
+                    self.take_output(&ctx, output);
                 }
                 _ if has_env => {
                     ui.centered_and_justified(|ui| {

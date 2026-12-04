@@ -3,10 +3,13 @@
 //! Input follows StrongDMM (`canvas/control.go`, `canvas_camera.go`): the middle mouse button, or
 //! Space with the left button, pans; each wheel notch zooms by √2 around the mouse; Ctrl+Up/Down
 //! change the z-level. The left button is for tools: pressing, dragging and releasing it drives
-//! the selected tool (`sleepydmm_core::tools`), with Alt and Ctrl read as it goes.
+//! the selected tool (`sleepydmm_core::tools`), with Alt, Ctrl and Shift read as it goes. The
+//! right button opens the tile menu (`tile_menu`).
 //!
 //! The map is drawn on its own egui layer with a pan/zoom transform, so the cached meshes are
 //! added as they are each frame instead of being copied and transformed.
+
+mod tile_menu;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +22,8 @@ use eframe::egui::{
     Sense, Shape, Stroke, StrokeKind, Vec2, emath::TSTransform,
 };
 use sleepydmm_core::Document;
-use sleepydmm_core::map::{Coord3, Prefab};
+use sleepydmm_core::clipboard::Clipboard;
+use sleepydmm_core::map::{Changes, Coord3, EditError, Prefab};
 use sleepydmm_core::tools::{AtomRef, Mark, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
     self, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
@@ -37,6 +41,8 @@ const BACKGROUND: Color32 = Color32::from_rgb(24, 24, 30);
 const OVERLAY_FILL: Color32 = Color32::from_rgba_premultiplied(64, 64, 64, 64);
 const GOLD: Color32 = Color32::from_rgb(255, 215, 0);
 const ERASE_FILL: Color32 = Color32::from_rgba_premultiplied(64, 0, 0, 64);
+const SELECT_FILL: Color32 = OVERLAY_FILL;
+const SELECT_BORDER: Color32 = Color32::GREEN;
 
 /// What the map view needs from the rest of the editor to run tools.
 pub struct EditInput<'a> {
@@ -44,14 +50,39 @@ pub struct EditInput<'a> {
     pub multi_z: bool,
     /// The prefab Add, Fill and Replace place.
     pub prefab: Option<&'a Prefab>,
+    /// The clipboard, shared by all maps.
+    pub clipboard: Option<&'a Clipboard>,
 }
 
 /// What happened in the map view this frame that the rest of the editor acts on.
 #[derive(Default)]
 pub struct TabOutput {
-    /// The atom Pick picked.
+    /// The atom Pick, Move or the tile menu picked.
     pub picked: Option<AtomRef>,
     pub error: Option<String>,
+    /// Tiles copied or cut, for the clipboard.
+    pub copied: Option<Clipboard>,
+    /// The tool to switch to (Select, after pasting).
+    pub tool: Option<Tool>,
+}
+
+impl TabOutput {
+    pub fn merge(&mut self, other: TabOutput) {
+        self.picked = other.picked.or(self.picked.take());
+        self.error = other.error.or(self.error.take());
+        self.copied = other.copied.or(self.copied.take());
+        self.tool = other.tool.or(self.tool.take());
+    }
+}
+
+/// Clipboard and selection actions (Edit menu, shortcuts, tile menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileAction {
+    Copy,
+    Cut,
+    Paste,
+    Delete,
+    Deselect,
 }
 
 static NEXT_TAB: AtomicU64 = AtomicU64::new(0);
@@ -69,6 +100,13 @@ pub struct MapTab {
     wheel: f32,
     /// The tile under the mouse.
     pub hovered: Option<(i32, i32)>,
+    /// The tile last under the mouse: what copy, paste and delete act on when the mouse is
+    /// elsewhere (on a menu), as StrongDMM's `LastHoveredTile`.
+    last_hovered: Option<(i32, i32)>,
+    /// The tile whose menu is open.
+    pub(crate) menu_tile: Option<Coord3>,
+    /// A quick-edit field of the tile menu is being dragged (its edits are one undo step).
+    pub(crate) quick_drag: bool,
     /// The mouse position in world pixels, when over the map view.
     hover_world: Option<Point>,
     /// The topmost visible atom under the mouse, and where it is drawn.
@@ -95,6 +133,9 @@ impl MapTab {
             needs_fit: true,
             wheel: 0.0,
             hovered: None,
+            last_hovered: None,
+            menu_tile: None,
+            quick_drag: false,
             hover_world: None,
             hovered_atom: None,
             tools: ToolState::default(),
@@ -157,6 +198,56 @@ impl MapTab {
         }
     }
 
+    /// Redraws what an edit changed, or reports why it failed.
+    pub(crate) fn changed(&mut self, result: Result<Changes, EditError>) -> Option<String> {
+        match result {
+            Ok(changes) => {
+                self.chunks.invalidate(self.doc.map(), &changes);
+                None
+            }
+            Err(error) => Some(format!("Edit failed: {error}")),
+        }
+    }
+
+    /// Copy, cut, paste, delete (on the selection, or else on `at` or the tile last hovered) and
+    /// deselect.
+    pub fn tile_action(
+        &mut self,
+        action: TileAction,
+        at: Option<Coord3>,
+        edit: &EditInput,
+        env: &EnvState,
+    ) -> TabOutput {
+        let at = at.or_else(|| self.last_hovered.map(|(x, y)| Coord3::new(x, y, self.z)));
+        let mut output = TabOutput::default();
+        let (visibility, defaults) = (edit.visibility, &env.defaults);
+        match action {
+            TileAction::Copy => output.copied = self.tools.copy(&self.doc, at, visibility),
+            TileAction::Cut => match self.tools.cut(&mut self.doc, at, visibility, defaults) {
+                Ok((copied, changes)) => {
+                    output.copied = copied;
+                    output.error = self.changed(Ok(changes));
+                }
+                Err(error) => output.error = self.changed(Err(error)),
+            },
+            TileAction::Paste => {
+                if let (Some(clipboard), Some(at)) = (edit.clipboard, at) {
+                    let result = self.tools.paste(&mut self.doc, clipboard, at, defaults);
+                    output.error = self.changed(result);
+                    output.tool = Some(Tool::Select);
+                }
+            }
+            TileAction::Delete => {
+                let result = self
+                    .tools
+                    .delete_tiles(&mut self.doc, at, visibility, defaults);
+                output.error = self.changed(result);
+            }
+            TileAction::Deselect => self.tools.deselect(&mut self.doc),
+        }
+        output
+    }
+
     /// Saves the map to `path`, which becomes its file.
     pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
         self.tools.end_stroke(&mut self.doc);
@@ -190,6 +281,12 @@ impl MapTab {
                 ui.separator();
                 ui.monospace(&atom.prefab.path)
                     .on_hover_text("The atom under the mouse");
+            }
+            let selected = self.tools.selection().len();
+            if selected > 0 {
+                ui.separator();
+                ui.monospace(format!("{selected} selected"))
+                    .on_hover_text("Selected tiles (Ctrl+D deselects)");
             }
             ui.separator();
             ui.monospace(format!("{:.0}%", self.camera.zoom() * 100.0))
@@ -239,7 +336,19 @@ impl MapTab {
             let atom = AtomRef::at(self.doc.map(), hit.coord, hit.index)?;
             Some((atom, hit.rect))
         });
-        let output = self.run_tool(ui, &response, env, edit);
+        let mut output = self.run_tool(ui, &response, env, edit);
+        if response.secondary_clicked() {
+            self.tools.end_stroke(&mut self.doc);
+            self.menu_tile = self.hovered.map(|(x, y)| Coord3::new(x, y, self.z));
+        }
+        self.quick_drag = false;
+        if self.menu_tile.is_some() {
+            output.merge(self.tile_menu(&response, env, edit));
+        }
+        // A quick edit let go of while the menu closed: make it its undo step.
+        if !self.quick_drag && !self.tools.is_active() && self.doc.is_editing() {
+            self.doc.commit();
+        }
 
         let ctx = ui.ctx().clone();
         let view_size = to_point(rect.size());
@@ -317,11 +426,13 @@ impl MapTab {
     ) -> ToolInput<'a> {
         ToolInput {
             tile: self.hovered.map(|(x, y)| Coord3::new(x, y, self.z)),
+            world: self.hover_world,
             atom: self.hovered_atom.as_ref().map(|(atom, _)| atom),
             prefab: edit.prefab,
             mods,
             visibility: edit.visibility,
             defaults: &env.defaults,
+            env: Some(&env.env),
         }
     }
 
@@ -341,13 +452,16 @@ impl MapTab {
                 read_mods(i),
             )
         });
+        // Built from fields, not `tool_input`, so `doc` and `tools` can be borrowed apart.
         let input = ToolInput {
             tile: self.hovered.map(|(x, y)| Coord3::new(x, y, self.z)),
+            world: self.hover_world,
             atom: self.hovered_atom.as_ref().map(|(atom, _)| atom),
             prefab: edit.prefab,
             mods,
             visibility: edit.visibility,
             defaults: &env.defaults,
+            env: Some(&env.env),
         };
         let result = if pressed && response.hovered() && !space {
             self.tools.press(&mut self.doc, input)
@@ -363,12 +477,12 @@ impl MapTab {
                 self.chunks.invalidate(self.doc.map(), &result.changes);
                 TabOutput {
                     picked: result.picked,
-                    error: None,
+                    ..TabOutput::default()
                 }
             }
             Err(error) => TabOutput {
-                picked: None,
                 error: Some(format!("Edit failed: {error}")),
+                ..TabOutput::default()
             },
         }
     }
@@ -385,6 +499,29 @@ impl MapTab {
         let preview = self.tools.preview(self.tool_input(env, edit, mods));
         let size = self.doc.map().size();
         let tile_rect = |c: Coord3| to_rect(view::tile_rect(c.x, c.y, size));
+        let selection = self.tools.selection();
+        if selection.z() == Some(self.z) {
+            for (y, x0, x1) in selection.runs() {
+                let rect = tile_rect(Coord3::new(x0, y, self.z))
+                    .union(tile_rect(Coord3::new(x1, y, self.z)));
+                painter.rect_filled(rect, 0.0, SELECT_FILL);
+            }
+            let stroke = Stroke::new(pixel, SELECT_BORDER);
+            for (coord, border) in selection.border() {
+                let r = tile_rect(coord);
+                let sides = [
+                    (border.north, r.left_top(), r.right_top()),
+                    (border.south, r.left_bottom(), r.right_bottom()),
+                    (border.east, r.right_top(), r.right_bottom()),
+                    (border.west, r.left_top(), r.left_bottom()),
+                ];
+                for (on, a, b) in sides {
+                    if on {
+                        painter.line_segment([a, b], stroke);
+                    }
+                }
+            }
+        }
         for (coord, mark) in preview.tiles {
             if coord.z != self.z {
                 continue;
@@ -461,6 +598,9 @@ impl MapTab {
             let world = self.camera.screen_to_world(local);
             self.hover_world = Some(world);
             self.hovered = tile_at(world, self.doc.map().size());
+            if self.hovered.is_some() {
+                self.last_hovered = self.hovered;
+            }
         } else {
             self.wheel = 0.0;
         }
@@ -503,6 +643,7 @@ fn read_mods(input: &egui::InputState) -> ToolMods {
     ToolMods {
         alt: input.modifiers.alt,
         ctrl: input.modifiers.command,
+        shift: input.modifiers.shift,
     }
 }
 

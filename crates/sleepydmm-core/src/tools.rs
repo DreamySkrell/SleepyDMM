@@ -5,29 +5,45 @@
 //! with Alt) use [`Document::begin`]/[`edit`](Document::edit)/[`commit`](Document::commit), so the
 //! map changes under the mouse; Fill edits on release. Alt and Ctrl are read when each tile is
 //! edited, as StrongDMM reads them every frame.
+//!
+//! The Select tool keeps a [`Selection`]. Dragging inside it moves what is visible on its tiles,
+//! and the selection "floats": it remembers what was under it, which comes back as it moves on,
+//! until a new selection is made or the map is changed some other way. Pasting makes a floating
+//! selection of the pasted tiles. Copy, cut and delete act on the selection, or on the hovered
+//! tile when there is none.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use sleepydmm_map::{Changes, Coord3, EditError, GridMap, Prefab, Transaction};
+use sleepydmm_env::Environment;
+use sleepydmm_map::{Changes, Constant, Coord3, EditError, GridMap, Prefab, Transaction};
 
 use crate::Document;
-use crate::tile_edit::{TileDefaults, add_prefab, clear_visible, remove_atom, replace_atom};
-use crate::view::Visibility;
+use crate::clipboard::{Clipboard, delete_tiles};
+use crate::selection::Selection;
+use crate::tile_edit::{
+    TileDefaults, add_prefab, clear_visible, int_var, place_atom, remove_atom, replace_atom,
+    replace_visible, set_var, type_default, visible_atoms,
+};
+use crate::view::{Point, Visibility};
 
-/// The tools of stage 4a; Select and Move come in 4b.
+/// StrongDMM's seven map tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     Add,
     Fill,
+    Select,
+    Move,
     Pick,
     Delete,
     Replace,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 5] = [
+    pub const ALL: [Tool; 7] = [
         Tool::Add,
         Tool::Fill,
+        Tool::Select,
+        Tool::Move,
         Tool::Pick,
         Tool::Delete,
         Tool::Replace,
@@ -37,6 +53,8 @@ impl Tool {
         match self {
             Tool::Add => "Add",
             Tool::Fill => "Fill",
+            Tool::Select => "Select",
+            Tool::Move => "Move",
             Tool::Pick => "Pick",
             Tool::Delete => "Delete",
             Tool::Replace => "Replace",
@@ -54,6 +72,15 @@ impl Tool {
                 "Drag a rectangle to fill it with the selected prefab, placed as by Add.\n\
                  Hold Alt: place as Add with Alt. Hold Ctrl: fill only the border."
             }
+            Tool::Select => {
+                "Drag a rectangle to select tiles. Drag inside the selection to move what is \
+                 visible on them; what they cover comes back as they move on.\n\
+                 Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste. Delete: delete. Ctrl+D: deselect."
+            }
+            Tool::Move => {
+                "Drag an atom to another tile.\n\
+                 Hold Shift while dragging to nudge it by pixels (pixel_x, pixel_y)."
+            }
             Tool::Pick => "Select the atom under the mouse.",
             Tool::Delete => {
                 "Delete the atom under the mouse.\n\
@@ -69,6 +96,7 @@ impl Tool {
 pub struct ToolMods {
     pub alt: bool,
     pub ctrl: bool,
+    pub shift: bool,
 }
 
 /// One atom of a map: its tile, its index in the tile's prefabs, and the prefab it was, so a
@@ -101,10 +129,12 @@ impl AtomRef {
 }
 
 /// What a tool sees at a moment: the mouse, the keys and the editor state it uses.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ToolInput<'a> {
     /// The tile under the mouse on the current z-level, `None` outside the map.
     pub tile: Option<Coord3>,
+    /// The mouse position in world pixels (y downwards), `None` outside the map view.
+    pub world: Option<Point>,
     /// The atom under the mouse.
     pub atom: Option<&'a AtomRef>,
     /// The prefab Add, Fill and Replace place.
@@ -112,6 +142,8 @@ pub struct ToolInput<'a> {
     pub mods: ToolMods,
     pub visibility: &'a Visibility,
     pub defaults: &'a TileDefaults,
+    /// The codebase, for type defaults: a var set to its type's default is removed.
+    pub env: Option<&'a Environment>,
 }
 
 /// What a tool call did.
@@ -119,7 +151,7 @@ pub struct ToolInput<'a> {
 pub struct ToolResult {
     /// Tiles changed, to redraw.
     pub changes: Changes,
-    /// The atom Pick picked.
+    /// The atom Pick (or Move) picked.
     pub picked: Option<AtomRef>,
 }
 
@@ -156,13 +188,61 @@ enum Stroke {
     Fill { start: Coord3, end: Coord3 },
     /// Delete with Alt: tiles cleared so far.
     Clear(HashSet<Coord3>),
+    /// Select: dragging out a new selection from `start`.
+    Select { start: Coord3 },
+    /// Select: dragging the selection.
+    MoveArea(Box<AreaMove>),
+    /// Move: dragging an atom.
+    Move(Box<AtomMove>),
 }
 
-/// The selected tool and its stroke in progress.
+/// Moving the selection's contents. Each drag works out the whole move from the map as it was
+/// when the button went down, so moving back puts everything back.
+#[derive(Debug, Clone)]
+struct AreaMove {
+    start: Coord3,
+    /// The current offset from where the selection was.
+    offset: (i32, i32),
+    /// The selection when the button went down.
+    from: Selection,
+    /// What moves: the visible atoms of each selected tile.
+    content: Vec<(Coord3, Vec<Prefab>)>,
+    /// What each selected tile is left with when its contents move away: its hidden atoms plus
+    /// the visible ones of what the floating selection covered (cleared if it isn't floating).
+    base: HashMap<Coord3, Vec<Prefab>>,
+    /// Each tile this drag has changed, as it was when the button went down.
+    original: HashMap<Coord3, Vec<Prefab>>,
+    visibility: Visibility,
+    defaults: TileDefaults,
+    /// The floating state when the button went down, if it was valid.
+    floating: Option<HashMap<Coord3, Vec<Prefab>>>,
+}
+
+/// Dragging one atom with the Move tool.
+#[derive(Debug, Clone)]
+struct AtomMove {
+    atom: AtomRef,
+    /// While Shift is held: the mouse position and the atom's `pixel_x`, `pixel_y` when it went
+    /// down.
+    nudge: Option<(Point, i32, i32)>,
+}
+
+/// What a floating selection covers.
+#[derive(Debug, Clone)]
+struct Floating {
+    /// What each selected tile held before the selection's contents landed on it.
+    under: HashMap<Coord3, Vec<Prefab>>,
+    /// The document revision this is valid for: any other change to the map ends it.
+    revision: u64,
+}
+
+/// The selected tool, its stroke in progress, and the selection.
 #[derive(Debug, Clone)]
 pub struct ToolState {
     tool: Tool,
     stroke: Option<Stroke>,
+    selection: Selection,
+    floating: Option<Floating>,
 }
 
 impl Default for ToolState {
@@ -173,7 +253,12 @@ impl Default for ToolState {
 
 impl ToolState {
     pub fn new(tool: Tool) -> ToolState {
-        ToolState { tool, stroke: None }
+        ToolState {
+            tool,
+            stroke: None,
+            selection: Selection::new(),
+            floating: None,
+        }
     }
 
     pub fn tool(&self) -> Tool {
@@ -186,20 +271,109 @@ impl ToolState {
     }
 
     /// Switches tool. A stroke in progress is finished: what it already changed stays, as one
-    /// undo step; a Fill not yet released is dropped.
+    /// undo step; a Fill not yet released is dropped. Leaving the Select tool deselects, as in
+    /// StrongDMM.
     pub fn set_tool(&mut self, doc: &mut Document, tool: Tool) {
         if tool != self.tool {
             self.end_stroke(doc);
             self.tool = tool;
+            self.selection = Selection::new();
+            self.floating = None;
         }
     }
 
     /// Ends a stroke without finishing it (the mouse left, the tab changed): what it changed
     /// stays as one undo step.
     pub fn end_stroke(&mut self, doc: &mut Document) {
-        if self.stroke.take().is_some() {
-            doc.commit();
+        match self.stroke.take() {
+            Some(Stroke::MoveArea(area)) => self.finish_area_move(doc, *area),
+            Some(_) => {
+                doc.commit();
+            }
+            None => {}
         }
+    }
+
+    /// The selected tiles (empty unless the Select tool is in use).
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Clears the selection.
+    pub fn deselect(&mut self, doc: &mut Document) {
+        self.end_stroke(doc);
+        self.selection = Selection::new();
+        self.floating = None;
+    }
+
+    /// The tiles copy, cut and delete act on: the selection, or else the hovered tile.
+    pub fn target_tiles(&self, hovered: Option<Coord3>) -> Vec<Coord3> {
+        if self.tool == Tool::Select && !self.selection.is_empty() {
+            self.selection.tiles().collect()
+        } else {
+            hovered.into_iter().collect()
+        }
+    }
+
+    /// Copies the visible atoms of the target tiles.
+    pub fn copy(
+        &self,
+        doc: &Document,
+        hovered: Option<Coord3>,
+        visibility: &Visibility,
+    ) -> Option<Clipboard> {
+        Clipboard::copy(doc.map(), &self.target_tiles(hovered), visibility)
+    }
+
+    /// Deletes the visible atoms of the target tiles, as one undo step.
+    pub fn delete_tiles(
+        &mut self,
+        doc: &mut Document,
+        hovered: Option<Coord3>,
+        visibility: &Visibility,
+        defaults: &TileDefaults,
+    ) -> Result<Changes, EditError> {
+        self.end_stroke(doc);
+        let tx = delete_tiles(doc.map(), &self.target_tiles(hovered), visibility, defaults);
+        doc.apply("Delete Tiles", tx)
+    }
+
+    /// Copies, then deletes, the target tiles.
+    pub fn cut(
+        &mut self,
+        doc: &mut Document,
+        hovered: Option<Coord3>,
+        visibility: &Visibility,
+        defaults: &TileDefaults,
+    ) -> Result<(Option<Clipboard>, Changes), EditError> {
+        self.end_stroke(doc);
+        let clip = self.copy(doc, hovered, visibility);
+        let tx = delete_tiles(doc.map(), &self.target_tiles(hovered), visibility, defaults);
+        Ok((clip, doc.apply("Cut Tiles", tx)?))
+    }
+
+    /// Pastes with the clipboard's bottom-left tile at `at`, then selects the pasted tiles with
+    /// the Select tool. The selection floats: moving it away brings back what was pasted over.
+    pub fn paste(
+        &mut self,
+        doc: &mut Document,
+        clipboard: &Clipboard,
+        at: Coord3,
+        defaults: &TileDefaults,
+    ) -> Result<Changes, EditError> {
+        self.set_tool(doc, Tool::Select);
+        self.deselect(doc);
+        let paste = clipboard.paste(doc.map(), at, defaults);
+        if paste.tiles.is_empty() {
+            return Ok(Changes::default());
+        }
+        let changes = doc.apply("Paste Tiles", paste.transaction)?;
+        self.selection = Selection::from_tiles(paste.tiles);
+        self.floating = Some(Floating {
+            under: paste.under,
+            revision: doc.revision(),
+        });
+        Ok(changes)
     }
 
     /// The mouse button went down.
@@ -220,6 +394,31 @@ impl ToolState {
                         start: tile,
                         end: tile,
                     });
+                }
+            }
+            Tool::Select => {
+                if let Some(tile) = input.tile {
+                    if self.selection.contains(tile) {
+                        self.stroke = Some(Stroke::MoveArea(Box::new(
+                            self.start_area_move(doc, tile, input),
+                        )));
+                        doc.begin("Move Selection");
+                    } else {
+                        self.selection = Selection::rect(tile, tile);
+                        self.floating = None;
+                        self.stroke = Some(Stroke::Select { start: tile });
+                    }
+                }
+            }
+            Tool::Move => {
+                if let Some(atom) = current_atom(doc, input) {
+                    result.picked = Some(atom.clone());
+                    doc.begin("Move Instance");
+                    self.stroke = Some(Stroke::Move(Box::new(AtomMove {
+                        atom: atom.clone(),
+                        nudge: None,
+                    })));
+                    result.changes = self.drag(doc, input)?.changes;
                 }
             }
             Tool::Pick => {
@@ -255,13 +454,22 @@ impl ToolState {
     /// more often is harmless).
     pub fn drag(&mut self, doc: &mut Document, input: ToolInput) -> Result<ToolResult, EditError> {
         let mut result = ToolResult::default();
+        // Something else (undo, save) committed the document's edit: the stroke is over.
+        if matches!(
+            self.stroke,
+            Some(Stroke::Add(_) | Stroke::Clear(_) | Stroke::MoveArea(_) | Stroke::Move(_))
+        ) && !doc.is_editing()
+        {
+            self.stroke = None;
+        }
+        // Nudging needs no tile.
+        if let Some(Stroke::Move(atom_move)) = &mut self.stroke {
+            result.changes = drag_atom(doc, atom_move, input)?;
+            return Ok(result);
+        }
         let Some(tile) = input.tile else {
             return Ok(result);
         };
-        // Something else (undo, save) committed the document's edit: the stroke is over.
-        if matches!(self.stroke, Some(Stroke::Add(_) | Stroke::Clear(_))) && !doc.is_editing() {
-            self.stroke = None;
-        }
         match &mut self.stroke {
             Some(Stroke::Add(done)) => {
                 if let Some(prefab) = input.prefab
@@ -272,6 +480,12 @@ impl ToolState {
                 }
             }
             Some(Stroke::Fill { start, end }) if tile.z == start.z => *end = tile,
+            Some(Stroke::Select { start }) if tile.z == start.z => {
+                self.selection = Selection::rect(*start, tile);
+            }
+            Some(Stroke::MoveArea(area)) if tile.z == area.start.z => {
+                result.changes = move_area(doc, area, tile)?;
+            }
             Some(Stroke::Clear(done)) => {
                 if !done.insert(tile) {
                     return Ok(result);
@@ -303,12 +517,78 @@ impl ToolState {
                     result.changes = doc.apply("Fill Atoms", tx)?;
                 }
             }
-            Some(Stroke::Add(_) | Stroke::Clear(_)) => {
+            Some(Stroke::Add(_) | Stroke::Clear(_) | Stroke::Move(_)) => {
                 doc.commit();
             }
-            None => {}
+            Some(Stroke::MoveArea(area)) => self.finish_area_move(doc, *area),
+            Some(Stroke::Select { .. }) | None => {}
         }
         Ok(result)
+    }
+
+    /// Starts moving the selection's contents, the mouse down on `tile`.
+    fn start_area_move(&self, doc: &Document, tile: Coord3, input: ToolInput) -> AreaMove {
+        let floating = self
+            .floating
+            .as_ref()
+            .filter(|f| f.revision == doc.revision())
+            .map(|f| f.under.clone());
+        let mut content = Vec::new();
+        let mut base = HashMap::new();
+        for coord in self.selection.tiles() {
+            let prefabs = tile_prefabs(doc, coord);
+            content.push((coord, visible_atoms(prefabs, input.visibility)));
+            let under = floating
+                .as_ref()
+                .and_then(|f| f.get(&coord))
+                .map_or(&[][..], Vec::as_slice);
+            base.insert(
+                coord,
+                replace_visible(prefabs, under, input.visibility, input.defaults),
+            );
+        }
+        AreaMove {
+            start: tile,
+            offset: (0, 0),
+            from: self.selection.clone(),
+            content,
+            base,
+            original: HashMap::new(),
+            visibility: input.visibility.clone(),
+            defaults: input.defaults.clone(),
+            floating,
+        }
+    }
+
+    /// Ends a move of the selection's contents: one undo step, and the selection (still
+    /// floating) where they went.
+    fn finish_area_move(&mut self, doc: &mut Document, area: AreaMove) {
+        let (dx, dy) = area.offset;
+        if (dx, dy) == (0, 0) {
+            // Back where it started: the map is as it was (no undo step), and so is what the
+            // selection covers.
+            doc.cancel();
+            self.floating = area.floating.map(|under| Floating {
+                under,
+                revision: doc.revision(),
+            });
+            return;
+        }
+        doc.commit();
+        let mut under = HashMap::new();
+        for coord in area.from.tiles() {
+            let dest = Coord3::new(coord.x + dx, coord.y + dy, coord.z);
+            let covered = match area.base.get(&dest) {
+                Some(base) => base.clone(),
+                None => area.original[&dest].clone(),
+            };
+            under.insert(dest, covered);
+        }
+        self.selection = area.from.translated(dx, dy);
+        self.floating = Some(Floating {
+            under,
+            revision: doc.revision(),
+        });
     }
 
     /// What to highlight now, as StrongDMM's tool overlays.
@@ -327,7 +607,7 @@ impl ToolState {
                 let mark = if alt { Mark::Alt } else { Mark::Normal };
                 preview.area = Some((*start, *end, mark));
             }
-            None => {}
+            Some(Stroke::Select { .. } | Stroke::MoveArea(_) | Stroke::Move(_)) | None => {}
         }
         if preview.area.is_none()
             && let Some(tile) = input.tile
@@ -340,12 +620,151 @@ impl ToolState {
         }
         if self.stroke.is_none() && input.atom.is_some() {
             preview.atom = match self.tool {
-                Tool::Pick | Tool::Replace => Some(Mark::Pick),
+                Tool::Pick | Tool::Replace | Tool::Move => Some(Mark::Pick),
                 Tool::Delete if !alt => Some(Mark::Erase),
                 _ => None,
             };
         }
         preview
+    }
+}
+
+/// Moves the selection's contents so they are `tile - start` away from where they were.
+fn move_area(doc: &mut Document, area: &mut AreaMove, tile: Coord3) -> Result<Changes, EditError> {
+    let (dx, dy) = (tile.x - area.start.x, tile.y - area.start.y);
+    if (dx, dy) == area.offset {
+        return Ok(Changes::default());
+    }
+    let shift = |c: Coord3| Coord3::new(c.x + dx, c.y + dy, c.z);
+    // As StrongDMM, the selection doesn't go past the map's edge.
+    if area
+        .from
+        .tiles()
+        .any(|c| !doc.map().grid().contains(shift(c)))
+    {
+        return Ok(Changes::default());
+    }
+    area.offset = (dx, dy);
+
+    // Tiles not yet changed by this drag are still as they were when it started.
+    let original = |area: &AreaMove, doc: &Document, c: Coord3| match area.original.get(&c) {
+        Some(prefabs) => prefabs.clone(),
+        None => tile_prefabs(doc, c).to_vec(),
+    };
+    let mut target: HashMap<Coord3, Vec<Prefab>> = HashMap::new();
+    if (dx, dy) != (0, 0) {
+        target.extend(area.base.iter().map(|(&c, p)| (c, p.clone())));
+        for (coord, content) in &area.content {
+            let dest = shift(*coord);
+            let current = match target.get(&dest) {
+                Some(prefabs) => prefabs.clone(),
+                None => original(area, doc, dest),
+            };
+            let placed = replace_visible(&current, content, &area.visibility, &area.defaults);
+            target.insert(dest, placed);
+        }
+    }
+    // Tiles an earlier drag position changed and this one doesn't go back to how they were.
+    for (&coord, prefabs) in &area.original {
+        target.entry(coord).or_insert_with(|| prefabs.clone());
+    }
+
+    let mut tx = Transaction::new();
+    let mut coords: Vec<Coord3> = target.keys().copied().collect();
+    coords.sort();
+    for coord in coords {
+        area.original
+            .entry(coord)
+            .or_insert_with(|| tile_prefabs(doc, coord).to_vec());
+        tx.set_tile(coord, target.remove(&coord).expect("listed above"));
+    }
+    doc.edit(tx)
+}
+
+/// Drags an atom with the Move tool: to the hovered tile, or by pixels while Shift is held.
+fn drag_atom(
+    doc: &mut Document,
+    atom_move: &mut AtomMove,
+    input: ToolInput,
+) -> Result<Changes, EditError> {
+    let atom = &atom_move.atom;
+    if !input.mods.shift {
+        atom_move.nudge = None;
+        let Some(tile) = input.tile else {
+            return Ok(Changes::default());
+        };
+        if tile == atom.coord || tile.z != atom.coord.z {
+            return Ok(Changes::default());
+        }
+        let source = remove_atom(tile_prefabs(doc, atom.coord), atom.index, input.defaults);
+        let (dest, index) = place_atom(tile_prefabs(doc, tile), &atom.prefab);
+        let mut tx = Transaction::new();
+        tx.set_tile(atom.coord, source);
+        tx.set_tile(tile, dest);
+        let changes = doc.edit(tx)?;
+        atom_move.atom.coord = tile;
+        atom_move.atom.index = index;
+        return Ok(changes);
+    }
+
+    let Some(world) = input.world else {
+        return Ok(Changes::default());
+    };
+    let (from, x0, y0) = *atom_move.nudge.get_or_insert_with(|| {
+        (
+            world,
+            int_var(input.env, &atom.prefab, "pixel_x"),
+            int_var(input.env, &atom.prefab, "pixel_y"),
+        )
+    });
+    // World y grows downwards, pixel_y upwards.
+    let x = x0 + (world.x - from.x).trunc() as i32;
+    let y = y0 - (world.y - from.y).trunc() as i32;
+    let mut prefab = atom.prefab.clone();
+    for (name, value) in [("pixel_x", x), ("pixel_y", y)] {
+        let default = input.env.and_then(|env| type_default(env, &prefab, name));
+        set_var(
+            &mut prefab,
+            name,
+            Constant::Float(value as f32),
+            default.as_ref(),
+        );
+    }
+    if prefab == atom.prefab {
+        return Ok(Changes::default());
+    }
+    let mut prefabs = tile_prefabs(doc, atom.coord).to_vec();
+    prefabs[atom.index] = prefab.clone();
+    let changes = doc.edit(one_tile(atom.coord, prefabs))?;
+    atom_move.atom.prefab = prefab;
+    Ok(changes)
+}
+
+/// Edits one atom's tile (the tile menu's edits). `edit` gets the tile's prefabs and the atom's
+/// index and returns the new prefabs. An atom no longer on the map is left alone.
+///
+/// Normally one undo step named `name`. With `live` (a quick-edit field being dragged) the edit
+/// joins the document's edit in progress, starting one if there is none; the caller commits it
+/// when the field is let go.
+pub fn edit_atom(
+    doc: &mut Document,
+    atom: &AtomRef,
+    name: &str,
+    live: bool,
+    edit: impl FnOnce(&[Prefab], usize) -> Vec<Prefab>,
+) -> Result<Changes, EditError> {
+    if !atom.is_current(doc.map()) {
+        return Ok(Changes::default());
+    }
+    let prefabs = edit(tile_prefabs(doc, atom.coord), atom.index);
+    let tx = one_tile(atom.coord, prefabs);
+    if live {
+        if !doc.is_editing() {
+            doc.begin(name);
+        }
+        doc.edit(tx)
+    } else {
+        doc.apply(name, tx)
     }
 }
 

@@ -207,14 +207,47 @@ that use them.
   `Transaction`. The UI, CLI and tests all go through the same `apply`. Bulk edits by type
   (`sleepydmm_core::bulk`: set/remove var, replace type, delete type) are the first such tools.
 - Map tools (`sleepydmm_core::tools`) follow StrongDMM's `wsmap/tools/`. The app reports a press,
-  drags and a release with a `ToolInput` (hovered tile, hovered atom, selected prefab, Alt/Ctrl,
-  visibility, tile defaults); `ToolState` edits the `Document` and returns what changed and what
-  Pick picked. A stroke is one undo step. Add and Alt+Delete edit as the mouse moves
-  (`begin`/`edit`/`commit`), each tile once per stroke; Fill edits on release. If something else
+  drags and a release with a `ToolInput` (hovered tile, mouse position, hovered atom, selected
+  prefab, Alt/Ctrl/Shift, visibility, tile defaults, environment); `ToolState` edits the
+  `Document` and returns what changed and what Pick picked. A stroke is one undo step. Add,
+  Alt+Delete, moving the selection and Move edit as the mouse moves (`begin`/`edit`/`commit`),
+  Add and Alt+Delete each tile once per stroke; Fill edits on release. If something else
   commits the document mid-stroke (undo, save), the stroke ends. `preview` says what to
   highlight, in StrongDMM's overlay colours.
 - Tile edits (`tile_edit`) are pure functions on a tile's prefab list: `add_prefab` (StrongDMM's
-  `basicPrefabAdd`), `remove_atom`, `replace_atom` and `clear_visible` (hidden atoms stay).
+  `basicPrefabAdd`), `remove_atom`, `replace_atom`, `clear_visible` and `replace_visible` (hidden
+  atoms stay), `move_atom`, `reset_atom` and `set_atom_var` (a value equal to the type's default
+  removes the var, as StrongDMM's quick edit).
+- Select tool (StrongDMM's `grab.go`): dragging outside the selection makes a new rectangle;
+  dragging inside moves the visible atoms of its tiles live, as one undo step, never past the map
+  edge. Tiles left behind keep their hidden atoms (and get the default turf/area if they lose
+  theirs); on the tiles it lands on, visible atoms are replaced and hidden ones stay. Each drag is
+  worked out afresh from the map as it was at the press, so moving back undoes the move.
+- The selection **floats**, as StrongDMM's: it remembers what each of its tiles covered, and that
+  comes back when it moves on, across several drags. A paste starts a floating selection of the
+  pasted tiles. Unlike StrongDMM, any other change to the map (another tool, undo) ends the
+  floating, checked with `Document::revision`, so a later move can't quietly undo other edits.
+  Leaving the Select tool or Ctrl+D deselects, as in StrongDMM. Undoing a move leaves the
+  selection where it was moved to, as in StrongDMM.
+- Clipboard (`clipboard`, StrongDMM's `dmmclip`): copy, cut and delete act on the selection while
+  the Select tool has one, or else on the hovered tile (the last one hovered, when the mouse is on
+  a menu). Copy keeps the visible atoms and what was visible; paste puts the block's bottom-left
+  tile at the hovered tile, replaces atoms of the types visible at copy time, keeps the others,
+  clips at the map edge, then selects the pasted tiles with the Select tool. One clipboard is
+  shared by all tabs. Copying also puts a text form of the tiles on the system clipboard: egui only
+  reports Ctrl+V when the system clipboard has something on it, and it is useful text anyway.
+- Move tool (StrongDMM's `move.go`): drags one atom from tile to tile, placed as Add places it (a
+  turf or area replaces the one it lands on; StrongDMM stacks while dragging and only cleans up
+  turfs). With Shift held it nudges `pixel_x`/`pixel_y` by the mouse movement in world pixels
+  instead, from where Shift went down. It picks the atom, as StrongDMM's.
+- Tile menu (right click; StrongDMM's `tilemenu`, `pquickedit`): coordinates, undo/redo, the
+  clipboard actions, then every atom of the tile, hidden ones included, with its icon, `name` and
+  path. Per atom: quick edit (Nudge X/Y for movables, a dir slider over the icon state's
+  directions; dragging edits live and makes one undo step on release), Move to Top / Up / Down /
+  to Bottom among the tile's objs and mobs (StrongDMM's "Move to Top/Bottom" only move one step;
+  those are our Up/Down), Select (pick), Delete, Replace, Reset to Default. `tools::edit_atom`
+  applies these. StrongDMM's quick edit is a preference and its nudge can target
+  `step_x`/`pixel_w`; ours is always shown and nudges `pixel_x/y` (preferences are stage 5).
 - An atom is referred to as `AtomRef` (tile, index in the tile, prefab); it is checked against the
   map before use, since any edit can make it stale.
 - Type filters (`TypeFilter`) match a path exactly or with subtypes, comparing whole segments
@@ -252,6 +285,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   is found as StrongDMM does: the last quad in draw order, in the chunks as last drawn, whose
   sprite pixel under the mouse isn't transparent (read from the CPU copy of the atlas). Hidden
   atoms aren't drawn, so they can't be hit. Only the current z-level is hit.
+- The selection is drawn as row runs (filled) plus its border edges (`Selection::runs`,
+  `border`), so a whole-map selection is a few hundred shapes, not 65,000.
 - Visibility filters hide by type path, e.g. all `/area`. They are a view setting and never change the
   map.
   One filter for the whole app, as StrongDMM's `PathsFilter`; hiding a type hides its subtypes.
@@ -368,12 +403,16 @@ Space to pan the view was done in stage 3.
 - [x] Toolbar, tool hotkeys (1 Add, 2 Fill, 3 Select, 4 Move as StrongDMM; 5–7 Pick, Delete, Replace)
 
 #### Stage 4b — selection and tile menu
+Core in `sleepydmm_core::tools`, `selection` and `clipboard`, tested; see
+[Operations and undo](#operations-and-undo) for the behaviour.
 - [ ] Select tool: a rectangle (stored as a set of tiles), drag inside it to move its contents
+  (floating, as StrongDMM's)
 - [ ] Copy/cut/paste/delete (visible paths only; app clipboard shared by tabs; paste at hovered
-  tile, bottom-left anchor, then selected)
+  tile, bottom-left anchor, then selected); Ctrl+C/X/V, Delete, Ctrl+D, Edit menu
 - [ ] Move tool (drag one atom; Shift-drag nudges `pixel_x/y`)
 - [ ] Right-click tile menu: coordinates, undo/redo, clipboard; per atom: quick edit (nudge, dir),
-  move to top/bottom (objs and mobs), select, delete, replace, reset to default, search
+  move to top/up/down/bottom (objs and mobs), select, delete, replace, reset to default. Search
+  moves to 4c, which builds search.
 
 #### Stage 4c — variables, prefabs, search, map settings
 - [ ] Variables panel editing: instance mode (Pick) vs prefab mode (prefabs panel; replaces every
@@ -381,7 +420,7 @@ Space to pan the view was done in stage 3.
   only, Show types, Show pins, Show tmp/const/static
 - [ ] Prefabs panel menu: new, delete, generate icon states, generate directions, copy type, search
 - [ ] Search by type or prefab (no typed prefab IDs): jump, select, delete, replace, delete/replace
-  all, limit to selection
+  all, limit to selection; "Search" in the tile menu
 - [ ] StrongDMM's "sanitize variables" (preference, off by default): its own undo step before
   writing, dropping vars equal to the type default
 - [ ] New map, resize map

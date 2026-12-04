@@ -86,6 +86,19 @@ impl IconCache {
         Ok(Sprite { icon: id, frame })
     }
 
+    /// How many directions (1, 4 or 8) the state shown for this icon and `icon_state` has, picked
+    /// as [`select_frame`] picks it. `None` if the icon or state is missing.
+    pub fn state_dirs(&mut self, icon: &str, icon_state: &str) -> Option<u32> {
+        let id = self.load(icon)?;
+        let metadata = &self.get(id).metadata;
+        if metadata.states.is_empty() {
+            return Some(1);
+        }
+        let find = |name: &str| metadata.get_icon_state(&StateIndex::from(name));
+        let state = find(icon_state).or_else(|| find(""))?;
+        Some(dir_count(state))
+    }
+
     /// The pixel rectangle `(x, y, width, height)` of a sprite in its icon's sheet.
     pub fn rect(&self, sprite: Sprite) -> (u32, u32, u32, u32) {
         self.get(sprite.icon).rect_of_index(sprite.frame)
@@ -125,10 +138,13 @@ fn dir_index(state: &State, dir: i32) -> u32 {
         9 => 7,
         _ => 0,
     };
-    let count = match state.dirs {
+    if index < dir_count(state) { index } else { 0 }
+}
+
+fn dir_count(state: &State) -> u32 {
+    match state.dirs {
         Dirs::One => 1,
         Dirs::Four => 4,
         Dirs::Eight => 8,
-    };
-    if index < count { index } else { 0 }
+    }
 }

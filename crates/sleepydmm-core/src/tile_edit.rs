@@ -4,8 +4,8 @@
 //! Each takes the tile's prefabs and returns the new list, keeping map order (movables, turfs,
 //! areas). The tools turn the result into an `Op::SetTile`.
 
-use sleepydmm_env::Environment;
-use sleepydmm_map::{AtomKind, Prefab, atom_kind, insert_prefab, is_subtype};
+use sleepydmm_env::{Environment, VarValue};
+use sleepydmm_map::{AtomKind, Constant, Prefab, atom_kind, insert_prefab, is_subtype};
 
 use crate::view::Visibility;
 
@@ -90,12 +90,152 @@ pub fn clear_visible(
     visibility: &Visibility,
     defaults: &TileDefaults,
 ) -> Vec<Prefab> {
-    let out = prefabs
+    replace_visible(prefabs, &[], visibility, defaults)
+}
+
+/// Puts the visible atoms of `new` in place of the visible atoms of `prefabs`, as StrongDMM's
+/// `TileReplace` (moving a selection) and paste: hidden atoms stay where they are, and hidden
+/// atoms of `new` are not brought along. A tile left without a turf or area gets the default one.
+pub fn replace_visible(
+    prefabs: &[Prefab],
+    new: &[Prefab],
+    visibility: &Visibility,
+    defaults: &TileDefaults,
+) -> Vec<Prefab> {
+    let mut out: Vec<Prefab> = prefabs
         .iter()
         .filter(|p| visibility.is_hidden(&p.path))
         .cloned()
         .collect();
+    for prefab in new.iter().filter(|p| visibility.is_visible(&p.path)) {
+        insert_prefab(&mut out, prefab.clone());
+    }
     restore_defaults(prefabs, out, defaults)
+}
+
+/// The atoms of a tile the visibility filter shows.
+pub fn visible_atoms(prefabs: &[Prefab], visibility: &Visibility) -> Vec<Prefab> {
+    prefabs
+        .iter()
+        .filter(|p| visibility.is_visible(&p.path))
+        .cloned()
+        .collect()
+}
+
+/// Adds a prefab as the Add tool does (without Alt) and says where it went, for the Move tool.
+pub fn place_atom(prefabs: &[Prefab], prefab: &Prefab) -> (Vec<Prefab>, usize) {
+    let out = add_prefab(prefabs, prefab, false);
+    let kind = atom_kind(&prefab.path);
+    // It goes last among its kind.
+    let index = out
+        .iter()
+        .rposition(|p| atom_kind(&p.path) == kind && p == prefab)
+        .expect("add_prefab adds the prefab");
+    (out, index)
+}
+
+/// Where the tile menu moves an obj or mob among the tile's movables. Later movables are drawn
+/// over earlier ones of the same layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveTo {
+    /// One place up: swapped with the next movable (StrongDMM's "Move to Top").
+    Up,
+    /// One place down: swapped with the previous movable (StrongDMM's "Move to Bottom").
+    Down,
+    /// Above every other movable.
+    Top,
+    /// Below every other movable.
+    Bottom,
+}
+
+/// Moves the movable at `index` among the tile's movables. Turfs and areas don't move.
+pub fn move_atom(prefabs: &[Prefab], index: usize, to: MoveTo) -> Vec<Prefab> {
+    let mut out = prefabs.to_vec();
+    let movable = |i: usize| {
+        out.get(i)
+            .is_some_and(|p| atom_kind(&p.path) == AtomKind::Movable)
+    };
+    if !movable(index) {
+        return out;
+    }
+    // Movables come first in map order; tolerate a tile that isn't in order.
+    let first = (0..index)
+        .rev()
+        .take_while(|&i| movable(i))
+        .last()
+        .unwrap_or(index);
+    let last = (index + 1..out.len())
+        .take_while(|&i| movable(i))
+        .last()
+        .unwrap_or(index);
+    match to {
+        MoveTo::Up if index < last => out.swap(index, index + 1),
+        MoveTo::Down if index > first => out.swap(index, index - 1),
+        MoveTo::Top => {
+            let atom = out.remove(index);
+            out.insert(last, atom);
+        }
+        MoveTo::Bottom => {
+            let atom = out.remove(index);
+            out.insert(first, atom);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Drops every instance var of the atom at `index` (StrongDMM's "Reset to Default").
+pub fn reset_atom(prefabs: &[Prefab], index: usize) -> Vec<Prefab> {
+    let mut out = prefabs.to_vec();
+    if let Some(prefab) = out.get_mut(index) {
+        prefab.vars.clear();
+    }
+    out
+}
+
+/// Sets a var on the atom at `index`. A value equal to the type's default (`default`, if known)
+/// removes the var instead, as StrongDMM's quick edit does.
+pub fn set_atom_var(
+    prefabs: &[Prefab],
+    index: usize,
+    name: &str,
+    value: Constant,
+    default: Option<&Constant>,
+) -> Vec<Prefab> {
+    let mut out = prefabs.to_vec();
+    if let Some(prefab) = out.get_mut(index) {
+        set_var(prefab, name, value, default);
+    }
+    out
+}
+
+/// Sets a var on a prefab, or removes it if `value` is the type's default.
+pub fn set_var(prefab: &mut Prefab, name: &str, value: Constant, default: Option<&Constant>) {
+    if default == Some(&value) {
+        prefab.vars.shift_remove(name);
+    } else if let Some(old) = prefab.vars.get_mut(name) {
+        *old = value;
+    } else {
+        prefab.vars.insert(name.to_owned(), value);
+    }
+}
+
+/// The value of a var on the type of `prefab` (not its instance vars), if it is a constant.
+pub fn type_default(env: &Environment, prefab: &Prefab, name: &str) -> Option<Constant> {
+    let id = env.find(&prefab.path)?;
+    match env.type_var(id, name) {
+        VarValue::Value(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// A var of `prefab` as a whole number: its own value, else its type's, else 0.
+pub fn int_var(env: Option<&Environment>, prefab: &Prefab, name: &str) -> i32 {
+    let value = match env {
+        Some(env) => env.instance_var(prefab, name).constant().cloned(),
+        None => prefab.vars.get(name).cloned(),
+    };
+    value.as_ref().and_then(Constant::to_int).unwrap_or(0)
 }
 
 /// Gives `new` the default turf (area) if `old` had a turf (area) and `new` has none. Tiles that
@@ -245,5 +385,109 @@ mod tests {
             paths(&clear_visible(&tile, &visibility, &defaults())),
             ["/mob/m", "/turf/space", "/area/hall"]
         );
+    }
+
+    #[test]
+    fn replace_visible_keeps_hidden_atoms_on_both_sides() {
+        let tile = prefabs(&["/obj/a", "/mob/m", "/turf/floor", "/area/hall"]);
+        let new = prefabs(&["/obj/b", "/mob/n", "/turf/wall", "/area/office"]);
+        let mut visibility = Visibility::new();
+        visibility.set_hidden("/mob", true);
+        visibility.set_hidden("/area", true);
+        // The tile's mob and area stay; the new mob and area aren't brought along.
+        assert_eq!(
+            paths(&replace_visible(&tile, &new, &visibility, &defaults())),
+            ["/mob/m", "/obj/b", "/turf/wall", "/area/hall"]
+        );
+        // Nothing hidden: the new list as it is.
+        assert_eq!(
+            replace_visible(&tile, &new, &Visibility::new(), &defaults()),
+            new
+        );
+        // A new list without a turf: the default comes back.
+        assert_eq!(
+            paths(&replace_visible(
+                &tile,
+                &prefabs(&["/obj/b"]),
+                &Visibility::new(),
+                &defaults()
+            )),
+            ["/obj/b", "/turf/space", "/area/space"]
+        );
+    }
+
+    #[test]
+    fn place_atom_says_where_it_went() {
+        let tile = prefabs(&["/obj/a", "/obj/b", "/turf/floor", "/area/hall"]);
+        let (out, index) = place_atom(&tile, &Prefab::from_path("/obj/a"));
+        assert_eq!(
+            paths(&out),
+            ["/obj/a", "/obj/b", "/obj/a", "/turf/floor", "/area/hall"]
+        );
+        assert_eq!(index, 2);
+        let (out, index) = place_atom(&tile, &Prefab::from_path("/turf/wall"));
+        assert_eq!(
+            paths(&out),
+            ["/obj/a", "/obj/b", "/turf/wall", "/area/hall"]
+        );
+        assert_eq!(index, 2);
+    }
+
+    #[test]
+    fn move_atom_moves_among_movables_only() {
+        let tile = prefabs(&["/obj/a", "/mob/m", "/obj/b", "/turf/floor", "/area/hall"]);
+        let moved = |index, to| paths(&move_atom(&tile, index, to)).join(" ");
+        assert_eq!(
+            moved(0, MoveTo::Up),
+            "/mob/m /obj/a /obj/b /turf/floor /area/hall"
+        );
+        assert_eq!(
+            moved(1, MoveTo::Down),
+            "/mob/m /obj/a /obj/b /turf/floor /area/hall"
+        );
+        assert_eq!(
+            moved(0, MoveTo::Top),
+            "/mob/m /obj/b /obj/a /turf/floor /area/hall"
+        );
+        assert_eq!(
+            moved(2, MoveTo::Bottom),
+            "/obj/b /obj/a /mob/m /turf/floor /area/hall"
+        );
+        // Already at the end: unchanged.
+        assert_eq!(move_atom(&tile, 2, MoveTo::Up), tile);
+        assert_eq!(move_atom(&tile, 2, MoveTo::Top), tile);
+        assert_eq!(move_atom(&tile, 0, MoveTo::Down), tile);
+        assert_eq!(move_atom(&tile, 0, MoveTo::Bottom), tile);
+        // Turfs and areas don't move, nor does anything out of range.
+        assert_eq!(move_atom(&tile, 3, MoveTo::Down), tile);
+        assert_eq!(move_atom(&tile, 9, MoveTo::Up), tile);
+    }
+
+    #[test]
+    fn set_var_removes_the_type_default() {
+        let mut tile = prefabs(&["/obj/a", "/turf/floor"]);
+        tile[0].vars.insert("name".into(), Constant::string("lamp"));
+        let set = set_atom_var(
+            &tile,
+            0,
+            "dir",
+            Constant::Float(4.0),
+            Some(&Constant::Float(2.0)),
+        );
+        assert_eq!(set[0].vars.get("dir"), Some(&Constant::Float(4.0)));
+        // Changing a var keeps its place.
+        let set = set_atom_var(&set, 0, "name", Constant::string("x"), None);
+        assert_eq!(set[0].vars.keys().collect::<Vec<_>>(), ["name", "dir"]);
+        let back = set_atom_var(
+            &set,
+            0,
+            "dir",
+            Constant::Float(2.0),
+            Some(&Constant::Float(2.0)),
+        );
+        assert!(!back[0].vars.contains_key("dir"));
+        assert_eq!(reset_atom(&set, 0)[0].vars.len(), 0);
+        assert_eq!(int_var(None, &set[0], "dir"), 4);
+        assert_eq!(int_var(None, &set[0], "pixel_x"), 0);
     }
 }
