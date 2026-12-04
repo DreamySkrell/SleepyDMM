@@ -144,6 +144,8 @@ enum PaneAction {
     New,
     Scratchpad,
     Split,
+    /// A map open in another pane.
+    Show(DocId),
 }
 
 const SCRATCHPAD_HINT: &str =
@@ -1455,6 +1457,25 @@ impl SleepyApp {
                     });
                 });
             ui.menu_button("⏷", |ui| {
+                // The maps open elsewhere, to have here too. The scratchpad has its own item.
+                let others: Vec<(DocId, &Document)> = self
+                    .workspace
+                    .docs_not_in(index)
+                    .filter(|(_, doc)| !self.is_scratchpad(doc))
+                    .collect();
+                if !others.is_empty() {
+                    ui.weak("Open maps");
+                    for (map, doc) in others {
+                        let mut item = ui.button(self.map_title(doc));
+                        if let Some(path) = doc.path() {
+                            item = item.on_hover_text(path.display().to_string());
+                        }
+                        if item.clicked() {
+                            chosen = Some(PaneAction::Show(map));
+                        }
+                    }
+                    ui.separator();
+                }
                 let items = [
                     (
                         "Open Available Map...",
@@ -1504,6 +1525,10 @@ impl SleepyApp {
                     self.open_scratchpad_in(index);
                 }
                 PaneAction::Split => self.split(),
+                PaneAction::Show(map) => {
+                    self.end_focused_stroke();
+                    self.workspace.show(index, map, MapView::new);
+                }
             }
         }
         if let Some(view) = close {

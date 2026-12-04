@@ -280,8 +280,9 @@ are added with the features that use them.
   scratchpad itself instead shows it twice, the new view starting where the old one looks (so it
   does if the scratchpad can't be opened, with whatever map is shown). With two panes it shows the
   current map in the other one. Opening a map puts it in the focused pane. The pane menu, a ⏷
-  after each pane's tabs, opens maps in that pane (Open Available Map, Open, New Map, Open
-  Scratchpad) and splits; further per-pane actions go there.
+  after each pane's tabs, lists the maps open elsewhere to show here too, opens others in that pane
+  (Open Available Map, Open, New Map, Open Scratchpad) and splits; further per-pane actions go
+  there.
 - Scratchpad (`scratchpad`): one map per codebase, for common prefabs and trial edits, at
   `scratchpads/<name>.dmm` in the app's data folder (`%APPDATA%\SleepyDMM\data`). A codebase with
   a config is named by it, so all its checkouts share one; any other by its `.dme`'s name and a
@@ -663,6 +664,7 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
   by two views
 - [x] The focused pane (the one last clicked) is what the tools, panels, menus and shortcuts act
   on; copy and paste work across panes
+- [x] The pane menu lists the maps open in the other pane, to show them in this one too
 - [x] Open Available Map has a collapsible section of recent maps above the list of all of them
 
 #### Stage 8b — scratchpad

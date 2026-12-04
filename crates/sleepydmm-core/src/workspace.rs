@@ -129,6 +129,13 @@ impl<V> Workspace<V> {
         self.docs().find(|(own, _)| *own == id).map(|(_, doc)| doc)
     }
 
+    /// The open maps that have no tab in `pane`, in the order they were opened.
+    pub fn docs_not_in(&self, pane: usize) -> impl Iterator<Item = (DocId, &Document)> {
+        let pane = self.panes.get(pane);
+        self.docs()
+            .filter(move |(id, _)| pane.is_none_or(|pane| pane.index_of(*id).is_none()))
+    }
+
     /// Every view, pane by pane.
     pub fn views(&self) -> impl Iterator<Item = &View<V>> {
         self.panes.iter().flat_map(|pane| &pane.views)
@@ -359,6 +366,23 @@ mod tests {
         ws.show(0, a, named("unused"));
         assert_eq!(layout(&ws), [">a* b"]);
         assert_eq!(ws.docs().count(), 2);
+    }
+
+    #[test]
+    fn a_pane_can_list_the_maps_it_lacks() {
+        let mut ws = Workspace::new();
+        let a = ws.open(0, doc(), named("a"));
+        let b = ws.open(0, doc(), named("b"));
+        let c = ws.open(1, doc(), named("c"));
+        let lacks = |ws: &Workspace<&str>, pane| -> Vec<DocId> {
+            ws.docs_not_in(pane).map(|(id, _)| id).collect()
+        };
+        assert_eq!(lacks(&ws, 0), [c]);
+        assert_eq!(lacks(&ws, 1), [a, b]);
+        ws.show(1, a, named("a2"));
+        assert_eq!(lacks(&ws, 1), [b]);
+        // A pane that isn't there yet has none of them.
+        assert_eq!(lacks(&ws, 5), [a, b, c]);
     }
 
     #[test]
