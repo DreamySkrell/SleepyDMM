@@ -236,6 +236,8 @@ pub struct SleepyApp {
     autosave: Autosave,
     visibility: Visibility,
     multi_z: bool,
+    /// Add picks the dir by the mouse's place in the tile.
+    aim_dir: bool,
     tree: EnvTree,
     inspector: Inspector,
     search: SearchPanel,
@@ -304,6 +306,7 @@ impl SleepyApp {
             autosave: Autosave::default(),
             visibility: start_visibility(),
             multi_z: settings.multi_z,
+            aim_dir: settings.aim_dir,
             tree: EnvTree::default(),
             inspector: Inspector::default(),
             search: SearchPanel::default(),
@@ -381,6 +384,7 @@ impl SleepyApp {
         settings.pane_split = (self.splits.x, self.splits.y);
         settings.sanitize = self.sanitize;
         settings.multi_z = self.multi_z;
+        settings.aim_dir = self.aim_dir;
         settings.tree_checkboxes = self.tree.visibility_mode;
         settings.search_by_area = self.search.by_area;
         settings.search_by_type = self.search.by_type;
@@ -1058,6 +1062,7 @@ impl SleepyApp {
         let edit = EditInput {
             visibility: &self.visibility,
             multi_z: self.multi_z,
+            aim: self.aim_dir,
             prefab: self.inspector.selected_prefab.as_ref(),
             clipboard: self.clipboard.as_ref(),
             focused: true,
@@ -1844,6 +1849,7 @@ impl SleepyApp {
             let edit = EditInput {
                 visibility: &self.visibility,
                 multi_z: self.multi_z,
+                aim: self.aim_dir,
                 prefab: self.inspector.selected_prefab.as_ref(),
                 clipboard: self.clipboard.as_ref(),
                 focused,
@@ -1892,6 +1898,11 @@ impl SleepyApp {
                     self.tool.choose(tool);
                 }
             }
+            ui.separator();
+            ui.toggle_value(&mut self.aim_dir, "Aim Dir").on_hover_text(
+                "Add picks the dir by the mouse's place in the tile: the nearest edge for an icon                  with 4 dirs, a 3×3 grid for one with 8 (its middle keeps the prefab's dir).
+                 Holding Ctrl does the same.",
+            );
             ui.separator();
             match &self.inspector.selected_prefab {
                 Some(prefab) => {

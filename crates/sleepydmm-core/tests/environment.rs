@@ -10,12 +10,12 @@ use sleepydmm_core::search::{
     AtomQuery, Query, TypeMatch, VarQuery, VarScope, VarTest, change_found, find,
 };
 use sleepydmm_core::tile_edit::TileDefaults;
-use sleepydmm_core::tools::AtomRef;
+use sleepydmm_core::tools::{AtomRef, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::var_edit::{
     VarChange, change_var, edit_instance, edit_prefab, parse_var_text, sanitize_document,
 };
 use sleepydmm_core::var_input::LiveEdit;
-use sleepydmm_core::view::LookCache;
+use sleepydmm_core::view::{LookCache, Point, Visibility};
 
 const CODE: &str = r#"
 /obj/lamp
@@ -712,4 +712,39 @@ fn a_live_edit_without_copies_only_changes_the_prefab() {
     );
     edit.finish(Some(&mut doc));
     assert!(!doc.can_undo());
+}
+
+#[test]
+fn aiming_at_the_default_dir_removes_the_var() {
+    let fixture = fixture();
+    let map = GridMap::new(
+        Coord3::new(1, 1, 1),
+        vec![Prefab::from_path("/turf"), Prefab::from_path("/area")],
+    );
+    let mut doc = Document::new(map);
+    let before = doc.map().clone();
+    let mut lamp = Prefab::from_path("/obj/lamp");
+    lamp.vars.insert("dir".to_owned(), Constant::Float(4.0));
+    let defaults = TileDefaults::from_env(&fixture.env);
+    let visibility = Visibility::new();
+    // Below the tile's centre: south, which is every atom's own dir.
+    let input = ToolInput {
+        tile: Some(Coord3::new(1, 1, 1)),
+        world: Some(Point::new(16.0, 30.0)),
+        atom: None,
+        prefab: Some(&lamp),
+        mods: ToolMods::default(),
+        aim: true,
+        prefab_dirs: 4,
+        visibility: &visibility,
+        defaults: &defaults,
+        env: Some(&fixture.env),
+    };
+    let mut tools = ToolState::new(Tool::Add);
+    tools.press(&mut doc, input).unwrap();
+    tools.release(&mut doc, input).unwrap();
+    let placed = &doc.map().grid().get(Coord3::new(1, 1, 1)).unwrap().prefabs[0];
+    assert_eq!(placed, &Prefab::from_path("/obj/lamp"));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
 }

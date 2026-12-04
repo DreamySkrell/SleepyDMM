@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions,
 };
 use sleepydmm_core::env::{CodebaseConfig, Environment};
+use sleepydmm_core::map::Prefab;
 use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::view::{Look, LookCache};
 
@@ -81,6 +82,16 @@ impl EnvState {
     }
 
     /// An image of a look, `size` points square, or `None` if it draws nothing.
+    /// How many dirs (1, 4 or 8) the icon state `prefab` shows has; 1 if it has no icon.
+    pub fn dir_count(&mut self, prefab: &Prefab) -> u32 {
+        let vars = self.env.render_vars(prefab);
+        let icons = self.looks.sprites_mut().icons();
+        vars.icon
+            .as_deref()
+            .and_then(|icon| icons.state_dirs(icon, &vars.icon_state))
+            .unwrap_or(1)
+    }
+
     pub fn icon_of(
         &mut self,
         ctx: &egui::Context,

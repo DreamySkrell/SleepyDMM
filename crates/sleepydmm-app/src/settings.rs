@@ -35,6 +35,8 @@ pub struct Settings {
     pub pane_split: (f32, f32),
     pub sanitize: bool,
     pub multi_z: bool,
+    /// Add picks the dir by the mouse's place in the tile.
+    pub aim_dir: bool,
     /// The environment tree shows visibility checkboxes.
     pub tree_checkboxes: bool,
     pub search_by_area: bool,
@@ -61,6 +63,7 @@ impl Default for Settings {
             pane_split: (0.5, 0.5),
             sanitize: true,
             multi_z: true,
+            aim_dir: false,
             tree_checkboxes: false,
             search_by_area: false,
             search_by_type: false,

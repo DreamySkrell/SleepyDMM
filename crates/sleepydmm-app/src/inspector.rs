@@ -449,17 +449,7 @@ impl Inspector {
                 self.add_extras(made);
             }
             PrefabAction::Dirs(prefab) => {
-                let vars = env.env.render_vars(&prefab);
-                let dirs = vars
-                    .icon
-                    .as_deref()
-                    .and_then(|icon| {
-                        env.looks
-                            .sprites_mut()
-                            .icons()
-                            .state_dirs(icon, &vars.icon_state)
-                    })
-                    .unwrap_or(1);
+                let dirs = env.dir_count(&prefab);
                 let made = dir_variants(&env.env, &prefab, dirs);
                 self.add_extras(made);
             }
@@ -598,7 +588,7 @@ impl Inspector {
         let mut reset = None;
         let mut toggle_pin = None;
         let mut search_var = None;
-        let dir_count = var_inputs::dir_count(env, &prefab);
+        let dir_count = env.dir_count(&prefab);
         let mut events = InputEvents::default();
         egui::ScrollArea::vertical()
             .id_salt("vars")

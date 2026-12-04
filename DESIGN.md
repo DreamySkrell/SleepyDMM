@@ -215,12 +215,16 @@ are added with the features that use them.
   (`sleepydmm_core::bulk`: set/remove var, replace type, delete type) are the first such tools.
 - Map tools (`sleepydmm_core::tools`). The app reports a press,
   drags and a release with a `ToolInput` (hovered tile, mouse position, hovered atom, selected
-  prefab, Alt/Ctrl/Shift, visibility, tile defaults, environment); `ToolState` edits the
+  prefab and its icon state's dir count, Alt/Ctrl/Shift, the Aim Dir toggle, visibility, tile
+  defaults, environment); `ToolState` edits the
   `Document` and returns what changed and what Pick picked. A stroke is one undo step. Add,
   Alt+Delete, moving the selection and Move edit as the mouse moves (`begin`/`edit`/`commit`),
   Add and Alt+Delete each tile once per stroke; Fill edits on release. Add with Shift places one
   obj or mob per click, moved by the mouse's distance from the tile's centre in pixels (Move's
-  Shift nudges `pixel_x/y` too, so Shift means "by pixels" for both). If something else
+  Shift nudges `pixel_x/y` too, so Shift means "by pixels" for both). Aiming (the toggle, or
+  Ctrl), Add sets `dir` from where in the tile the mouse is: the nearest edge for 4 dirs, a 3×3
+  grid for 8, whose centre keeps the prefab's dir; the type's default removes the var, and a
+  whole stroke gets the dir aimed at when it began. If something else
   commits the document mid-stroke (undo, save), the stroke ends. `preview` says what to
   highlight.
 - Tile edits (`tile_edit`) are pure functions on a tile's prefab list: `add_prefab`, `remove_atom`, `replace_atom`, `clear_visible` and `replace_visible` (hidden
@@ -754,12 +758,14 @@ submenu; this makes them quick.
 - [x] The rows are egui `SubMenu`s on a button of our own, which says where the ▲▼ go; no tile
   panel was needed
 
-#### Stage 9d — place with direction
-- [ ] In Add (not Fill), the mouse's position in the tile picks the `dir`: with a 4-dir icon state
+#### Stage 9d — place with direction (done)
+A drag keeps the dir aimed at where the button went down: it enters further tiles at their edges.
+- [x] In Add (not Fill), the mouse's position in the tile picks the `dir`: with a 4-dir icon state
   the nearest edge (four triangles), with an 8-dir one a 3×3 grid whose centre keeps the prefab's
   dir. States with one dir are placed as usual. The ghost shows the result
-- [ ] On while a toolbar toggle is set or Ctrl is held; combines with Shift (pixel offset) and Alt
-- [ ] Only `dir` is set (a type's default removes the var); no pixel offsets for wall-mounted things
+- [x] On while a toolbar toggle (Aim Dir, saved between runs) is set or Ctrl is held; combines
+  with Shift (pixel offset) and Alt
+- [x] Only `dir` is set (a type's default removes the var); no pixel offsets for wall-mounted things
 
 #### Stage 9e — code
 - [ ] Go to Definition on an atom in the tile menu, as in the environment tree

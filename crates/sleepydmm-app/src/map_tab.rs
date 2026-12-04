@@ -27,7 +27,7 @@ use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::map::{Coord3, EditError, Prefab};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
-use sleepydmm_core::tools::{AtomRef, Mark, Tool, ToolInput, ToolMods, ToolState};
+use sleepydmm_core::tools::{AtomRef, Mark, Preview, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
     self, AtomFilter, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
 };
@@ -64,6 +64,8 @@ pub struct EditInput<'a> {
     pub multi_z: bool,
     /// The prefab Add, Fill and Replace place.
     pub prefab: Option<&'a Prefab>,
+    /// The toolbar's Aim Dir toggle.
+    pub aim: bool,
     /// The clipboard, shared by all maps.
     pub clipboard: Option<&'a Clipboard>,
     /// This view is in the focused pane, so it takes the keyboard.
@@ -428,6 +430,7 @@ impl MapTab<'_> {
             self.view.needs_fit = false;
         }
         self.handle_input(ui, &response, rect, edit.focused);
+        let prefab_dirs = edit.prefab.map_or(1, |prefab| env.dir_count(prefab));
         // The atom under the mouse, from the chunks as last drawn, so it is the one on screen.
         self.view.hovered_atom = self.view.hover_world.and_then(|world| {
             let hit = self
@@ -437,7 +440,7 @@ impl MapTab<'_> {
             let atom = AtomRef::at(self.doc.map(), hit.coord, hit.index)?;
             Some((atom, hit.quad))
         });
-        let mut output = self.run_tool(ui, &response, env, edit);
+        let mut output = self.run_tool(ui, &response, env, edit, prefab_dirs);
         if response.secondary_clicked() {
             self.view.tools.end_stroke(self.doc);
             self.view.menu_tile = self
@@ -489,8 +492,16 @@ impl MapTab<'_> {
         if building {
             ctx.request_repaint();
         }
+        let mods = ui.input(read_mods);
+        let preview = self
+            .view
+            .tools
+            .preview(self.tool_input(env, edit, mods, prefab_dirs));
         // Before the textures are synced: a prefab not drawn yet is packed into the atlas here.
-        let ghost_look = edit.prefab.map(|prefab| env.looks.look(&env.env, prefab));
+        let ghost_look = preview
+            .ghost_prefab
+            .as_ref()
+            .map(|prefab| env.looks.look(&env.env, prefab));
         env.sync_textures(&ctx);
 
         // Paint on a layer of our own, transformed from world to screen pixels.
@@ -527,16 +538,7 @@ impl MapTab<'_> {
             Stroke::new(pixel, Color32::from_gray(90)),
             StrokeKind::Outside,
         );
-        let mods = ui.input(read_mods);
-        self.paint_preview(
-            &painter,
-            env,
-            edit,
-            mods,
-            pixel,
-            ghost_look.as_ref(),
-            visible,
-        );
+        self.paint_preview(&painter, env, preview, pixel, ghost_look.as_ref(), visible);
         output
     }
 
@@ -545,6 +547,7 @@ impl MapTab<'_> {
         env: &'a EnvState,
         edit: &EditInput<'a>,
         mods: ToolMods,
+        prefab_dirs: u32,
     ) -> ToolInput<'a> {
         ToolInput {
             tile: self
@@ -555,6 +558,8 @@ impl MapTab<'_> {
             atom: self.view.hovered_atom.as_ref().map(|(atom, _)| atom),
             prefab: edit.prefab,
             mods,
+            aim: edit.aim,
+            prefab_dirs,
             visibility: edit.visibility,
             defaults: &env.defaults,
             env: Some(&env.env),
@@ -568,6 +573,7 @@ impl MapTab<'_> {
         response: &egui::Response,
         env: &EnvState,
         edit: &EditInput,
+        prefab_dirs: u32,
     ) -> TabOutput {
         let (pressed, down, space, mods) = ui.input(|i| {
             (
@@ -587,6 +593,8 @@ impl MapTab<'_> {
             atom: self.view.hovered_atom.as_ref().map(|(atom, _)| atom),
             prefab: edit.prefab,
             mods,
+            aim: edit.aim,
+            prefab_dirs,
             visibility: edit.visibility,
             defaults: &env.defaults,
             env: Some(&env.env),
@@ -619,13 +627,11 @@ impl MapTab<'_> {
         &self,
         painter: &egui::Painter,
         env: &EnvState,
-        edit: &EditInput,
-        mods: ToolMods,
+        preview: Preview,
         pixel: f32,
         ghost_look: Option<&view::Look>,
         visible: view::Rect,
     ) {
-        let preview = self.view.tools.preview(self.tool_input(env, edit, mods));
         let size = self.doc.map().size();
         let tile_rect = |c: Coord3| to_rect(view::tile_rect(c.x, c.y, size));
         let selection = self.view.tools.selection();

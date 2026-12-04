@@ -68,8 +68,9 @@ impl Tool {
         match self {
             Tool::Add => {
                 "Place the selected prefab: objs on top, a turf or area replaces the old one.\n\
-                 Hold Alt: an obj replaces every obj, a turf or area is stacked.
-                 Hold Shift: place one obj or mob where the mouse is, by pixels (pixel_x,                  pixel_y)."
+                 Hold Alt: an obj replaces every obj, a turf or area is stacked.\n\
+                 Hold Shift: place one obj or mob where the mouse is, by pixels (pixel_x, pixel_y).\n\
+                 Hold Ctrl (or turn on Aim Dir): the mouse's place in the tile picks the dir."
             }
             Tool::Fill => {
                 "Drag a rectangle to fill it with the selected prefab, placed as by Add.\n\
@@ -218,6 +219,11 @@ pub struct ToolInput<'a> {
     /// The prefab Add, Fill and Replace place.
     pub prefab: Option<&'a Prefab>,
     pub mods: ToolMods,
+    /// Add picks the `dir` by the mouse's place in the tile (the toolbar's toggle; Ctrl does
+    /// the same while held).
+    pub aim: bool,
+    /// How many dirs (1, 4 or 8) the icon state of `prefab` has.
+    pub prefab_dirs: u32,
     pub visibility: &'a Visibility,
     pub defaults: &'a TileDefaults,
     /// The codebase, for type defaults: a var set to its type's default is removed.
@@ -261,13 +267,21 @@ pub struct Preview {
     pub ghost: Vec<Coord3>,
     /// Pixels (x right, y up) the ghost is moved by on top of its own offset: Add with Shift.
     pub ghost_offset: [i32; 2],
+    /// What the ghost shows: the selected prefab, turned as Add would place it when aiming.
+    pub ghost_prefab: Option<Prefab>,
 }
 
 /// A stroke in progress.
 #[derive(Debug, Clone)]
 enum Stroke {
-    /// Add: tiles placed on so far, each once per stroke (StrongDMM's `editedTiles`).
-    Add(HashSet<Coord3>),
+    /// Add.
+    Add {
+        /// Tiles placed on so far, each once per stroke (StrongDMM's `editedTiles`).
+        done: HashSet<Coord3>,
+        /// The dir aimed at when the button went down, which every tile of the stroke gets:
+        /// a drag enters tiles at their edges, so it couldn't aim on each.
+        dir: Option<i32>,
+    },
     /// Fill: the rectangle's corners.
     Fill { start: Coord3, end: Coord3 },
     /// Delete with Alt: tiles cleared so far.
@@ -488,7 +502,10 @@ impl ToolState {
             Tool::Add => {
                 if input.prefab.is_some() && input.tile.is_some() {
                     doc.begin("Add Atoms");
-                    self.stroke = Some(Stroke::Add(HashSet::new()));
+                    self.stroke = Some(Stroke::Add {
+                        done: HashSet::new(),
+                        dir: aimed_dir(&input),
+                    });
                     result = self.drag(doc, input)?;
                 }
             }
@@ -579,7 +596,7 @@ impl ToolState {
         // Something else (undo, save) committed the document's edit: the stroke is over.
         if matches!(
             self.stroke,
-            Some(Stroke::Add(_) | Stroke::Clear(_) | Stroke::MoveArea(_) | Stroke::Move(_))
+            Some(Stroke::Add { .. } | Stroke::Clear(_) | Stroke::MoveArea(_) | Stroke::Move(_))
         ) && !doc.is_editing()
         {
             self.stroke = None;
@@ -595,18 +612,19 @@ impl ToolState {
         let offset = add_offset(self.tool, &input);
         match &mut self.stroke {
             // With Shift, one atom per click, put down exactly where the mouse is.
-            Some(Stroke::Add(done)) if offset.is_some() && !done.is_empty() => {}
-            Some(Stroke::Add(done)) => {
+            Some(Stroke::Add { done, .. }) if offset.is_some() && !done.is_empty() => {}
+            Some(Stroke::Add { done, dir }) => {
                 if let Some(prefab) = input.prefab
                     && done.insert(tile)
                 {
+                    let prefab = with_dir(prefab, *dir, input.env);
                     let prefab = match offset {
                         Some([dx, dy]) => {
-                            let x = int_var(input.env, prefab, "pixel_x") + dx;
-                            let y = int_var(input.env, prefab, "pixel_y") + dy;
-                            with_pixel_offset(prefab, x, y, input.env)
+                            let x = int_var(input.env, &prefab, "pixel_x") + dx;
+                            let y = int_var(input.env, &prefab, "pixel_y") + dy;
+                            with_pixel_offset(&prefab, x, y, input.env)
                         }
-                        None => prefab.clone(),
+                        None => prefab,
                     };
                     let prefabs = add_prefab(tile_prefabs(doc, tile), &prefab, input.mods.alt);
                     result.changes = doc.edit(one_tile(tile, prefabs))?;
@@ -663,7 +681,7 @@ impl ToolState {
                     result.changes = doc.apply("Fill Atoms", tx)?;
                 }
             }
-            Some(Stroke::Add(_) | Stroke::Clear(_) | Stroke::Move(_)) => {
+            Some(Stroke::Add { .. } | Stroke::Clear(_) | Stroke::Move(_)) => {
                 doc.commit();
             }
             Some(Stroke::MoveArea(area)) => self.finish_area_move(doc, *area),
@@ -742,7 +760,7 @@ impl ToolState {
         let mut preview = Preview::default();
         let alt = input.mods.alt;
         match &self.stroke {
-            Some(Stroke::Add(done)) => {
+            Some(Stroke::Add { done, .. }) => {
                 let mark = if alt { Mark::Alt } else { Mark::Normal };
                 preview.tiles = done.iter().map(|&c| (c, mark)).collect();
             }
@@ -780,9 +798,14 @@ impl ToolState {
                 (None, Tool::Add | Tool::Fill) => input.tile.into_iter().collect(),
                 _ => Vec::new(),
             };
+            let mut dir = None;
             if self.stroke.is_none() {
                 preview.ghost_offset = add_offset(self.tool, &input).unwrap_or_default();
+                if self.tool == Tool::Add {
+                    dir = aimed_dir(&input);
+                }
             }
+            preview.ghost_prefab = Some(with_dir(prefab, dir, input.env));
         }
         preview
     }
@@ -912,12 +935,72 @@ fn add_offset(tool: Tool, input: &ToolInput) -> Option<[i32; 2]> {
     if tool != Tool::Add || !input.mods.shift || atom_kind(&prefab.path) != AtomKind::Movable {
         return None;
     }
+    let (x, y) = from_tile_centre(input.world?);
+    Some([x.round() as i32, y.round() as i32])
+}
+
+/// Where a mouse position is from the centre of its tile, in pixels (x right, y up).
+fn from_tile_centre(world: Point) -> (f32, f32) {
     // Tiles start at multiples of the tile size; world y grows downwards.
-    let world = input.world?;
     let half = TILE_SIZE / 2.0;
     let x = world.x.rem_euclid(TILE_SIZE) - half;
     let y = half - world.y.rem_euclid(TILE_SIZE);
-    Some([x.round() as i32, y.round() as i32])
+    (x, y)
+}
+
+/// The dir Add places with while aiming (the toggle or Ctrl). `None` when not aiming, or where
+/// the mouse leaves the prefab's own dir.
+fn aimed_dir(input: &ToolInput) -> Option<i32> {
+    if !(input.aim || input.mods.ctrl) {
+        return None;
+    }
+    let (x, y) = from_tile_centre(input.world?);
+    dir_at(x, y, input.prefab_dirs)
+}
+
+/// The dir a point of a tile (pixels from its centre, x right, y up) stands for, with an icon
+/// state of `count` dirs: of four, that of the nearest edge; of eight, that of the cell of a 3×3
+/// grid, whose centre stands for none. A state with one dir has nothing to pick.
+fn dir_at(x: f32, y: f32, count: u32) -> Option<i32> {
+    const NORTH: i32 = 1;
+    const SOUTH: i32 = 2;
+    const EAST: i32 = 4;
+    const WEST: i32 = 8;
+    match count {
+        8.. => {
+            let third = TILE_SIZE / 6.0;
+            let side = |v: f32, low, high| match v {
+                v if v < -third => low,
+                v if v > third => high,
+                _ => 0,
+            };
+            let dir = side(x, WEST, EAST) | side(y, SOUTH, NORTH);
+            (dir != 0).then_some(dir)
+        }
+        4..=7 => Some(if x.abs() > y.abs() {
+            if x > 0.0 { EAST } else { WEST }
+        } else if y > 0.0 {
+            NORTH
+        } else {
+            SOUTH
+        }),
+        _ => None,
+    }
+}
+
+/// `prefab` turned to `dir`, if there is one; its type's default removes the var.
+fn with_dir(prefab: &Prefab, dir: Option<i32>, env: Option<&Environment>) -> Prefab {
+    let mut prefab = prefab.clone();
+    if let Some(dir) = dir {
+        let default = env.and_then(|env| type_default(env, &prefab, "dir"));
+        set_var(
+            &mut prefab,
+            "dir",
+            Constant::Float(dir as f32),
+            default.as_ref(),
+        );
+    }
+    prefab
 }
 
 /// Edits one atom's tile (the tile menu's edits). `edit` gets the tile's prefabs and the atom's

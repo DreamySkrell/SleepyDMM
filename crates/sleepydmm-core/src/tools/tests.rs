@@ -36,6 +36,8 @@ struct Env {
     defaults: TileDefaults,
     prefab: Option<Prefab>,
     mods: ToolMods,
+    aim: bool,
+    prefab_dirs: u32,
 }
 
 impl Env {
@@ -45,6 +47,8 @@ impl Env {
             defaults: defaults(),
             prefab: prefab.map(Prefab::from_path),
             mods: ToolMods::default(),
+            aim: false,
+            prefab_dirs: 1,
         }
     }
 
@@ -59,6 +63,8 @@ impl Env {
             atom,
             prefab: self.prefab.as_ref(),
             mods: self.mods,
+            aim: self.aim,
+            prefab_dirs: self.prefab_dirs,
             visibility: &self.visibility,
             defaults: &self.defaults,
             env: None,
@@ -949,4 +955,136 @@ fn shift_add_places_one_movable_where_the_mouse_is() {
         assert_eq!(wall, &Prefab::from_path("/turf/wall"));
     }
     assert_undo_restores(&mut doc, &before);
+}
+
+/// An input over tile (x, y) of a 3×3 map, `dx`, `dy` pixels from its centre (y up).
+fn aim_at(env: &Env, x: i32, y: i32, dx: f32, dy: f32) -> ToolInput<'_> {
+    let centre = |tiles: i32| (tiles as f32 + 0.5) * TILE_SIZE;
+    let world = Point::new(centre(x - 1) + dx, centre(3 - y) - dy);
+    ToolInput {
+        world: Some(world),
+        ..env.at(x, y)
+    }
+}
+
+fn dir_of(doc: &Document, x: i32, y: i32) -> Option<f32> {
+    let tile = doc.map().grid().get(Coord3::new(x, y, 1)).unwrap();
+    match tile.prefabs[0].vars.get("dir") {
+        Some(Constant::Float(dir)) => Some(*dir),
+        _ => None,
+    }
+}
+
+#[test]
+fn four_dirs_are_picked_by_the_nearest_edge() {
+    assert_eq!(dir_at(0.0, 10.0, 4), Some(1));
+    assert_eq!(dir_at(3.0, -10.0, 4), Some(2));
+    assert_eq!(dir_at(10.0, 9.0, 4), Some(4));
+    assert_eq!(dir_at(-10.0, -9.0, 4), Some(8));
+    assert_eq!(dir_at(9.0, 10.0, 4), Some(1));
+    assert_eq!(dir_at(10.0, 10.0, 1), None);
+}
+
+#[test]
+fn eight_dirs_are_picked_by_a_grid_with_a_free_centre() {
+    let rows = [
+        (12.0, [Some(9), Some(1), Some(5)]),
+        (0.0, [Some(8), None, Some(4)]),
+        (-12.0, [Some(10), Some(2), Some(6)]),
+    ];
+    for (y, dirs) in rows {
+        for (x, dir) in [-12.0, 0.0, 12.0].into_iter().zip(dirs) {
+            assert_eq!(dir_at(x, y, 8), dir, "at {x}, {y}");
+        }
+    }
+    // Cells are thirds of the tile.
+    assert_eq!(dir_at(5.0, -5.0, 8), None);
+    assert_eq!(dir_at(6.0, -6.0, 8), Some(6));
+}
+
+#[test]
+fn add_aims_with_the_toggle_or_ctrl() {
+    for (aim, ctrl) in [(true, false), (false, true), (false, false)] {
+        let mut doc = doc();
+        let before = doc.map().clone();
+        let mut env = Env::new(Some("/obj/lamp"));
+        env.prefab_dirs = 4;
+        env.aim = aim;
+        env.mods.ctrl = ctrl;
+        let mut tools = ToolState::new(Tool::Add);
+        let input = aim_at(&env, 1, 1, 12.0, 1.0);
+        let preview = tools.preview(input);
+        let dir = (aim || ctrl).then_some(4.0);
+        let ghost = preview.ghost_prefab.unwrap();
+        assert_eq!(ghost.vars.contains_key("dir"), dir.is_some());
+        tools.press(&mut doc, input).unwrap();
+        tools.release(&mut doc, input).unwrap();
+        assert_eq!(dir_of(&doc, 1, 1), dir);
+        assert_undo_restores(&mut doc, &before);
+    }
+}
+
+#[test]
+fn an_add_drag_keeps_the_dir_aimed_at_the_press() {
+    let mut doc = doc();
+    let before = doc.map().clone();
+    let mut env = Env::new(Some("/obj/lamp"));
+    env.prefab_dirs = 4;
+    env.aim = true;
+    let mut tools = ToolState::new(Tool::Add);
+    tools
+        .press(&mut doc, aim_at(&env, 1, 1, 0.0, 12.0))
+        .unwrap();
+    // Entering the next tile by its west edge.
+    let next = aim_at(&env, 2, 1, -15.0, 0.0);
+    tools.drag(&mut doc, next).unwrap();
+    tools.release(&mut doc, next).unwrap();
+    assert_eq!(dir_of(&doc, 1, 1), Some(1.0));
+    assert_eq!(dir_of(&doc, 2, 1), Some(1.0));
+    assert_undo_restores(&mut doc, &before);
+}
+
+#[test]
+fn aiming_combines_with_shift_and_alt() {
+    let mut doc = doc();
+    let mut env = Env::new(Some("/obj/lamp"));
+    env.prefab_dirs = 4;
+    let mut tools = ToolState::new(Tool::Add);
+    let input = env.at(1, 1);
+    tools.press(&mut doc, input).unwrap();
+    tools.release(&mut doc, input).unwrap();
+    let before = doc.map().clone();
+
+    env.aim = true;
+    env.mods.alt = true;
+    env.mods.shift = true;
+    let input = aim_at(&env, 1, 1, -12.0, 3.0);
+    tools.press(&mut doc, input).unwrap();
+    tools.release(&mut doc, input).unwrap();
+    // Alt replaced the first lamp.
+    assert_eq!(
+        paths_at(&doc, 1, 1),
+        ["/obj/lamp", "/turf/floor", "/area/hall"]
+    );
+    let lamp = &doc.map().grid().get(Coord3::new(1, 1, 1)).unwrap().prefabs[0];
+    let var = |name| lamp.vars.get(name).cloned();
+    assert_eq!(var("dir"), Some(Constant::Float(8.0)));
+    assert_eq!(var("pixel_x"), Some(Constant::Float(-12.0)));
+    assert_eq!(var("pixel_y"), Some(Constant::Float(3.0)));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn fill_does_not_aim() {
+    let mut doc = doc();
+    let mut env = Env::new(Some("/obj/lamp"));
+    env.prefab_dirs = 4;
+    env.aim = true;
+    let mut tools = ToolState::new(Tool::Fill);
+    let input = aim_at(&env, 1, 1, 12.0, 0.0);
+    assert_eq!(tools.preview(input).ghost_prefab, env.prefab);
+    tools.press(&mut doc, input).unwrap();
+    tools.release(&mut doc, input).unwrap();
+    assert_eq!(dir_of(&doc, 1, 1), None);
 }

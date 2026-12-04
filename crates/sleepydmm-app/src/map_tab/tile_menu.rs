@@ -498,17 +498,7 @@ impl MapTab<'_> {
         env: &mut EnvState,
         atom: &AtomRef,
     ) -> Option<String> {
-        let vars = env.env.render_vars(&atom.prefab);
-        let count = vars
-            .icon
-            .as_deref()
-            .and_then(|icon| {
-                env.looks
-                    .sprites_mut()
-                    .icons()
-                    .state_dirs(icon, &vars.icon_state)
-            })
-            .unwrap_or(1) as usize;
+        let count = env.dir_count(&atom.prefab) as usize;
         let dir = int_var(Some(&env.env), &atom.prefab, "dir");
         let mut step = DIRS.iter().position(|&(d, _)| d == dir).unwrap_or(1) + 1;
         let response = ui.add_enabled(

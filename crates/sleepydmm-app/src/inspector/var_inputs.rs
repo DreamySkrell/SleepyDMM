@@ -52,20 +52,6 @@ pub struct Live {
     grip: Grip,
 }
 
-/// How many dirs the prefab's icon state has.
-pub fn dir_count(env: &mut EnvState, prefab: &Prefab) -> u32 {
-    let vars = env.env.render_vars(prefab);
-    vars.icon
-        .as_deref()
-        .and_then(|icon| {
-            env.looks
-                .sprites_mut()
-                .icons()
-                .state_dirs(icon, &vars.icon_state)
-        })
-        .unwrap_or(1)
-}
-
 /// A small square button at `rect` with an id of its own, so that it keeps its state when the
 /// widgets above it come and go. Without a `sense` it is shown as disabled.
 fn square(
