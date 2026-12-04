@@ -623,6 +623,7 @@ floor decals.
 - [ ] scratchpad, more complex use case: cut selected (room/area/rect) into a temporary scratchpad map, edit the tiles and atoms there, and then paste bring it back into the main map
 - [ ] variables panel visibility improvements (show pins and/or modified at the same time, show pinned vars last that the atom doesn't have)
 - [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
+- [ ] an easy way to rearrange order of atoms in a tile (so X draws on top of Y)
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
