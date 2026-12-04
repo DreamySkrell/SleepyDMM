@@ -2,10 +2,15 @@
 //! at its tile, and to every marker of its colour beside it. Junctions are several cables with an
 //! end in common. It places a knot only at a dead end.
 
+use std::collections::BTreeSet;
+
 use sleepydmm_env::{Autowire, Environment, TypeId, VarValue, is_subpath};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
 
-use super::{EAST, Fate, NORTH, Outcome, Problem, SOUTH, Scope, WEST, connected_sides, run};
+use super::{
+    Choice, EAST, Fate, NORTH, Outcome, Problem, SOUTH, Scope, WEST, connected_sides, run,
+    type_color,
+};
 
 fn text<'a>(env: &'a Environment, prefab: &'a Prefab, name: &str) -> Option<&'a str> {
     env.instance_var(prefab, name)
@@ -88,14 +93,46 @@ fn cable_type(env: &Environment, base: TypeId, wanted: (u8, u8)) -> Option<&str>
     found.into_iter().min().map(|(.., path)| path)
 }
 
-/// Replaces the markers in scope with the cables their neighbours call for.
-pub fn autowire(map: &GridMap, env: &Environment, config: &Autowire, scope: &Scope) -> Outcome {
+/// The codebase's marker types, to choose among, named by the folder each is in (its colour);
+/// their keys are their paths.
+pub fn cable_markers(env: &Environment, config: &Autowire) -> Vec<Choice> {
+    let mut found = Vec::new();
+    let mut open: Vec<TypeId> = env.find(&config.cable).into_iter().collect();
+    while let Some(id) = open.pop() {
+        open.extend_from_slice(env.children(id));
+        let is_marker = matches!(
+            env.type_var(id, "icon_state"),
+            VarValue::Value(value) if value.as_str() == Some(&config.marker_state)
+        );
+        if is_marker {
+            let path = env.path(id);
+            let label = env.parent(id).map_or("", |parent| env.name(parent));
+            found.push(Choice {
+                key: path.to_owned(),
+                label: label.to_owned(),
+                color: type_color(env, path),
+            });
+        }
+    }
+    found.sort_by(|a, b| (&a.label, &a.key).cmp(&(&b.label, &b.key)));
+    found
+}
+
+/// Replaces the markers in scope with the cables their neighbours call for. Markers of the types
+/// in `skip` are left alone, though others still join them.
+pub fn autowire(
+    map: &GridMap,
+    env: &Environment,
+    config: &Autowire,
+    scope: &Scope,
+    skip: &BTreeSet<String>,
+) -> Outcome {
     run(
         map,
         scope,
         |coord: Coord3, tile: &[Prefab], index: usize| {
             let marker = &tile[index];
-            if !is_marker(env, config, marker) {
+            if skip.contains(&marker.path) || !is_marker(env, config, marker) {
                 return Fate::Keep;
             }
             let sides = connected_sides(map, coord, |prefabs, side| {

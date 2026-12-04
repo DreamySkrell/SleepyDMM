@@ -409,10 +409,14 @@ them.
   `color` vars match. The new types are found by `icon_state` among those beside the marker's
   (`green/straight/...` beside `green/autowire`), so no naming scheme is built in. A cable the
   tile already has isn't laid twice. Knots under machinery are up to the mapper.
-- The editor shows what a run replaced and left alone, with the places to jump to. The CLI has
-  `autopipe` and `autowire` (`--dme`, `--dry-run`).
-- Focus on Selection and the selection runs need a selection of more than one tile; in the tile
-  menu, one that holds the right-clicked tile.
+- Each tool has a window of its own (Tools menu; the tile menu opens it set to the selection):
+  scope (selection or whole map), checkboxes of the pipe families and marker variants, or of the
+  cable colours, Run, and under it what the last run replaced and left to check, with the places to
+  jump to. It stays open between runs. Unticked markers are left alone but still joined to. The
+  choices come from the config and codebase and last until the environment is closed; they aren't
+  saved. The CLI has `autopipe` and `autowire` (`--dme`, `--dry-run`), for every kind.
+- Focus on Selection and running on the selection need a selection of more than one tile; in the
+  tile menu, one that holds the right-clicked tile.
 
 ### Map diff
 
@@ -841,7 +845,8 @@ gets a dedicated autopipe helper type, support it too.
 - [x] Autopipe and autowire in core, with Aurora's rules in `configs/aurora.toml`
 - [x] Improvements over the originals: connections as in game (universal adapters, pumps, valves,
   every vent...), all pipe families and both variants, markers on the map edge, type defaults
-- [x] Tools menu: on the selection or the whole map; the selection runs in the tile menu too
+- [x] Tools menu: on the selection or the whole map; the selection in the tile menu too
+- [x] A window per tool: scope, which pipes or cable colours, and the results
 - [x] Pipes a marker's result makes redundant are removed
 - [x] Focus on Selection greyed out for a single tile
 - [x] CLI `autopipe` and `autowire`

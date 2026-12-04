@@ -1,7 +1,11 @@
 //! Autopipe and autowire against a tiny codebase.
 
+use std::collections::BTreeSet;
+
 use sleepydmm_core::Document;
-use sleepydmm_core::autoconnect::{Outcome, Problem, Scope, autopipe, autowire};
+use sleepydmm_core::autoconnect::{
+    Outcome, PipeSkip, Problem, Scope, autopipe, autowire, cable_markers, pipe_families,
+};
 use sleepydmm_core::env::{CodebaseConfig, Environment};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::selection::Selection;
@@ -190,6 +194,8 @@ struct View {
     tiles: Option<Selection>,
     visibility: Visibility,
     atom_filter: AtomFilter,
+    skip: PipeSkip,
+    skip_wires: BTreeSet<String>,
 }
 
 impl View {
@@ -204,12 +210,12 @@ impl View {
 
 fn pipes(f: &Fixture, map: &GridMap, view: &View) -> Outcome {
     let config = f.config.autopipe.as_ref().unwrap();
-    autopipe(map, &f.env, config, &view.scope())
+    autopipe(map, &f.env, config, &view.scope(), &view.skip)
 }
 
 fn wires(f: &Fixture, map: &GridMap, view: &View) -> Outcome {
     let config = f.config.autowire.as_ref().unwrap();
-    autowire(map, &f.env, config, &view.scope())
+    autowire(map, &f.env, config, &view.scope(), &view.skip_wires)
 }
 
 /// Applies an outcome, checks that undo restores the map, and returns the objs of `(x, y)`.
@@ -491,6 +497,71 @@ fn nothing_is_removed_without_a_marker_that_resolves() {
         let map = map(&[(2, 2, prefab(SIMPLE)), (2, 2, prefab(second))]);
         assert!(pipes(&f, &map, &View::default()).transaction.is_empty());
     }
+}
+
+#[test]
+fn skipped_kinds_of_marker_are_left_alone() {
+    let f = fixture();
+    let red = "/obj/atmos/pipe/manifold4w/hidden/red";
+    let map = map(&[
+        (1, 1, prefab(MARKER)),
+        (2, 1, prefab(MARKER)),
+        (1, 3, prefab(red)),
+        (2, 3, prefab(red)),
+    ]);
+    let skip = |families: &[&str], variants: &[&str]| View {
+        skip: PipeSkip {
+            families: families.iter().map(|s| s.to_string()).collect(),
+            variants: variants.iter().map(|s| s.to_string()).collect(),
+        },
+        ..View::default()
+    };
+    let outcome = pipes(&f, &map, &skip(&["red"], &[]));
+    assert_eq!((outcome.replaced, outcome.hidden), (2, 0));
+    assert_eq!(applied(map.clone(), outcome, 1, 3), [prefab(red)]);
+    assert!(
+        pipes(&f, &map, &skip(&[], &["hidden"]))
+            .transaction
+            .is_empty()
+    );
+}
+
+#[test]
+fn skipped_cable_markers_are_left_alone_but_joined() {
+    let f = fixture();
+    let green = "/obj/cable/green/autowire";
+    let map = map(&[
+        (1, 1, prefab(WIRE)),
+        (2, 1, prefab(WIRE)),
+        (3, 3, prefab(green)),
+    ]);
+    let view = View {
+        skip_wires: [green.to_owned()].into(),
+        ..View::default()
+    };
+    let outcome = wires(&f, &map, &view);
+    assert_eq!(outcome.replaced, 2);
+    assert!(outcome.unresolved.is_empty());
+}
+
+#[test]
+fn choices_come_from_the_config_and_codebase() {
+    let f = fixture();
+    let families = pipe_families(&f.env, f.config.autopipe.as_ref().unwrap());
+    let labels: Vec<&str> = families.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["generic", "supply", "red", "lonely"]);
+    let markers = cable_markers(&f.env, f.config.autowire.as_ref().unwrap());
+    let found: Vec<(&str, &str, Option<&str>)> = markers
+        .iter()
+        .map(|c| (c.label.as_str(), c.key.as_str(), c.color.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("green", "/obj/cable/green/autowire", Some("green")),
+            ("red", WIRE, Some("red")),
+        ]
+    );
 }
 
 /// The cables a marker in the middle becomes, with markers on these sides.

@@ -18,7 +18,7 @@ use sleepydmm_core::tile_edit::{
 use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
 use super::{EditInput, MapTab, TabOutput, TileAction, edit_error};
-use crate::connect::{Connect, Request};
+use crate::connect::Connect;
 use crate::env_state::EnvState;
 use crate::tree::definition_button;
 
@@ -373,7 +373,7 @@ impl MapTab<'_> {
     ) {
         for tool in Connect::ALL {
             let enabled = self.can_act_on_selection(Some(coord)) && tool.is_configured(env);
-            let label = format!("{} Selection", tool.name());
+            let label = format!("{} Selection...", tool.name());
             if ui
                 .add_enabled(enabled, egui::Button::new(label))
                 .on_hover_text(tool.help())
@@ -384,10 +384,7 @@ impl MapTab<'_> {
                 })
                 .clicked()
             {
-                output.connect = Some(Request {
-                    tool,
-                    selection: true,
-                });
+                output.connect = Some(tool);
                 ui.close();
             }
         }

@@ -8,14 +8,24 @@
 mod pipes;
 mod wires;
 
-use sleepydmm_env::Environment;
+use sleepydmm_env::{Environment, VarValue};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction};
 
 use crate::selection::Selection;
 use crate::view::{AtomFilter, Visibility};
 
-pub use pipes::autopipe;
-pub use wires::autowire;
+pub use pipes::{PipeSkip, autopipe, pipe_families};
+pub use wires::{autowire, cable_markers};
+
+/// A kind of pipe or cable that a run can be limited by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// What the run is told to skip it by.
+    pub key: String,
+    pub label: String,
+    /// The `color` var of its type, if it has one.
+    pub color: Option<String>,
+}
 
 pub(crate) const NORTH: u8 = 1;
 pub(crate) const SOUTH: u8 = 2;
@@ -164,6 +174,14 @@ fn connected_sides(map: &GridMap, coord: Coord3, connects: impl Fn(&[Prefab], u8
                 .is_some_and(|tile| connects(&tile.prefabs, opposite(side)))
         })
         .fold(0, |sides, &(side, ..)| sides | side)
+}
+
+/// The `color` var of a type.
+fn type_color(env: &Environment, path: &str) -> Option<String> {
+    match env.type_var(env.find(path)?, "color") {
+        VarValue::Value(value) => value.as_str().map(str::to_owned),
+        _ => None,
+    }
 }
 
 /// A var of an atom as a whole number.

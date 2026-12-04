@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use eyre::{WrapErr, bail};
-use sleepydmm_core::autoconnect::{self, Scope};
+use sleepydmm_core::autoconnect::{self, PipeSkip, Scope};
 use sleepydmm_core::bulk;
 use sleepydmm_core::view::{AtomFilter, Visibility};
 use sleepydmm_env::{CodebaseConfig, Environment};
@@ -323,11 +324,11 @@ fn connect(args: &Connect, tool: Tool) -> eyre::Result<ExitCode> {
         let outcome = match tool {
             Tool::Autopipe => {
                 let rules = config.autopipe.as_ref().expect("checked above");
-                autoconnect::autopipe(map, &env, rules, &scope)
+                autoconnect::autopipe(map, &env, rules, &scope, &PipeSkip::default())
             }
             Tool::Autowire => {
                 let rules = config.autowire.as_ref().expect("checked above");
-                autoconnect::autowire(map, &env, rules, &scope)
+                autoconnect::autowire(map, &env, rules, &scope, &BTreeSet::new())
             }
         };
         for left in &outcome.unresolved {

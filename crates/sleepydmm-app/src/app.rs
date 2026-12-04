@@ -276,8 +276,8 @@ pub struct SleepyApp {
     available: Option<String>,
     /// The New Map or Resize window, when open.
     size_dialog: Option<SizeDialog>,
-    /// What the last autopipe or autowire did, until closed.
-    connect_report: Option<connect::Report>,
+    /// The Autopipe and Autowire windows.
+    connect: connect::Windows,
     replace_base: Option<ReplaceBaseDialog>,
     /// The map size in the open pane menu.
     menu_size: Option<MenuSize>,
@@ -349,7 +349,7 @@ impl SleepyApp {
             errors: Vec::new(),
             available: None,
             size_dialog: None,
-            connect_report: None,
+            connect: connect::Windows::default(),
             replace_base: None,
             menu_size: None,
             screenshot_selection: settings.screenshot_selection,
@@ -458,7 +458,7 @@ impl SleepyApp {
         self.selected_type = None;
         self.available = None;
         self.size_dialog = None;
-        self.connect_report = None;
+        self.connect = connect::Windows::default();
         self.replace_base = None;
         self.menu_size = None;
     }
@@ -1139,70 +1139,38 @@ impl SleepyApp {
         {
             self.errors.push(error);
         }
-        if let Some(request) = output.connect {
-            self.run_connect(request);
+        if let Some(tool) = output.connect {
+            self.connect.open(tool, true);
         }
         self.errors.extend(output.error);
     }
 
-    /// Runs autopipe or autowire on the focused view.
-    fn run_connect(&mut self, request: connect::Request) {
-        let (Some(tab), Some(env)) = (self.workspace.focused_mut(), &self.env) else {
-            return;
-        };
-        match connect::run(&mut MapTab::from(tab), env, &self.visibility, request) {
-            Ok(report) => self.connect_report = Some(report),
-            Err(error) => self.errors.push(error),
-        }
-    }
-
-    fn connect_window(&mut self, ctx: &egui::Context) {
-        let Some(report) = &self.connect_report else {
+    fn connect_windows(&mut self, ctx: &egui::Context) {
+        let Some(env) = &self.env else {
             return;
         };
         let tab = self.workspace.focused_mut().map(MapTab::from);
-        if !report.show(ctx, tab) {
-            self.connect_report = None;
-        }
+        let error = self.connect.show(ctx, tab, env, &self.visibility);
+        self.errors.extend(error);
     }
 
-    /// The Tools menu.
+    /// The Tools menu. Its windows start on the selection if there is one to run on.
     fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        let tab = self.workspace.focused_mut().map(MapTab::from);
-        let has_tab = tab.is_some();
-        let has_selection = tab.is_some_and(|tab| tab.can_act_on_selection(None));
-        let mut request = None;
-        for (index, tool) in Connect::ALL.into_iter().enumerate() {
-            if index > 0 {
-                ui.separator();
-            }
+        let selection = self
+            .workspace
+            .focused_mut()
+            .map(MapTab::from)
+            .is_some_and(|tab| tab.can_act_on_selection(None));
+        for tool in Connect::ALL {
             let configured = self.env.as_ref().is_some_and(|env| tool.is_configured(env));
-            for (scope, selection, ready, needs) in [
-                (
-                    "Selection",
-                    true,
-                    has_selection,
-                    "Needs a selection of several tiles",
-                ),
-                ("Map", false, has_tab, "Open a map first"),
-            ] {
-                let label = format!("{} {scope}", tool.name());
-                if ui
-                    .add_enabled(configured && ready, egui::Button::new(label))
-                    .on_hover_text(tool.help())
-                    .on_disabled_hover_text(if configured {
-                        needs
-                    } else {
-                        "Needs a codebase with a config for it"
-                    })
-                    .clicked()
-                {
-                    request = Some(connect::Request { tool, selection });
-                }
+            if ui
+                .add_enabled(configured, egui::Button::new(format!("{}...", tool.name())))
+                .on_hover_text(tool.help())
+                .on_disabled_hover_text("Needs a codebase with a config for it")
+                .clicked()
+            {
+                self.connect.open(tool, selection);
             }
-        }
-        if let Some(request) = request {
-            self.run_connect(request);
         }
     }
 
@@ -2754,7 +2722,7 @@ impl eframe::App for SleepyApp {
         self.available_maps_window(&ctx);
         self.size_window(&ctx);
         self.replace_base_window(&ctx);
-        self.connect_window(&ctx);
+        self.connect_windows(&ctx);
         self.unsaved_dialog(&ctx);
         self.autosave_scratchpad(&ctx);
         self.errors_window(&ctx);

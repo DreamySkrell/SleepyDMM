@@ -3,15 +3,49 @@
 //! later run can connect beyond. Pipes of the marker's family under it that the result covers are
 //! removed.
 
+use std::collections::BTreeSet;
+
 use sleepydmm_env::{Autopipe, Environment, PortShape, is_subpath};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
 
 use super::{
-    EAST, Fate, NORTH, Outcome, Problem, SOUTH, Scope, WEST, connected_sides, number, run,
+    Choice, EAST, Fate, NORTH, Outcome, Problem, SOUTH, Scope, WEST, connected_sides, number, run,
+    type_color,
 };
 use crate::tile_edit::{set_var, type_default};
 
 const ALL: u8 = NORTH | SOUTH | EAST | WEST;
+
+/// The markers a run leaves alone by their kind.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PipeSkip {
+    /// Families, as the config names them.
+    pub families: BTreeSet<String>,
+    /// Variants (hidden, visible).
+    pub variants: BTreeSet<String>,
+}
+
+/// The config's pipe families, to choose among; their keys are the config's names.
+pub fn pipe_families(env: &Environment, config: &Autopipe) -> Vec<Choice> {
+    config
+        .families
+        .iter()
+        .map(|family| {
+            let color = config.variants.iter().find_map(|variant| {
+                let path = type_path(&config.manifold4w, Marker { variant, family });
+                type_color(env, &path)
+            });
+            Choice {
+                key: family.clone(),
+                label: match family.as_str() {
+                    "" => "generic".to_owned(),
+                    name => name.to_owned(),
+                },
+                color,
+            }
+        })
+        .collect()
+}
 
 /// The family and variant of a pipe type.
 #[derive(Clone, Copy)]
@@ -186,19 +220,33 @@ fn resolve(
 }
 
 /// Replaces the markers in scope with the pipes their neighbours call for, and removes the pipes
-/// they make redundant.
-pub fn autopipe(map: &GridMap, env: &Environment, config: &Autopipe, scope: &Scope) -> Outcome {
+/// they make redundant. Markers in `skip` are no markers to this run, though others still join
+/// them.
+pub fn autopipe(
+    map: &GridMap,
+    env: &Environment,
+    config: &Autopipe,
+    scope: &Scope,
+    skip: &PipeSkip,
+) -> Outcome {
+    let chosen = |pipe: Marker| {
+        !skip.families.contains(pipe.family) && !skip.variants.contains(pipe.variant)
+    };
     run(map, scope, |coord, tile, index| {
         let prefab = &tile[index];
         let Some(own) = family(config, &prefab.path) else {
             return Fate::Keep;
         };
-        let is_marker = marker(config, &prefab.path).is_some();
+        let found = marker(config, &prefab.path);
+        if found.is_some_and(|found| !chosen(found)) {
+            return Fate::Keep;
+        }
+        let is_marker = found.is_some();
         // The marker that decides this family's pipe on the tile: the first one shown that can
         // be resolved.
         let owner = tile.iter().enumerate().find_map(|(at, other)| {
             let found = marker(config, &other.path)?;
-            if found.family != own || !scope.shows(coord, at, &other.path) {
+            if found.family != own || !chosen(found) || !scope.shows(coord, at, &other.path) {
                 return None;
             }
             Some((at, resolve(map, env, config, coord, other).ok()?))

@@ -1,9 +1,10 @@
 //! Editing features checked against Aurora's codebase and maps. Skipped unless
 //! `SLEEPYDMM_AURORA_DIR` is set.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use sleepydmm_core::autoconnect::{Scope, autopipe, autowire};
+use sleepydmm_core::autoconnect::{PipeSkip, Scope, autopipe, autowire, cable_markers};
 use sleepydmm_core::env::{Autowire, CodebaseConfig, Environment, VarValue};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction, diff_maps};
 use sleepydmm_core::var_edit::{sanitize, sanitized};
@@ -127,6 +128,7 @@ fn aurora_autoconnect() -> eyre::Result<()> {
         }
     }
     assert!(env.find(&wires.cable).is_some());
+    assert_eq!(cable_markers(&env, wires).len(), 8, "one marker per colour");
     check_aurora_cables(&env, wires)?;
 
     let (visibility, atom_filter) = (Visibility::new(), AtomFilter::Off);
@@ -139,10 +141,10 @@ fn aurora_autoconnect() -> eyre::Result<()> {
     for path in aurora_maps(&aurora) {
         let mut map = GridMap::from_file(&path)?;
         let before = map.clone();
-        let outcome = autopipe(&map, &env, pipes, &scope);
+        let outcome = autopipe(&map, &env, pipes, &scope, &PipeSkip::default());
         totals[0] += outcome.replaced;
         totals[1] += outcome.unresolved.len();
-        totals[2] += autowire(&map, &env, wires, &scope).replaced;
+        totals[2] += autowire(&map, &env, wires, &scope, &BTreeSet::new()).replaced;
         if outcome.transaction.is_empty() {
             continue;
         }
@@ -153,7 +155,7 @@ fn aurora_autoconnect() -> eyre::Result<()> {
             path.strip_prefix(&aurora).unwrap_or(&path).display(),
             diff_maps(&before, &map)
         );
-        let again = autopipe(&map, &env, pipes, &scope);
+        let again = autopipe(&map, &env, pipes, &scope, &PipeSkip::default());
         assert!(again.transaction.is_empty(), "a second run changes more");
         map.apply(undo)?;
         assert_eq!(map.grid(), before.grid());
@@ -196,7 +198,7 @@ fn check_aurora_cables(env: &Environment, wires: &Autowire) -> eyre::Result<()> 
         tx.set_tile(Coord3::new(2, 1, 1), with(marker.clone()));
         tx.set_tile(Coord3::new(3, 1, 1), with(marker));
         map.apply(tx)?;
-        let outcome = autowire(&map, env, wires, &scope);
+        let outcome = autowire(&map, env, wires, &scope, &BTreeSet::new());
         assert_eq!(outcome.replaced, 2, "{color}: {:?}", outcome.unresolved);
         map.apply(outcome.transaction)?;
         let path = |x| {

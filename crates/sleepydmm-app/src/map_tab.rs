@@ -34,7 +34,7 @@ use sleepydmm_core::view::{
 };
 use sleepydmm_core::workspace::{DocId, Tab, ViewId};
 
-use crate::connect;
+use crate::connect::Connect;
 use crate::env_state::{EnvState, file_name};
 use crate::panel_text::{POINTS_PER_NOTCH, wheel_points};
 
@@ -90,8 +90,8 @@ pub struct TabOutput {
     pub replace_base: Option<String>,
     /// A file and line to open in VS Code (the tile menu's Go to Definition).
     pub definition: Option<(PathBuf, u32)>,
-    /// Autopipe or autowire to run (tile menu).
-    pub connect: Option<connect::Request>,
+    /// A tool to open on the selection (tile menu).
+    pub connect: Option<Connect>,
 }
 
 impl TabOutput {
