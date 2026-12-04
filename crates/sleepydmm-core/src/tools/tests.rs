@@ -381,6 +381,60 @@ fn select_drags_out_a_rectangle_without_editing() {
 }
 
 #[test]
+fn shift_adds_to_and_ctrl_takes_from_the_selection() {
+    let mut doc = doc();
+    let mut env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+    env.mods.shift = true;
+    // Starting inside the selection adjusts rather than moves.
+    select(&mut tools, &mut doc, &env, (1, 1), (3, 1));
+    select(&mut tools, &mut doc, &env, (3, 3), (3, 3));
+    assert_eq!(tools.selection().len(), 4);
+    env.mods = ToolMods {
+        ctrl: true,
+        ..ToolMods::default()
+    };
+    tools.press(&mut doc, env.at(2, 1)).unwrap();
+    tools.drag(&mut doc, env.at(3, 3)).unwrap();
+    assert_eq!(tools.selection().tiles().collect::<Vec<_>>(), [tile(1, 1)]);
+    // Dragging back takes out less: the rectangle is taken from the selection at the press.
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    tools.release(&mut doc, env.at(2, 1)).unwrap();
+    assert_eq!(
+        tools.selection().tiles().collect::<Vec<_>>(),
+        [tile(1, 1), tile(3, 1), tile(3, 3)]
+    );
+    assert!(!doc.can_undo(), "selecting edits nothing");
+}
+
+#[test]
+fn adjusting_ends_floating() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/floor", "/area/hall"]);
+    let mut env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (1, 1));
+    select(&mut tools, &mut doc, &env, (1, 1), (2, 1));
+    env.mods.shift = true;
+    select(&mut tools, &mut doc, &env, (1, 2), (1, 2));
+    env.mods.shift = false;
+    // Moving on no longer brings back what the lamp floated over: tile (2, 1) is left cleared.
+    select(&mut tools, &mut doc, &env, (2, 1), (2, 2));
+    assert_eq!(paths_at(&doc, 2, 1), ["/turf/space", "/area/space"]);
+    assert_eq!(paths_at(&doc, 2, 2)[0], "/obj/lamp");
+}
+
+#[test]
+fn select_switches_tool_and_replaces_the_selection() {
+    let mut doc = doc();
+    let mut tools = ToolState::new(Tool::Add);
+    tools.select(&mut doc, Selection::rect(tile(1, 1), tile(2, 2)));
+    assert_eq!(tools.tool(), Tool::Select);
+    assert_eq!(tools.selection().len(), 4);
+}
+
+#[test]
 fn dragging_the_selection_moves_its_contents_as_one_step() {
     let mut doc = doc();
     put(&mut doc, 1, 1, &["/obj/lamp", "/turf/wall", "/area/hall"]);

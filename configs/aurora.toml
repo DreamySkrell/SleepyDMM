@@ -28,3 +28,16 @@ paths = ["/obj/effect/map_effect"]
 [[filters]]
 name = "Floor Decals"
 paths = ["/obj/effect/floor_decal"]
+
+# Select Room (tile menu) fills outward from a tile and stops at tiles holding any of `stop` (with
+# subtypes), except those of `except` (with subtypes).
+[select_room]
+stop = [
+    "/obj/structure/machinery/door",
+    "/turf/simulated/mineral",
+    "/turf/simulated/wall",
+    "/turf/unsimulated/mineral",
+    "/turf/unsimulated/wall",
+    "/obj/effect/map_effect/window_spawner",
+]
+except = ["/obj/structure/machinery/door/firedoor"]

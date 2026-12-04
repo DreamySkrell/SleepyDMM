@@ -6,12 +6,13 @@
 //! dragged change the map live and become one undo step when let go, as StrongDMM's.
 
 use eframe::egui::{self, PopupCloseBehavior, Response};
-use sleepydmm_core::map::{AtomKind, Constant, atom_kind};
+use sleepydmm_core::map::{AtomKind, Constant, Coord3, atom_kind};
 use sleepydmm_core::search::Query;
+use sleepydmm_core::selection::{RoomBounds, area_of, select_area, select_room};
 use sleepydmm_core::tile_edit::{
     MoveTo, int_var, move_atom, remove_atom, replace_atom, reset_atom, set_atom_var, type_default,
 };
-use sleepydmm_core::tools::{AtomRef, edit_atom};
+use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
 use super::{EditInput, MapTab, TabOutput, TileAction};
 use crate::env_state::EnvState;
@@ -108,6 +109,8 @@ impl MapTab {
             }
         }
         ui.separator();
+        self.select_menus(ui, env, coord, output);
+        ui.separator();
         let icon_size = ui.text_style_height(&egui::TextStyle::Button);
         for index in 0..count {
             let Some(atom) = AtomRef::at(self.doc.map(), coord, index) else {
@@ -128,6 +131,75 @@ impl MapTab {
                 Some(icon) => ui.menu_image_text_button(icon, label, submenu),
                 None => ui.menu_button(label, submenu),
             };
+        }
+    }
+
+    /// Select Room and Select Area, each without or with the walls around.
+    fn select_menus(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &EnvState,
+        coord: Coord3,
+        output: &mut TabOutput,
+    ) {
+        let bounds = env
+            .config
+            .as_ref()
+            .map(|config| RoomBounds::new(&config.select_room))
+            .unwrap_or_default();
+        let prefabs = self
+            .doc
+            .map()
+            .grid()
+            .get(coord)
+            .map_or(&[][..], |t| &t.prefabs);
+        let entries = [
+            (
+                "Select Room",
+                !bounds.bounds_tile(prefabs),
+                "The tiles reached from here without crossing a wall or door",
+                "This tile bounds a room",
+            ),
+            (
+                "Select Area",
+                area_of(prefabs).is_some(),
+                "The tiles of this tile's area reached from here",
+                "This tile has no area",
+            ),
+        ];
+        for (label, enabled, help, disabled_help) in entries {
+            if !enabled {
+                ui.add_enabled(false, egui::Button::new(label))
+                    .on_disabled_hover_text(disabled_help);
+                continue;
+            }
+            let mut chosen = None;
+            ui.menu_button(label, |ui| {
+                if ui.button("Without Walls").on_hover_text(help).clicked() {
+                    chosen = Some(false);
+                }
+                if ui
+                    .button("With Walls")
+                    .on_hover_text("Also the ring of tiles around it, whatever is on them")
+                    .clicked()
+                {
+                    chosen = Some(true);
+                }
+            });
+            if let Some(walls) = chosen {
+                let map = self.doc.map();
+                let mut selection = if label == "Select Room" {
+                    select_room(map, coord, &bounds)
+                } else {
+                    select_area(map, coord)
+                };
+                if walls {
+                    selection = selection.with_ring(map.size());
+                }
+                self.tools.select(&mut self.doc, selection);
+                output.tool = Some(Tool::Select);
+                ui.close();
+            }
         }
     }
 

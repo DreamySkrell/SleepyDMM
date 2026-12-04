@@ -78,6 +78,8 @@ impl Tool {
             Tool::Select => {
                 "Drag a rectangle to select tiles. Drag inside the selection to move what is \
                  visible on them; what they cover comes back as they move on.\n\
+                 Hold Shift: add the rectangle to the selection. Hold Ctrl: take it out.\n\
+                 Right-click a tile to select its room or area.\n\
                  Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste. Delete: delete. Ctrl+D: deselect."
             }
             Tool::Move => {
@@ -270,12 +272,25 @@ enum Stroke {
     Fill { start: Coord3, end: Coord3 },
     /// Delete with Alt: tiles cleared so far.
     Clear(HashSet<Coord3>),
-    /// Select: dragging out a new selection from `start`.
-    Select { start: Coord3 },
+    /// Select: dragging out a rectangle from `start`, which with `adjust` is added to or taken
+    /// out of the selection as it was at the press.
+    Select {
+        start: Coord3,
+        adjust: Option<(Adjust, Selection)>,
+    },
     /// Select: dragging the selection.
     MoveArea(Box<AreaMove>),
     /// Move: dragging an atom.
     Move(Box<AtomMove>),
+}
+
+/// How a Select drag with Shift or Ctrl changes the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adjust {
+    /// Shift: adds the rectangle.
+    Add,
+    /// Ctrl: takes the rectangle out.
+    Remove,
 }
 
 /// Moving the selection's contents. Each drag works out the whole move from the map as it was
@@ -434,6 +449,13 @@ impl ToolState {
         Ok((clip, doc.apply("Cut Tiles", tx)?))
     }
 
+    /// Switches to the Select tool and selects `selection` (Select Room, Select Area).
+    pub fn select(&mut self, doc: &mut Document, selection: Selection) {
+        self.set_tool(doc, Tool::Select);
+        self.deselect(doc);
+        self.selection = selection;
+    }
+
     /// Pastes with the clipboard's bottom-left tile at `at`, then selects the pasted tiles with
     /// the Select tool. The selection floats: moving it away brings back what was pasted over.
     pub fn paste(
@@ -479,7 +501,22 @@ impl ToolState {
                 }
             }
             Tool::Select => {
-                if let Some(tile) = input.tile {
+                let adjust = if input.mods.shift {
+                    Some(Adjust::Add)
+                } else if input.mods.ctrl {
+                    Some(Adjust::Remove)
+                } else {
+                    None
+                };
+                if let (Some(tile), Some(adjust)) = (input.tile, adjust) {
+                    // Changing the selection ends what it floated over: that stays put.
+                    self.floating = None;
+                    self.stroke = Some(Stroke::Select {
+                        start: tile,
+                        adjust: Some((adjust, self.selection.clone())),
+                    });
+                    result = self.drag(doc, input)?;
+                } else if let Some(tile) = input.tile {
                     if self.selection.contains(tile) {
                         self.stroke = Some(Stroke::MoveArea(Box::new(
                             self.start_area_move(doc, tile, input),
@@ -488,7 +525,10 @@ impl ToolState {
                     } else {
                         self.selection = Selection::rect(tile, tile);
                         self.floating = None;
-                        self.stroke = Some(Stroke::Select { start: tile });
+                        self.stroke = Some(Stroke::Select {
+                            start: tile,
+                            adjust: None,
+                        });
                     }
                 }
             }
@@ -573,8 +613,21 @@ impl ToolState {
                 }
             }
             Some(Stroke::Fill { start, end }) if tile.z == start.z => *end = tile,
-            Some(Stroke::Select { start }) if tile.z == start.z => {
-                self.selection = Selection::rect(*start, tile);
+            Some(Stroke::Select { start, adjust }) if tile.z == start.z => {
+                let rect = Selection::rect(*start, tile);
+                self.selection = match adjust {
+                    None => rect,
+                    Some((Adjust::Add, before)) => {
+                        let mut selection = before.clone();
+                        selection.add(&rect);
+                        selection
+                    }
+                    Some((Adjust::Remove, before)) => {
+                        let mut selection = before.clone();
+                        selection.remove(&rect);
+                        selection
+                    }
+                };
             }
             Some(Stroke::MoveArea(area)) if tile.z == area.start.z => {
                 result.changes = move_area(doc, area, tile)?;

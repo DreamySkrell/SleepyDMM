@@ -188,9 +188,9 @@ So:
 `configs/*.toml` are built into the program (`include_str!`). The one whose `dme` matches the
 loaded `.dme`'s file name (case ignored) is used; a file can also be loaded explicitly to try
 changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
-`version` other than the one the build reads. For now a config only has `version`, `name` and
-`dme`; sections (walls, pipes, decals, default visibility filters...) are added with the features
-that use them.
+`version` other than the one the build reads. A config has `version`, `name`, `dme`, the
+`[[filters]]` presets of the filters panel and `[select_room]` (what bounds a room); more sections
+are added with the features that use them.
 
 ### Operations and undo
 
@@ -234,6 +234,13 @@ that use them.
   floating, checked with `Document::revision`, so a later move can't quietly undo other edits.
   Leaving the Select tool or Ctrl+D deselects. Undoing a move leaves the selection where it was
   moved to.
+- Shaping the selection: Shift-drag adds a rectangle to it, Ctrl-drag takes one out (also when
+  the drag starts inside it), from the selection as it was at the press; this ends the floating.
+  The tile menu's Select Room and Select Area (`selection::select_room`, `select_area`) flood-fill
+  four ways on one z-level: a room through tiles holding no boundary atom (the config's
+  `[select_room]`: `stop` types minus `except` types, subtypes included, hidden atoms count), an
+  area through tiles with the same area prefab. "With Walls" adds the ring of tiles around the
+  fill, diagonals included, whatever they hold.
 - Clipboard (`clipboard`): copy, cut and delete act on the selection while
   the Select tool has one, or else on the hovered tile (the last one hovered, when the mouse is on
   a menu). Copy keeps the visible atoms and what was visible; paste puts the block's bottom-left
@@ -524,25 +531,52 @@ Split in three, like stage 4. StrongDMM is no longer the reference (except for h
 - [ ] Maybe: Perf work in loading the .dme (moved to its own session; reopening the last
   environment at startup already hides most of the wait)
 
+### Stage 6 — selection and focus
+Shape selections beyond rectangles, then narrow the view to what matters: the selection, or what
+a search found. Selecting single atoms (rather than tiles) is left for later; so is
+"select-in-selection" until its use is clearer.
+
+#### Stage 6a — shaping the selection (done)
+- [x] Adjusting selection with the Select tool: Shift-drag adds a rectangle, Ctrl-drag removes one
+  (also when starting inside the selection: with Shift or Ctrl held, a drag adjusts rather than
+  moves). Adjusting ends a floating selection
+- [x] Select Room (tile menu): flood fill (4-way, one z-level) from the tile, stopped by tiles
+  holding a room boundary. Boundaries come from `[select_room]` in the codebase config: `stop`
+  types (with subtypes) minus `except` types (with subtypes). Aurora: doors, walls, mineral,
+  window spawners; firedoors excepted
+- [x] Select Area (tile menu): flood fill through tiles with the same area (same area prefab)
+- [x] Both have "Without Walls" (the default) and "With Walls" (the fill plus one ring of tiles
+  around it, diagonals included, whatever is on them)
+
+#### Stage 6b — focus
+- [ ] Focus on Selection: everything outside the selected tiles is dimmed (other z-levels
+  entirely). The focus keeps the tiles it was made from, so the selection can then change inside
+  it; Clear Focus ends it. View only: editing outside the focus still works (may be revised with
+  atom selection)
+- [ ] Filter searched atoms (search panel): show only what was found (other objs and mobs hidden;
+  turfs and areas as the type filters say), or hide what was found. Follows the results as they
+  are found again
+
 ### Stage X — Unorganized TODO
+- [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
-- [ ] Select a non-rectangular room (flood fill bounded by walls, windows, doors)
-- [ ] Filter non-selected (filter/hide everything outside of selection)
-- [ ] Select-in-selection (example: select a room, then select only tiles in that room)
-- [ ] Adjusting selection (shift-click or ctrl-click to add/remove selected tiles or atoms)
+- [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
+  tiles in the selection holding that atom)
+- [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
 - [ ] Search subtypes (with or without base type)
 - [ ] Search prefabs
 - [ ] Search variable changes (in a single type, select subtypes, or all types)
 - [ ] Search combinations (example: search X prefabs, and then search Y var changes in those)
-- [ ] Filter searched atoms (all found, or all other than found)
 - [ ] Replace base type (by showing candidates)
 - [ ] Right-click to open an atom's location in code
 - [ ] Auto floor decals on room edges
 - [ ] Mapmanip preview, and editing submaps
+- [ ] mapmerge2 tool integration (it solves map merge conflicts)
 - [ ] Map diff against a PR or branch
 - [ ] Map-aware merge conflict resolution on a local branch
 - [ ] Autopipe and autowire (start from Aurora's `rust/bapi/src/misc/autopipe.rs` and `autowire.rs`)
 - [ ] Room generation
+- [ ] Mark and recall (using num keys, mark different spots, and pan view to them)
 
 ## Open questions
 

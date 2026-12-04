@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use sleepydmm_map::{AtomKind, Coord3, GridMap, Prefab, Transaction, atom_kind};
+use sleepydmm_map::{Coord3, GridMap, Prefab, Transaction};
 
-use crate::selection::Selection;
+use crate::selection::{Selection, area_of};
 use crate::tile_edit::{TileDefaults, remove_atoms, replace_atoms};
 use crate::tools::AtomRef;
 
@@ -57,12 +57,7 @@ pub fn group_by_area(map: &GridMap, found: Vec<AtomRef>) -> Vec<(String, Vec<Ato
         let area = map
             .grid()
             .get(atom.coord)
-            .and_then(|tile| {
-                tile.prefabs
-                    .iter()
-                    .rev()
-                    .find(|p| atom_kind(&p.path) == AtomKind::Area)
-            })
+            .and_then(|tile| area_of(&tile.prefabs))
             .map_or(String::new(), |area| area.path.clone());
         groups.entry(area).or_default().push(atom);
     }

@@ -28,6 +28,21 @@ pub struct CodebaseConfig {
     /// Visibility presets for the environment panel, shown after Area, Turf, Obj and Mob.
     #[serde(default)]
     pub filters: Vec<FilterPreset>,
+    /// What bounds a room for the tile menu's Select Room.
+    #[serde(default)]
+    pub select_room: SelectRoom,
+}
+
+/// The types that stop Select Room's flood fill: a tile holding one is a room boundary.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectRoom {
+    /// Boundary types, with their subtypes.
+    #[serde(default)]
+    pub stop: Vec<String>,
+    /// Types, with their subtypes, taken back out of `stop` (e.g. firedoors among doors).
+    #[serde(default)]
+    pub except: Vec<String>,
 }
 
 /// A named group of types the environment panel can hide or show at once, e.g. all pipes.
@@ -60,6 +75,15 @@ impl CodebaseConfig {
                     filter.name
                 )));
             }
+        }
+        let room = &config.select_room;
+        if let Some(path) = room
+            .stop
+            .iter()
+            .chain(&room.except)
+            .find(|p| !p.starts_with('/'))
+        {
+            return Err(error(format!("select_room: {path:?} is not a type path")));
         }
         Ok(config)
     }
@@ -152,5 +176,30 @@ paths = [\"/obj/pipe\"]
         assert!(CodebaseConfig::parse(&bad, "test").is_err());
         let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
         assert!(aurora.filters.iter().any(|f| f.name == "Pipes"));
+    }
+
+    #[test]
+    fn select_room() {
+        let ok = "version = 1
+name = \"X\"
+dme = \"x.dme\"
+";
+        let config = CodebaseConfig::parse(ok, "test").unwrap();
+        assert_eq!(config.select_room, SelectRoom::default());
+        let with = format!(
+            "{ok}[select_room]
+stop = [\"/turf/wall\"]
+except = [\"/turf/wall/fake\"]
+"
+        );
+        let config = CodebaseConfig::parse(&with, "test").unwrap();
+        assert_eq!(config.select_room.stop, ["/turf/wall"]);
+        assert_eq!(config.select_room.except, ["/turf/wall/fake"]);
+        assert!(
+            CodebaseConfig::parse(&with.replace("\"/turf/wall/fake\"", "\"fake\""), "test")
+                .is_err()
+        );
+        let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
+        assert!(!aurora.select_room.stop.is_empty());
     }
 }
