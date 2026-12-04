@@ -9,6 +9,7 @@ pub mod bulk;
 pub mod clipboard;
 mod document;
 pub mod inspect;
+pub mod map_size;
 pub mod prefabs;
 pub mod search;
 pub mod selection;

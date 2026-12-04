@@ -281,6 +281,10 @@ that use them.
   selected prefab; Delete All and Replace All are one undo step (`delete_found`, `replace_found`,
   several atoms per tile at once). F3 / Shift+F3 step through them. "In selection" limits them to
   the Select tool's tiles.
+- New map and resize (`map_size`, StrongDMM's "Create Map" and map size settings): File > New Map
+  opens an untitled tab (Save asks where; StrongDMM writes the file first), Map > Resize is one
+  undo step (`Op::Resize`). New tiles get `/world`'s turf and area, where StrongDMM uses `/turf`
+  and `/area`.
 
 ### Map diff
 
@@ -454,7 +458,7 @@ own tests require sanitized maps.
   all, limit to selection; "Search" in the tile menu
 - [ ] StrongDMM's "sanitize variables" (a toggle, on by default): its own undo step before
   writing, dropping vars equal to the type default
-- [ ] New map, resize map
+- [x] New map, resize map
 
 ### Stage 5 — polish
 - [ ] Hotkeys

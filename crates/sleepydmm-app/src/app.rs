@@ -12,7 +12,8 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::Environment;
-use sleepydmm_core::map::format_prefab;
+use sleepydmm_core::map::{Coord3, format_prefab};
+use sleepydmm_core::map_size::{new_map, resize};
 use sleepydmm_core::tools::Tool;
 use sleepydmm_core::view::Visibility;
 
@@ -88,6 +89,12 @@ enum TopRight {
     Search,
 }
 
+/// The map size window: for a new map, or for resizing the tab with this id.
+struct SizeDialog {
+    resize: Option<u64>,
+    size: [i32; 3],
+}
+
 /// Something that closes maps, waiting for the unsaved-changes dialog.
 #[derive(Debug, Clone, PartialEq)]
 enum CloseAction {
@@ -153,6 +160,8 @@ pub struct SleepyApp {
     errors: Vec<String>,
     /// The "Open Available Map" window, with its filter text, when open.
     available: Option<String>,
+    /// The New Map or Resize window, when open.
+    size_dialog: Option<SizeDialog>,
     title: String,
     bench: Option<Bench>,
     last_frame: Instant,
@@ -193,6 +202,7 @@ impl SleepyApp {
             exit_confirmed: false,
             errors: Vec::new(),
             available: None,
+            size_dialog: None,
             title: String::new(),
             bench,
             last_frame: Instant::now(),
@@ -229,6 +239,7 @@ impl SleepyApp {
         self.selected_type = None;
         self.visibility = Visibility::new();
         self.available = None;
+        self.size_dialog = None;
     }
 
     fn open_map(&mut self, ctx: &egui::Context, path: &Path) {
@@ -605,6 +616,16 @@ impl SleepyApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui
+                    .add_enabled(self.env.is_some(), egui::Button::new("New Map..."))
+                    .on_hover_text("A new map filled with the default turf and area")
+                    .clicked()
+                {
+                    self.size_dialog = Some(SizeDialog {
+                        resize: None,
+                        size: [255, 255, 1],
+                    });
+                }
+                if ui
                     .add(egui::Button::new("Open...").shortcut_text("Ctrl+O"))
                     .on_hover_text("Open an environment (.dme) or a map (.dmm)")
                     .clicked()
@@ -725,6 +746,21 @@ impl SleepyApp {
                     {
                         self.tile_action(&ctx, action);
                     }
+                }
+            });
+            ui.menu_button("Map", |ui| {
+                let tab = self.tabs.get(self.active);
+                if ui
+                    .add_enabled(tab.is_some(), egui::Button::new("Resize..."))
+                    .on_hover_text("Change the map's size")
+                    .clicked()
+                    && let Some(tab) = tab
+                {
+                    let size = tab.doc.map().size();
+                    self.size_dialog = Some(SizeDialog {
+                        resize: Some(tab.id()),
+                        size: [size.x, size.y, size.z],
+                    });
                 }
             });
             ui.menu_button("View", |ui| {
@@ -900,6 +936,95 @@ impl SleepyApp {
         } else if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.available = None;
         }
+    }
+
+    /// The New Map / Resize window.
+    fn size_window(&mut self, ctx: &egui::Context) {
+        let (Some(dialog), Some(env)) = (&mut self.size_dialog, &self.env) else {
+            return;
+        };
+        let resizing = dialog
+            .resize
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id() == id));
+        if dialog.resize.is_some() && resizing.is_none() {
+            // Its tab was closed.
+            self.size_dialog = None;
+            return;
+        }
+        let mut open = true;
+        let mut done = false;
+        let title = if resizing.is_some() {
+            "Resize Map"
+        } else {
+            "New Map"
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("size").show(ui, |ui| {
+                    for (label, value) in ["Width (X)", "Height (Y)", "Levels (Z)"]
+                        .into_iter()
+                        .zip(&mut dialog.size)
+                    {
+                        ui.label(label);
+                        ui.add(egui::DragValue::new(value).range(1..=4096));
+                        ui.end_row();
+                    }
+                });
+                let [x, y, z] = dialog.size;
+                if let Some(index) = resizing {
+                    let old = self.tabs[index].doc.map().size();
+                    if x < old.x || y < old.y || z < old.z {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "Tiles beyond the new size will be removed (undo brings them back).",
+                        );
+                    }
+                    ui.weak(
+                        "The map grows or shrinks at the top, the right and the last z-levels.",
+                    );
+                }
+                ui.weak(format!(
+                    "New tiles get {} and {}.",
+                    env.defaults.turf.path, env.defaults.area.path
+                ));
+                let label = if resizing.is_some() {
+                    "Resize"
+                } else {
+                    "Create"
+                };
+                if ui.button(label).clicked() {
+                    done = true;
+                }
+            });
+        if !open {
+            self.size_dialog = None;
+            return;
+        }
+        if !done {
+            return;
+        }
+        let [x, y, z] = dialog.size;
+        let size = Coord3::new(x, y, z);
+        match resizing {
+            Some(index) => {
+                let tab = &mut self.tabs[index];
+                tab.tools.end_stroke(&mut tab.doc);
+                let result = tab.doc.apply("Resize Map", resize(size, &env.defaults));
+                self.errors.extend(tab.changed(result));
+                tab.set_z(tab.z);
+            }
+            None => match new_map(size, &env.defaults) {
+                Ok(map) => {
+                    self.tabs.push(MapTab::new(Document::new(map)));
+                    self.active = self.tabs.len() - 1;
+                }
+                Err(error) => self.errors.push(format!("New map: {error}")),
+            },
+        }
+        self.size_dialog = None;
     }
 
     fn errors_window(&mut self, ctx: &egui::Context) {
@@ -1158,6 +1283,7 @@ impl eframe::App for SleepyApp {
         });
 
         self.available_maps_window(&ctx);
+        self.size_window(&ctx);
         self.unsaved_dialog(&ctx);
         self.errors_window(&ctx);
         self.update_title(&ctx);
