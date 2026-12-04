@@ -233,6 +233,8 @@ pub struct AtomHit {
     pub index: usize,
     /// Where its sprite is drawn, in world pixels.
     pub rect: Rect,
+    /// The quad drawing it, to draw it again highlighted.
+    pub quad: Quad,
 }
 
 impl ChunkCache {
@@ -262,12 +264,47 @@ impl ChunkCache {
                         coord: Coord3::new(quad.tile[0], quad.tile[1], z),
                         index: quad.index,
                         rect: quad.rect,
+                        quad: *quad,
                     });
                 }
             }
         }
         None
     }
+}
+
+/// The quad drawing an atom that looks like `look` on tile (x, y), index `index` in the tile, of
+/// a map of `size`: the sprite's bottom-left at the tile's bottom-left, moved by its offset.
+/// `None` if it has no sprite.
+pub fn place_quad(look: &Look, x: i32, y: i32, index: usize, size: Coord3) -> Option<Quad> {
+    let slot = look.slot?;
+    let (width, height) = (slot.width as f32, slot.height as f32);
+    let bottom = tile_rect(x, y, size).max.y;
+    let min = Point::new(
+        (x - 1) as f32 * TILE_SIZE + look.offset[0] as f32,
+        bottom - height - look.offset[1] as f32,
+    );
+    Some(Quad {
+        page: slot.page,
+        rect: Rect::from_min_size(min, Point::new(width, height)),
+        uv: look.uv,
+        color: look.color,
+        tile: [x, y],
+        index,
+    })
+}
+
+/// Quads of a prefab that looks like `look` placed on each of `tiles` (the ghost Add and Fill
+/// show), in draw order: rows from the top, so southern ones cover northern ones. Only tiles whose
+/// sprite meets `view` (world pixels). Their `index` is 0, since they are on no tile yet.
+pub fn ghost_quads(look: &Look, tiles: &[Coord3], size: Coord3, view: Rect) -> Vec<Quad> {
+    let mut tiles = tiles.to_vec();
+    tiles.sort_by_key(|c| (std::cmp::Reverse(c.y), c.x));
+    tiles
+        .into_iter()
+        .filter_map(|c| place_quad(look, c.x, c.y, 0, size))
+        .filter(|quad| quad.rect.intersects(&view))
+        .collect()
 }
 
 /// One quad before sorting.
@@ -294,29 +331,17 @@ pub fn build_chunk(
             let Some(tile) = map.grid().get(Coord3::new(x, y, id.z)) else {
                 continue;
             };
-            let bottom = tile_rect(x, y, size).max.y;
             for (index, prefab) in tile.prefabs.iter().enumerate() {
                 if visibility.is_hidden(&prefab.path) {
                     continue;
                 }
                 let look = look(prefab);
-                let Some(slot) = look.slot else { continue };
-                let (width, height) = (slot.width as f32, slot.height as f32);
-                let min = Point::new(
-                    (x - 1) as f32 * TILE_SIZE + look.offset[0] as f32,
-                    bottom - height - look.offset[1] as f32,
-                );
-                unsorted.push(Unsorted {
-                    order: look.order,
-                    quad: Quad {
-                        page: slot.page,
-                        rect: Rect::from_min_size(min, Point::new(width, height)),
-                        uv: look.uv,
-                        color: look.color,
-                        tile: [x, y],
-                        index,
-                    },
-                });
+                if let Some(quad) = place_quad(&look, x, y, index, size) {
+                    unsorted.push(Unsorted {
+                        order: look.order,
+                        quad,
+                    });
+                }
             }
         }
     }

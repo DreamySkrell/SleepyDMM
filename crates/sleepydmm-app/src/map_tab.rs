@@ -45,6 +45,12 @@ const ERASE_FILL: Color32 = Color32::from_rgba_premultiplied(64, 0, 0, 64);
 const SELECT_FILL: Color32 = OVERLAY_FILL;
 const SELECT_BORDER: Color32 = Color32::GREEN;
 /// How long a tile flashes after a jump to it.
+/// Drawn over the hovered atom's sprite and multiplied into it: half of it green (picking,
+/// replacing, moving) or red (deleting), half the sprite as it is.
+const PICK_TINT: Color32 = Color32::from_rgba_premultiplied(0, 128, 0, 128);
+const ERASE_TINT: Color32 = Color32::from_rgba_premultiplied(128, 0, 0, 128);
+/// Opacity of the selected prefab's ghost under Add and Fill.
+const GHOST_OPACITY: f32 = 0.6;
 const FLASH_TIME: Duration = Duration::from_millis(1200);
 
 /// What the map view needs from the rest of the editor to run tools.
@@ -116,7 +122,7 @@ pub struct MapTab {
     /// The mouse position in world pixels, when over the map view.
     hover_world: Option<Point>,
     /// The topmost visible atom under the mouse, and where it is drawn.
-    pub hovered_atom: Option<(AtomRef, view::Rect)>,
+    pub hovered_atom: Option<(AtomRef, view::Quad)>,
     pub tools: ToolState,
     /// Chunks in view are still being built.
     pub building: bool,
@@ -357,7 +363,7 @@ impl MapTab {
                 .chunks
                 .atom_at(self.z, world, env.looks.sprites().atlas())?;
             let atom = AtomRef::at(self.doc.map(), hit.coord, hit.index)?;
-            Some((atom, hit.rect))
+            Some((atom, hit.quad))
         });
         let mut output = self.run_tool(ui, &response, env, edit);
         if response.secondary_clicked() {
@@ -402,6 +408,8 @@ impl MapTab {
         if building {
             ctx.request_repaint();
         }
+        // Before the textures are synced: a prefab not drawn yet is packed into the atlas here.
+        let ghost_look = edit.prefab.map(|prefab| env.looks.look(&env.env, prefab));
         env.sync_textures(&ctx);
 
         // Paint on a layer of our own, transformed from world to screen pixels.
@@ -437,7 +445,16 @@ impl MapTab {
             Stroke::new(pixel, Color32::from_gray(90)),
             StrokeKind::Outside,
         );
-        self.paint_preview(&painter, env, edit, ui.input(read_mods), pixel);
+        let mods = ui.input(read_mods);
+        self.paint_preview(
+            &painter,
+            env,
+            edit,
+            mods,
+            pixel,
+            ghost_look.as_ref(),
+            visible,
+        );
         output
     }
 
@@ -510,7 +527,9 @@ impl MapTab {
         }
     }
 
-    /// Highlights what the tool will change, as StrongDMM's tool overlays.
+    /// Highlights what the tool will change: tile overlays, the selected prefab's ghost where Add
+    /// or Fill would place it, and the hovered atom tinted and outlined.
+    #[allow(clippy::too_many_arguments)]
     fn paint_preview(
         &self,
         painter: &egui::Painter,
@@ -518,6 +537,8 @@ impl MapTab {
         edit: &EditInput,
         mods: ToolMods,
         pixel: f32,
+        ghost_look: Option<&view::Look>,
+        visible: view::Rect,
     ) {
         let preview = self.tools.preview(self.tool_input(env, edit, mods));
         let size = self.doc.map().size();
@@ -582,13 +603,23 @@ impl MapTab {
             }
             painter.ctx().request_repaint();
         }
-        if let (Some(mark), Some((_, rect))) = (preview.atom, &self.hovered_atom) {
-            let color = match mark {
-                Mark::Erase => Color32::RED,
-                _ => Color32::GREEN,
+        if let Some(look) = ghost_look {
+            let quads = view::ghost_quads(look, &preview.ghost, size, visible);
+            for mesh in quad_meshes(env, &quads, |color| color.gamma_multiply(GHOST_OPACITY)) {
+                painter.add(Shape::Mesh(mesh));
+            }
+        }
+        if let (Some(mark), Some((_, quad))) = (preview.atom, &self.hovered_atom) {
+            let (color, tint) = match mark {
+                Mark::Erase => (Color32::RED, ERASE_TINT),
+                _ => (Color32::GREEN, PICK_TINT),
             };
+            // The sprite again, multiplied by the tint, over itself.
+            for mesh in quad_meshes(env, std::slice::from_ref(quad), |_| tint) {
+                painter.add(Shape::Mesh(mesh));
+            }
             painter.rect_stroke(
-                to_rect(*rect),
+                to_rect(quad.rect),
                 0.0,
                 Stroke::new(2.0 * pixel, color),
                 StrokeKind::Inside,
@@ -662,6 +693,15 @@ impl MapTab {
 
 /// Meshes for a chunk's quads, in order; consecutive quads on the same atlas page share one.
 fn chunk_meshes(env: &EnvState, quads: &[view::Quad]) -> Vec<Arc<Mesh>> {
+    quad_meshes(env, quads, |color| color)
+}
+
+/// Meshes for quads, each drawn in `color` of its own colour.
+fn quad_meshes(
+    env: &EnvState,
+    quads: &[view::Quad],
+    color: impl Fn(Color32) -> Color32,
+) -> Vec<Arc<Mesh>> {
     let mut meshes: Vec<Mesh> = Vec::new();
     let mut last_page = None;
     for quad in quads {
@@ -675,7 +715,7 @@ fn chunk_meshes(env: &EnvState, quads: &[view::Quad]) -> Vec<Arc<Mesh>> {
         mesh.add_rect_with_uv(
             to_rect(quad.rect),
             Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
-            Color32::from_rgba_unmultiplied(r, g, b, a),
+            color(Color32::from_rgba_unmultiplied(r, g, b, a)),
         );
     }
     meshes.into_iter().map(Arc::new).collect()

@@ -311,9 +311,13 @@ fn atom_at_finds_the_topmost_opaque_pixel() {
     let atom_at = |visibility: &Visibility, look: &mut dyn FnMut(&Prefab) -> Look, x, y| {
         let mut cache = ChunkCache::new(map.size());
         cache.update(&map, 1, everywhere(), visibility, Duration::MAX, look);
-        cache
-            .atom_at(1, Point::new(x, y), &atlas)
-            .map(|hit| (hit.coord, hit.index))
+        cache.atom_at(1, Point::new(x, y), &atlas).map(|hit| {
+            // The quad that draws it comes along, to draw it highlighted.
+            assert_eq!(hit.quad.rect, hit.rect);
+            assert_eq!(hit.quad.tile, [hit.coord.x, hit.coord.y]);
+            assert_eq!(hit.quad.index, hit.index);
+            (hit.coord, hit.index)
+        })
     };
     let tile = Coord3::new(1, 1, 1);
     let mut visibility = Visibility::new();
@@ -331,4 +335,35 @@ fn atom_at_finds_the_topmost_opaque_pixel() {
     assert_eq!(atom_at(&visibility, &mut look, 5.0, 10.0), None);
     // Outside the map.
     assert_eq!(atom_at(&visibility, &mut look, -5.0, 10.0), None);
+}
+
+#[test]
+fn ghost_quads_are_placed_as_atoms_are() {
+    let size = Coord3::new(3, 3, 1);
+    let look = fake_look(&Prefab::from_path("/obj/offset"));
+    let tiles = [
+        Coord3::new(1, 1, 1),
+        Coord3::new(2, 2, 1),
+        Coord3::new(3, 2, 1),
+    ];
+    let quads = ghost_quads(&look, &tiles, size, everywhere());
+    // Rows from the top: (2,2), (3,2), then (1,1).
+    let placed: Vec<[i32; 2]> = quads.iter().map(|q| q.tile).collect();
+    assert_eq!(placed, [[2, 2], [3, 2], [1, 1]]);
+    // Placed exactly as a built chunk places the same atom.
+    assert_eq!(
+        quads[0].rect,
+        place_quad(&look, 2, 2, 0, size).unwrap().rect
+    );
+    assert_eq!(quads[0].rect.min, Point::new(37.0, 64.0 - 32.0 - 7.0));
+    // Only those that meet the view.
+    let view = Rect::from_min_size(Point::new(0.0, 64.0), Point::new(10.0, 10.0));
+    let placed: Vec<[i32; 2]> = ghost_quads(&look, &tiles, size, view)
+        .iter()
+        .map(|q| q.tile)
+        .collect();
+    assert_eq!(placed, [[1, 1]]);
+    // Nothing for a prefab without a sprite.
+    let none = fake_look(&Prefab::from_path("/obj/none"));
+    assert!(ghost_quads(&none, &tiles, size, everywhere()).is_empty());
 }

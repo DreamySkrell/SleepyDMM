@@ -786,3 +786,52 @@ fn held_tool_falls_back_to_the_chosen_one() {
     choice.release();
     assert_eq!(choice.current(), Tool::Fill);
 }
+
+#[test]
+fn ghost_shows_where_add_and_fill_would_place() {
+    let mut doc = doc();
+    let mut env = Env::new(Some("/obj/lamp"));
+    let tile = |x, y| Coord3::new(x, y, 1);
+
+    // The hovered tile, for Add and Fill only.
+    for tool in [Tool::Add, Tool::Fill] {
+        assert_eq!(
+            ToolState::new(tool).preview(env.at(2, 3)).ghost,
+            [tile(2, 3)]
+        );
+    }
+    for tool in [
+        Tool::Select,
+        Tool::Move,
+        Tool::Pick,
+        Tool::Delete,
+        Tool::Replace,
+    ] {
+        assert!(ToolState::new(tool).preview(env.at(2, 3)).ghost.is_empty());
+    }
+    // Off the map, without a prefab, or with its type hidden: none.
+    let tools = ToolState::new(Tool::Add);
+    assert!(tools.preview(env.input(None, None)).ghost.is_empty());
+    assert!(tools.preview(Env::new(None).at(2, 3)).ghost.is_empty());
+    env.visibility.set_hidden("/obj", true);
+    assert!(tools.preview(env.at(2, 3)).ghost.is_empty());
+    env.visibility.set_hidden("/obj", false);
+
+    // While Add drags, tiles are placed on at once, so there is no ghost.
+    let mut tools = ToolState::new(Tool::Add);
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    assert!(tools.preview(env.at(1, 1)).ghost.is_empty());
+    tools.release(&mut doc, env.at(1, 1)).unwrap();
+
+    // While Fill drags: the rectangle, or its border with Ctrl.
+    let mut tools = ToolState::new(Tool::Fill);
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(3, 3)).unwrap();
+    let mut ghost = tools.preview(env.at(3, 3)).ghost;
+    ghost.sort_by_key(|c| (c.x, c.y));
+    assert_eq!(ghost.len(), 9);
+    env.mods.ctrl = true;
+    let ghost = tools.preview(env.at(3, 3)).ghost;
+    assert_eq!(ghost.len(), 8);
+    assert!(!ghost.contains(&tile(2, 2)));
+}

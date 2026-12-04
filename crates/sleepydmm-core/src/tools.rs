@@ -250,6 +250,10 @@ pub struct Preview {
     pub area: Option<(Coord3, Coord3, Mark)>,
     /// The hovered atom.
     pub atom: Option<Mark>,
+    /// Tiles to draw a see-through copy of the selected prefab on, where Add or Fill would place
+    /// it: the hovered tile, or Fill's rectangle (its border with Ctrl) while dragging. Empty if
+    /// its type is hidden, since it wouldn't show once placed either.
+    pub ghost: Vec<Coord3>,
 }
 
 /// A stroke in progress.
@@ -696,6 +700,16 @@ impl ToolState {
                 Tool::Pick | Tool::Replace | Tool::Move => Some(Mark::Pick),
                 Tool::Delete if !alt => Some(Mark::Erase),
                 _ => None,
+            };
+        }
+        if let Some(prefab) = input.prefab
+            && !input.visibility.is_hidden(&prefab.path)
+        {
+            preview.ghost = match (&self.stroke, self.tool) {
+                (Some(Stroke::Fill { start, end }), _) => rect_tiles(*start, *end, input.mods.ctrl),
+                // While Add drags, the tiles it passes over are placed on at once.
+                (None, Tool::Add | Tool::Fill) => input.tile.into_iter().collect(),
+                _ => Vec::new(),
             };
         }
         preview

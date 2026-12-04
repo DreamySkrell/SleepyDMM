@@ -305,6 +305,12 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   sprite and `alpha` sets its opacity (always, also without `color`).
 - `sleepydmm-app` turns chunk quads into egui meshes using the texture atlas, cached per chunk
   version, and adds them to a map layer transformed by `set_transform_layer`.
+- The hovered atom (`AtomHit` carries its quad) is drawn again over itself, multiplied by a
+  half-opaque green (Pick, Replace, Move) or red (Delete), inside its outline.
+- Ghost: `Preview::ghost` lists the tiles where Add or Fill would place the selected prefab (the
+  hovered tile; Fill's rectangle, or its border with Ctrl, while dragging; none if its type is
+  hidden). `ghost_quads` places the prefab on them as `build_chunk` places atoms (`place_quad`),
+  only those in view, and the app draws them at 60% opacity.
 - Each quad remembers its atom (tile and index). The atom under the mouse (`ChunkCache::atom_at`)
   is the last quad in draw order, in the chunks as last drawn, whose
   sprite pixel under the mouse isn't transparent (read from the CPU copy of the atlas). Hidden
@@ -473,9 +479,10 @@ Split in three, like stage 4. StrongDMM is no longer the reference (except for h
   switches to Pick until it is released (5 still switches for good)
 - [x] Help > About: name, version, license
 
-#### Stage 5b — map feedback
-- [ ] Atom tinted green when mousing over it with the pick tool (the green square can stay too)
-- [ ] Show atom ghost when in Add or Fill tool (on the hovered tile; while dragging Fill, on every
+#### Stage 5b — map feedback (done)
+- [x] Atom tinted green when mousing over it with the pick tool (the green square can stay too);
+  also with Replace and Move, and red with Delete
+- [x] Show atom ghost when in Add or Fill tool (on the hovered tile; while dragging Fill, on every
   tile of the rectangle)
 
 #### Stage 5c — saved data, filters, search
