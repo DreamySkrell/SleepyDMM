@@ -58,6 +58,7 @@ Tools:
 cargo run -p sleepydmm-cli -- roundtrip -v <file.dmm or dir>   # report save diffs; --write to apply
 cargo run -p sleepydmm-cli -- set-var|remove-var|replace|delete <file.dmm or dir> -t <type> [--subtypes] [--dry-run] ...
 cargo run -p sleepydmm-cli -- diff <before.dmm> <after.dmm>      # tile-by-tile, keys ignored
+cargo run --release -p sleepydmm-cli -- autopipe|autowire <file.dmm or dir> --dme <file.dme> [--dry-run]
 cargo run --release -p sleepydmm-cli -- env-info D:/Git/Aurora.3/aurorastation.dme [-t <type>]   # stats; a type's vars
 cargo run --release -p sleepydmm-cli -- env-check D:/Git/Aurora.3/aurorastation.dme D:/Git/Aurora.3/maps   # can every atom be drawn
 cargo run --release -p sleepydmm-app -- --dme <file.dme> --map <file.dmm> [--bench 4]   # render spike

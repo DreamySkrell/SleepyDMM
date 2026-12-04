@@ -23,6 +23,7 @@ use sleepydmm_core::var_edit::sanitize_document;
 use sleepydmm_core::view::{AtomFilter, Visibility};
 use sleepydmm_core::workspace::{DocId, ViewId, Workspace};
 
+use crate::connect::{self, Connect};
 use crate::env_state::{EnvState, file_name};
 use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
@@ -275,6 +276,8 @@ pub struct SleepyApp {
     available: Option<String>,
     /// The New Map or Resize window, when open.
     size_dialog: Option<SizeDialog>,
+    /// What the last autopipe or autowire did, until closed.
+    connect_report: Option<connect::Report>,
     replace_base: Option<ReplaceBaseDialog>,
     /// The map size in the open pane menu.
     menu_size: Option<MenuSize>,
@@ -346,6 +349,7 @@ impl SleepyApp {
             errors: Vec::new(),
             available: None,
             size_dialog: None,
+            connect_report: None,
             replace_base: None,
             menu_size: None,
             screenshot_selection: settings.screenshot_selection,
@@ -454,6 +458,7 @@ impl SleepyApp {
         self.selected_type = None;
         self.available = None;
         self.size_dialog = None;
+        self.connect_report = None;
         self.replace_base = None;
         self.menu_size = None;
     }
@@ -1134,7 +1139,71 @@ impl SleepyApp {
         {
             self.errors.push(error);
         }
+        if let Some(request) = output.connect {
+            self.run_connect(request);
+        }
         self.errors.extend(output.error);
+    }
+
+    /// Runs autopipe or autowire on the focused view.
+    fn run_connect(&mut self, request: connect::Request) {
+        let (Some(tab), Some(env)) = (self.workspace.focused_mut(), &self.env) else {
+            return;
+        };
+        match connect::run(&mut MapTab::from(tab), env, &self.visibility, request) {
+            Ok(report) => self.connect_report = Some(report),
+            Err(error) => self.errors.push(error),
+        }
+    }
+
+    fn connect_window(&mut self, ctx: &egui::Context) {
+        let Some(report) = &self.connect_report else {
+            return;
+        };
+        let tab = self.workspace.focused_mut().map(MapTab::from);
+        if !report.show(ctx, tab) {
+            self.connect_report = None;
+        }
+    }
+
+    /// The Tools menu.
+    fn tools_menu(&mut self, ui: &mut egui::Ui) {
+        let tab = self.workspace.focused_mut().map(MapTab::from);
+        let has_tab = tab.is_some();
+        let has_selection = tab.is_some_and(|tab| tab.can_act_on_selection(None));
+        let mut request = None;
+        for (index, tool) in Connect::ALL.into_iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            let configured = self.env.as_ref().is_some_and(|env| tool.is_configured(env));
+            for (scope, selection, ready, needs) in [
+                (
+                    "Selection",
+                    true,
+                    has_selection,
+                    "Needs a selection of several tiles",
+                ),
+                ("Map", false, has_tab, "Open a map first"),
+            ] {
+                let label = format!("{} {scope}", tool.name());
+                if ui
+                    .add_enabled(configured && ready, egui::Button::new(label))
+                    .on_hover_text(tool.help())
+                    .on_disabled_hover_text(if configured {
+                        needs
+                    } else {
+                        "Needs a codebase with a config for it"
+                    })
+                    .clicked()
+                {
+                    request = Some(connect::Request { tool, selection });
+                }
+            }
+        }
+        if let Some(request) = request {
+            self.run_connect(request);
+        }
     }
 
     fn open_replace_base(&mut self, path: String) {
@@ -1328,6 +1397,7 @@ impl SleepyApp {
                     });
                 }
             });
+            ui.menu_button("Tools", |ui| self.tools_menu(ui));
             ui.menu_button("View", |ui| {
                 let has_env = self.env.is_some();
                 for (name, path, _, shortcut) in LAYERS {
@@ -1342,7 +1412,7 @@ impl SleepyApp {
                 });
                 ui.separator();
                 match self.workspace.focused_mut() {
-                    Some(tab) => MapTab::from(tab).focus_buttons(ui),
+                    Some(tab) => MapTab::from(tab).focus_buttons(ui, None),
                     None => {
                         ui.add_enabled(false, egui::Button::new("Focus on Selection"));
                         ui.add_enabled(false, egui::Button::new("Clear Focus"));
@@ -2684,6 +2754,7 @@ impl eframe::App for SleepyApp {
         self.available_maps_window(&ctx);
         self.size_window(&ctx);
         self.replace_base_window(&ctx);
+        self.connect_window(&ctx);
         self.unsaved_dialog(&ctx);
         self.autosave_scratchpad(&ctx);
         self.errors_window(&ctx);

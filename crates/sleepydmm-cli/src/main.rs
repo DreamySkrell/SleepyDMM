@@ -3,7 +3,10 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use eyre::{WrapErr, bail};
-use sleepydmm_core::bulk::{self, BulkError};
+use sleepydmm_core::autoconnect::{self, Scope};
+use sleepydmm_core::bulk;
+use sleepydmm_core::view::{AtomFilter, Visibility};
+use sleepydmm_env::{CodebaseConfig, Environment};
 use sleepydmm_map::roundtrip::{RoundtripReport, roundtrip_file};
 use sleepydmm_map::{Constant, GridMap, Prefab, Transaction, TypeFilter, diff_maps, parse_value};
 
@@ -92,6 +95,10 @@ enum Command {
         #[arg(long = "with")]
         replacement: Option<String>,
     },
+    /// Give every 4-way manifold the pipe shape its neighbours call for.
+    Autopipe(Connect),
+    /// Replace every autowire cable marker with the cables its neighbours call for.
+    Autowire(Connect),
     /// Compare two maps tile by tile (keys are ignored). Exits with 1 if they differ.
     Diff {
         before: PathBuf,
@@ -100,6 +107,28 @@ enum Command {
         #[arg(long, default_value_t = 200)]
         limit: usize,
     },
+}
+
+/// The maps autopipe and autowire work on.
+#[derive(Args)]
+struct Connect {
+    /// A .dmm file, or a directory to search for .dmm files (*.mapmanipout.dmm is skipped).
+    path: PathBuf,
+    /// The codebase's .dme file.
+    #[arg(long)]
+    dme: PathBuf,
+    /// A codebase config to use instead of the built-in one for the .dme.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Print the tile-by-tile changes instead of writing the maps.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Tool {
+    Autopipe,
+    Autowire,
 }
 
 /// The maps and atoms an edit command works on.
@@ -149,13 +178,15 @@ fn main() -> eyre::Result<ExitCode> {
                 (Some(value), None) => parse_value(&value)?,
                 (None, None) => unreachable!("clap requires one of them"),
             };
-            edit_maps(&target, |map| {
+            edit_maps(&target.path, target.dry_run, |_, map| {
                 Ok(bulk::set_var(map, &filter, &name, &value))
             })
         }
         Command::RemoveVar { target, name } => {
             let filter = target.filter()?;
-            edit_maps(&target, |map| Ok(bulk::remove_var(map, &filter, &name)))
+            edit_maps(&target.path, target.dry_run, |_, map| {
+                Ok(bulk::remove_var(map, &filter, &name))
+            })
         }
         Command::Replace {
             target,
@@ -164,8 +195,8 @@ fn main() -> eyre::Result<ExitCode> {
         } => {
             let filter = target.filter()?;
             check_type_path(&to)?;
-            edit_maps(&target, |map| {
-                bulk::replace_type(map, &filter, &to, !drop_vars)
+            edit_maps(&target.path, target.dry_run, |_, map| {
+                Ok(bulk::replace_type(map, &filter, &to, !drop_vars)?)
             })
         }
         Command::Delete {
@@ -180,10 +211,12 @@ fn main() -> eyre::Result<ExitCode> {
                 }
                 None => None,
             };
-            edit_maps(&target, |map| {
-                bulk::delete_type(map, &filter, replacement.as_ref())
+            edit_maps(&target.path, target.dry_run, |_, map| {
+                Ok(bulk::delete_type(map, &filter, replacement.as_ref())?)
             })
         }
+        Command::Autopipe(args) => connect(&args, Tool::Autopipe),
+        Command::Autowire(args) => connect(&args, Tool::Autowire),
         Command::Diff {
             before,
             after,
@@ -208,10 +241,11 @@ fn check_type_path(path: &str) -> eyre::Result<()> {
 /// Applies an edit to every map of the target. Nothing is written if any map fails, so a
 /// directory is never left half edited.
 fn edit_maps(
-    target: &Target,
-    build: impl Fn(&GridMap) -> Result<Transaction, BulkError>,
+    path: &Path,
+    dry_run: bool,
+    build: impl Fn(&Path, &GridMap) -> eyre::Result<Transaction>,
 ) -> eyre::Result<ExitCode> {
-    let maps = find_maps(&target.path)?;
+    let maps = find_maps(path)?;
     let mut to_write: Vec<(&Path, String)> = Vec::new();
     let mut errors = Vec::new();
     let mut tiles_changed = 0;
@@ -219,8 +253,8 @@ fn edit_maps(
     for path in &maps {
         let result = (|| -> eyre::Result<Option<(usize, String)>> {
             let mut map = GridMap::from_file(path)?;
-            let before = target.dry_run.then(|| map.clone());
-            let applied = map.apply(build(&map)?)?;
+            let before = dry_run.then(|| map.clone());
+            let applied = map.apply(build(path, &map)?)?;
             if applied.changes.is_empty() {
                 return Ok(None);
             }
@@ -254,7 +288,7 @@ fn edit_maps(
         println!("Nothing was written.");
         return Ok(ExitCode::FAILURE);
     }
-    if target.dry_run {
+    if dry_run {
         println!("Dry run: nothing was written.");
     } else {
         for (path, text) in &to_write {
@@ -262,6 +296,51 @@ fn edit_maps(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn connect(args: &Connect, tool: Tool) -> eyre::Result<ExitCode> {
+    let config = match &args.config {
+        Some(file) => CodebaseConfig::load(file)?,
+        None => CodebaseConfig::for_dme(&args.dme).ok_or_else(|| {
+            eyre::eyre!("no codebase config for this .dme; give one with --config")
+        })?,
+    };
+    let missing = match tool {
+        Tool::Autopipe => config.autopipe.is_none().then_some("autopipe"),
+        Tool::Autowire => config.autowire.is_none().then_some("autowire"),
+    };
+    if let Some(section) = missing {
+        bail!("the {} config has no [{section}] section", config.name);
+    }
+    let env = Environment::load(&args.dme)?;
+    let (visibility, atom_filter) = (Visibility::new(), AtomFilter::Off);
+    let scope = Scope {
+        tiles: None,
+        visibility: &visibility,
+        atom_filter: &atom_filter,
+    };
+    edit_maps(&args.path, args.dry_run, |path, map| {
+        let outcome = match tool {
+            Tool::Autopipe => {
+                let rules = config.autopipe.as_ref().expect("checked above");
+                autoconnect::autopipe(map, &env, rules, &scope)
+            }
+            Tool::Autowire => {
+                let rules = config.autowire.as_ref().expect("checked above");
+                autoconnect::autowire(map, &env, rules, &scope)
+            }
+        };
+        for left in &outcome.unresolved {
+            println!(
+                "left   {} {}: {} ({})",
+                path.display(),
+                left.coord,
+                left.path,
+                left.problem
+            );
+        }
+        Ok(outcome.transaction)
+    })
 }
 
 fn diff(before: &Path, after: &Path, limit: usize) -> eyre::Result<ExitCode> {
@@ -384,7 +463,7 @@ fn find_maps(path: &Path) -> eyre::Result<Vec<PathBuf>> {
 }
 
 fn env_info(dme: &Path, type_path: Option<&str>) -> eyre::Result<ExitCode> {
-    let env = sleepydmm_env::Environment::load(dme)?;
+    let env = Environment::load(dme)?;
     let stats = env.stats();
     println!("loaded {} in {:.2?}", dme.display(), env.load_time);
     println!("diagnostics: {}", env.diagnostics);
@@ -397,7 +476,7 @@ fn env_info(dme: &Path, type_path: Option<&str>) -> eyre::Result<ExitCode> {
         env.default_turf().as_deref().unwrap_or("(none)"),
         env.default_area().as_deref().unwrap_or("(none)")
     );
-    match sleepydmm_env::CodebaseConfig::for_dme(dme) {
+    match CodebaseConfig::for_dme(dme) {
         Some(config) => println!("codebase config: {}", config.name),
         None => println!("codebase config: none for this .dme"),
     }
@@ -429,7 +508,7 @@ fn env_info(dme: &Path, type_path: Option<&str>) -> eyre::Result<ExitCode> {
 }
 
 fn env_check(dme: &Path, maps: &Path, limit: usize) -> eyre::Result<ExitCode> {
-    let env = sleepydmm_env::Environment::load(dme)?;
+    let env = Environment::load(dme)?;
     println!("loaded {} in {:.2?}", dme.display(), env.load_time);
     let paths = find_maps(maps)?;
     let mut loaded = Vec::new();

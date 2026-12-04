@@ -67,8 +67,8 @@ crates/
                    and the "can every map atom be drawn" check. Loads codebase config.
   sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, the panes
                    and views showing them (workspace, layout), the scratchpad, bulk edits by type,
-                   selection, tools (place/fill/pick/delete...), visibility filters, building
-                   the per-tile draw list.
+                   selection, tools (place/fill/pick/delete...), autopipe and autowire, visibility
+                   filters, building the per-tile draw list.
   sleepydmm-cli    Command-line front end for scripting (roundtrip, set-var, replace, diff...).
   sleepydmm-app    eframe GUI.
 configs/
@@ -192,8 +192,8 @@ So:
 loaded `.dme`'s file name (case ignored) is used; a file can also be loaded explicitly to try
 changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
 `version` other than the one the build reads. A config has `version`, `name`, `dme`, the
-`[[filters]]` presets of the filters panel and `[select_room]` (what bounds a room); more sections
-are added with the features that use them.
+`[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]` and
+`[autowire]`; more sections are added with the features that use them.
 
 ### Operations and undo
 
@@ -378,6 +378,37 @@ are added with the features that use them.
   resizing get the turf and area of the bottom right corner of their z-level (new z-levels, of
   the last old one), `/world`'s for either the corner lacks. The corner is a guess at what lies
   outside the map, and usually right: maps tend to be bordered by space or rock.
+
+### Autopipe and autowire
+
+Core in `sleepydmm_core::autoconnect`, ported from Aurora's `rust/bapi/src/misc/`. A mapper lays
+**markers** and a run replaces each with what joins its neighbours: a 4-way manifold becomes a
+straight pipe, bend or three-way manifold; an `autowire` cable becomes straight, corner, junction
+or (at a dead end) knot cables. The tools make maps; they don't set out to fix old mistakes in
+them.
+
+- Scope: the selection or the whole map (all z-levels). Only markers in scope change, but all
+  their neighbours are read, hidden ones too. Markers the view hides (type filters, atom filter)
+  are left alone and counted: the mapper couldn't see what happened to them. One run is one undo
+  step, and neighbours are judged as the map was before it.
+- Pipes connect as in game: both sides have a port facing the other and their `connect_types`
+  share a bit, so universal adapters, pumps, valves, vents, tanks and z-pipes count. `dir` and
+  `connect_types` come from the environment, type defaults included; which sides each type is open
+  on is `[autopipe.ports]` in the config, since game code sets it at runtime.
+- The one exception: a marker joins 4-ways of its own family only, so marked runs of different
+  colours can lie side by side.
+- A marker with all four sides connected stays, so a real 4-way is safe; with one it becomes a
+  straight pipe, which a later run can connect beyond; with none it stays and is reported. On
+  Aurora's maps, 28 existing 4-ways are not connected on all sides and would be rewritten by a
+  whole-map run.
+- Cables: a cable's ends are its `icon_state` (`"d1-d2"`), and cables belong together if their
+  `color` vars match. The new types are found by `icon_state` among those beside the marker's
+  (`green/straight/...` beside `green/autowire`), so no naming scheme is built in. A cable the
+  tile already has isn't laid twice. Knots under machinery are up to the mapper.
+- The editor shows what a run replaced and left alone, with the places to jump to. The CLI has
+  `autopipe` and `autowire` (`--dme`, `--dry-run`).
+- Focus on Selection and the selection runs need a selection of more than one tile; in the tile
+  menu, one that holds the right-clicked tile.
 
 ### Map diff
 
@@ -798,6 +829,31 @@ The toggle is in the toolbar only while Add is the tool.
 - [x] Follow-ups: half resolution screenshots, resized maps copy the bottom right corner's turf
   and area, recent lists left-aligned
 
+### Stage 11 — autopipe and autowire
+See [Autopipe and autowire](#autopipe-and-autowire). Markers stay the 4-way manifold; if Aurora
+gets a dedicated autopipe helper type, support it too.
+
+#### Stage 11a — port (done)
+- [x] Autopipe and autowire in core, with Aurora's rules in `configs/aurora.toml`
+- [x] Improvements over the originals: connections as in game (universal adapters, pumps, valves,
+  every vent...), all pipe families and both variants, markers on the map edge, type defaults
+- [x] Tools menu: on the selection or the whole map; the selection runs in the tile menu too
+- [x] Focus on Selection greyed out for a single tile
+- [x] CLI `autopipe` and `autowire`
+
+#### Stage 11b — better autopipe
+Ideas, to be settled before starting:
+- [ ] Automatic connection (of devices such as vents and scrubbers to the nearest pipes?), routed
+  around walls
+- [ ] Reshape existing pipes in a selection without placing markers
+- [ ] Turn vents and scrubbers to face the pipe beside them
+- [ ] Preview the changes, then apply or cancel (wanted before any routing)
+
+#### Stage 11c — better autowire
+- [ ] Automatic connection, as in 11b (APCs to the nearest cable)
+- [ ] Knots under APCs, terminals and SMESes
+- [ ] Reshape and preview, as in 11b
+
 ### Stage X — Unorganized TODO
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
@@ -808,7 +864,6 @@ The toggle is in the toolbar only while Add is the tool.
 - [ ] mapmerge2 tool integration (it solves map merge conflicts)
 - [ ] Map diff against a PR or branch
 - [ ] Map-aware merge conflict resolution on a local branch
-- [ ] Autopipe and autowire (start from Aurora's `rust/bapi/src/misc/autopipe.rs` and `autowire.rs`)
 - [ ] Room generation
 - [ ] Airlock generation
 - [ ] Maybe: mark and recall (mark spots with number keys, and pan the view back to them)

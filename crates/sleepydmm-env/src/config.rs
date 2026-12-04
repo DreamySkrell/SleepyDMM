@@ -31,6 +31,84 @@ pub struct CodebaseConfig {
     /// What bounds a room for the tile menu's Select Room.
     #[serde(default)]
     pub select_room: SelectRoom,
+    /// How Autopipe works; without it, there is no Autopipe.
+    #[serde(default)]
+    pub autopipe: Option<Autopipe>,
+    /// How Autowire works; without it, there is no Autowire.
+    #[serde(default)]
+    pub autowire: Option<Autowire>,
+}
+
+/// Autopipe's rules. Pipes come in families (supply, scrubbers...), each with a type per shape and
+/// variant (hidden, visible) at `<shape>/<variant>[/<family>]`. A 4-way manifold of a family marks
+/// a pipe to be given the shape its neighbours call for.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autopipe {
+    /// Straight and bent pipes.
+    pub simple: String,
+    /// Three-way manifolds.
+    pub manifold: String,
+    /// Four-way manifolds, the markers.
+    pub manifold4w: String,
+    pub variants: Vec<String>,
+    /// Family names; `""` for the pipes of no particular family, at `<shape>/<variant>`.
+    pub families: Vec<String>,
+    /// The var holding the bits of an atom's kinds of connection: two atoms connect only if they
+    /// share one.
+    pub connect_var: String,
+    /// Which sides the types that connect to pipes are open on. The longest type path that
+    /// covers an atom's type applies.
+    pub ports: Vec<PortRule>,
+}
+
+/// The ports of some types, with their subtypes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortRule {
+    pub types: Vec<String>,
+    pub shape: PortShape,
+    /// For [`PortShape::Vars`]: the vars of the north, south, east and west ports, each open if
+    /// its var is above 0.
+    #[serde(default)]
+    pub vars: Vec<String>,
+}
+
+/// Which sides an atom is open on, by its `dir`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PortShape {
+    /// A pipe piece: straight along a cardinal dir, bent for a diagonal one.
+    Segment,
+    /// Every side but `dir`.
+    Manifold,
+    /// All four sides.
+    All,
+    /// `dir`.
+    Forward,
+    /// Opposite `dir`.
+    Backward,
+    /// `dir` and opposite it.
+    Axis,
+    /// `dir`, opposite it, and a quarter turn clockwise from it.
+    Tee,
+    /// `dir`, opposite it, and a quarter turn anticlockwise from it.
+    TeeMirrored,
+    /// A pipe to another z-level: `dir`, or for a diagonal one the side Aurora gives it.
+    ZPipe,
+    /// As the rule's `vars` say.
+    Vars,
+}
+
+/// Autowire's rules. Cables are the subtypes of `cable`; the sides one joins are its `icon_state`,
+/// `"d1-d2"` (0 for the middle of the tile), and cables of one `color` var belong together. A cable
+/// whose `icon_state` is `marker_state` is a marker, replaced by the cables its neighbours call for,
+/// taken from the types beside it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autowire {
+    pub cable: String,
+    pub marker_state: String,
 }
 
 /// The types that stop Select Room's flood fill: a tile holding one is a room boundary.
@@ -84,6 +162,34 @@ impl CodebaseConfig {
             .find(|p| !p.starts_with('/'))
         {
             return Err(error(format!("select_room: {path:?} is not a type path")));
+        }
+        if let Some(pipes) = &config.autopipe {
+            let shapes = [&pipes.simple, &pipes.manifold, &pipes.manifold4w];
+            let types = pipes.ports.iter().flat_map(|rule| &rule.types);
+            if let Some(path) = shapes
+                .into_iter()
+                .chain(types)
+                .find(|p| !p.starts_with('/'))
+            {
+                return Err(error(format!("autopipe: {path:?} is not a type path")));
+            }
+            if pipes
+                .ports
+                .iter()
+                .any(|rule| (rule.shape == PortShape::Vars) != (rule.vars.len() == 4))
+            {
+                return Err(error(
+                    "autopipe: shape \"vars\", and only it, takes four vars".to_owned(),
+                ));
+            }
+        }
+        if let Some(wires) = &config.autowire
+            && !wires.cable.starts_with('/')
+        {
+            return Err(error(format!(
+                "autowire: {:?} is not a type path",
+                wires.cable
+            )));
         }
         Ok(config)
     }

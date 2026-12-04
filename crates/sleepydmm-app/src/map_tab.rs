@@ -34,6 +34,7 @@ use sleepydmm_core::view::{
 };
 use sleepydmm_core::workspace::{DocId, Tab, ViewId};
 
+use crate::connect;
 use crate::env_state::{EnvState, file_name};
 use crate::panel_text::{POINTS_PER_NOTCH, wheel_points};
 
@@ -89,6 +90,8 @@ pub struct TabOutput {
     pub replace_base: Option<String>,
     /// A file and line to open in VS Code (the tile menu's Go to Definition).
     pub definition: Option<(PathBuf, u32)>,
+    /// Autopipe or autowire to run (tile menu).
+    pub connect: Option<connect::Request>,
 }
 
 impl TabOutput {
@@ -100,6 +103,7 @@ impl TabOutput {
         self.search = other.search.or(self.search.take());
         self.replace_base = other.replace_base.or(self.replace_base.take());
         self.definition = other.definition.or(self.definition.take());
+        self.connect = other.connect.or(self.connect.take());
     }
 }
 
@@ -178,6 +182,11 @@ impl MapView {
             flash: None,
             focus_tiles: None,
         }
+    }
+
+    /// The single atoms the view hides.
+    pub fn atom_filter(&self) -> &AtomFilter {
+        self.chunks.atom_filter()
     }
 
     /// A new view of the same map, starting where `from` is looking.
@@ -376,6 +385,13 @@ impl MapTab<'_> {
     /// The number of selected tiles.
     pub fn selected(&self) -> usize {
         self.view.tools.selection().len()
+    }
+
+    /// True if the selection is of more than one tile, and `at` (the tile right-clicked, for the
+    /// tile menu) is in it: what Focus on Selection and the selection's tools need.
+    pub fn can_act_on_selection(&self, at: Option<Coord3>) -> bool {
+        let selection = self.view.tools.selection();
+        selection.len() > 1 && at.is_none_or(|at| selection.contains(at))
     }
 
     /// Shows the map view and its status bar in the rest of `ui`.

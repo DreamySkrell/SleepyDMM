@@ -41,3 +41,61 @@ stop = [
     "/obj/effect/map_effect/window_spawner",
 ]
 except = ["/obj/structure/machinery/door/firedoor"]
+
+# Autopipe: every 4-way manifold of these families becomes the pipe its neighbours call for.
+# A family's types are at <shape>/<variant>[/<family>].
+[autopipe]
+simple = "/obj/structure/machinery/atmospherics/pipe/simple"
+manifold = "/obj/structure/machinery/atmospherics/pipe/manifold"
+manifold4w = "/obj/structure/machinery/atmospherics/pipe/manifold4w"
+variants = ["hidden", "visible"]
+families = ["", "supply", "scrubbers", "fuel", "aux", "yellow", "cyan", "green", "black", "red", "blue", "purple"]
+# Atoms connect only if their values of this var share a bit.
+connect_var = "connect_types"
+
+# The sides that atmospherics are open on, as their code sets `initialize_directions`.
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/pipe/simple"]
+shape = "segment"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/pipe/simple/heat_exchanging/junction"]
+shape = "backward"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/pipe/manifold"]
+shape = "manifold"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/pipe/manifold4w"]
+shape = "all"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/unary", "/obj/structure/machinery/atmospherics/portables_connector", "/obj/structure/machinery/atmospherics/pipe/cap", "/obj/structure/machinery/atmospherics/pipe/tank", "/obj/structure/machinery/atmospherics/pipe/vent_passive"]
+shape = "forward"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/binary", "/obj/structure/machinery/atmospherics/valve"]
+shape = "axis"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/tvalve"]
+shape = "tee"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/tvalve/mirrored"]
+shape = "tee-mirrored"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/pipe/zpipe"]
+shape = "z-pipe"
+
+[[autopipe.ports]]
+types = ["/obj/structure/machinery/atmospherics/omni"]
+shape = "vars"
+vars = ["tag_north", "tag_south", "tag_east", "tag_west"]
+
+# Autowire: cables with the marker's icon_state become the cables their neighbours call for.
+[autowire]
+cable = "/obj/structure/cable"
+marker_state = "autowire"

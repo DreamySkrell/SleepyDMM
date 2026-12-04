@@ -1,0 +1,170 @@
+//! Autopipe and autowire: marker atoms become the pipes or cables that join what is around them,
+//! as Aurora's `rust/bapi` tools do, with the rules of the codebase config.
+//!
+//! Only markers on the tiles in scope that the view shows are replaced, but every atom around them
+//! is read, so a part of a map joins up with the rest. Neighbours are judged as the map was before
+//! the run. Like [`bulk`](crate::bulk), these only build a [`Transaction`].
+
+mod pipes;
+mod wires;
+
+use sleepydmm_env::Environment;
+use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction};
+
+use crate::selection::Selection;
+use crate::view::{AtomFilter, Visibility};
+
+pub use pipes::autopipe;
+pub use wires::autowire;
+
+pub(crate) const NORTH: u8 = 1;
+pub(crate) const SOUTH: u8 = 2;
+pub(crate) const EAST: u8 = 4;
+pub(crate) const WEST: u8 = 8;
+
+/// The sides of a tile, with the step to the neighbour there.
+const SIDES: [(u8, i32, i32); 4] = [(NORTH, 0, 1), (SOUTH, 0, -1), (EAST, 1, 0), (WEST, -1, 0)];
+
+/// The direction opposite a cardinal one.
+pub(crate) fn opposite(dir: u8) -> u8 {
+    match dir {
+        NORTH => SOUTH,
+        SOUTH => NORTH,
+        EAST => WEST,
+        WEST => EAST,
+        _ => 0,
+    }
+}
+
+/// Which markers a run replaces.
+pub struct Scope<'a> {
+    /// Only markers on these tiles; every tile of every z-level if `None`.
+    pub tiles: Option<&'a Selection>,
+    /// Markers of hidden types are left alone: the mapper couldn't see what happens to them.
+    pub visibility: &'a Visibility,
+    /// So are atoms the view hides one by one.
+    pub atom_filter: &'a AtomFilter,
+}
+
+impl Scope<'_> {
+    fn covers(&self, coord: Coord3) -> bool {
+        self.tiles.is_none_or(|tiles| tiles.contains(coord))
+    }
+
+    fn shows(&self, coord: Coord3, index: usize, path: &str) -> bool {
+        self.visibility.is_visible(path) && !self.atom_filter.hides(coord, index, path)
+    }
+}
+
+/// Why a marker was left as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// Nothing around it connects to it.
+    Unconnected,
+    /// The codebase lacks the type it would become.
+    MissingType(String),
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Problem::Unconnected => f.write_str("nothing to connect to"),
+            Problem::MissingType(what) => write!(f, "the codebase has no {what}"),
+        }
+    }
+}
+
+/// A marker left as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unresolved {
+    pub coord: Coord3,
+    pub path: String,
+    pub problem: Problem,
+}
+
+/// What a run does.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// The edit; empty if nothing changes.
+    pub transaction: Transaction,
+    /// Markers that become something else.
+    pub replaced: usize,
+    pub unresolved: Vec<Unresolved>,
+    /// Markers in scope left alone because the view hides them.
+    pub hidden: usize,
+}
+
+/// What becomes of a marker.
+enum Fate {
+    /// It is as it should be.
+    Keep,
+    Replace(Vec<Prefab>),
+    Unresolved(Problem),
+}
+
+/// Runs over the tiles in scope, asking `judge` about each atom that `is_marker`.
+fn run(
+    map: &GridMap,
+    scope: &Scope,
+    is_marker: impl Fn(&Prefab) -> bool,
+    judge: impl Fn(Coord3, &[Prefab], &Prefab) -> Fate,
+) -> Outcome {
+    let mut outcome = Outcome::default();
+    for (coord, tile) in map.grid().iter() {
+        if !scope.covers(coord) {
+            continue;
+        }
+        let mut prefabs = Vec::with_capacity(tile.prefabs.len());
+        for (index, prefab) in tile.prefabs.iter().enumerate() {
+            if !is_marker(prefab) {
+                prefabs.push(prefab.clone());
+                continue;
+            }
+            if !scope.shows(coord, index, &prefab.path) {
+                outcome.hidden += 1;
+                prefabs.push(prefab.clone());
+                continue;
+            }
+            match judge(coord, &tile.prefabs, prefab) {
+                Fate::Keep => prefabs.push(prefab.clone()),
+                Fate::Replace(new) => {
+                    outcome.replaced += 1;
+                    prefabs.extend(new);
+                }
+                Fate::Unresolved(problem) => {
+                    outcome.unresolved.push(Unresolved {
+                        coord,
+                        path: prefab.path.clone(),
+                        problem,
+                    });
+                    prefabs.push(prefab.clone());
+                }
+            }
+        }
+        if prefabs != tile.prefabs {
+            outcome.transaction.set_tile(coord, prefabs);
+        }
+    }
+    outcome
+}
+
+/// The sides of `coord` where `connects` finds something in the neighbouring tile. It is given the
+/// neighbour's atoms and the side of the neighbour that faces `coord`.
+fn connected_sides(map: &GridMap, coord: Coord3, connects: impl Fn(&[Prefab], u8) -> bool) -> u8 {
+    SIDES
+        .iter()
+        .filter(|&&(side, dx, dy)| {
+            let at = Coord3::new(coord.x + dx, coord.y + dy, coord.z);
+            map.grid()
+                .get(at)
+                .is_some_and(|tile| connects(&tile.prefabs, opposite(side)))
+        })
+        .fold(0, |sides, &(side, ..)| sides | side)
+}
+
+/// A var of an atom as a whole number.
+fn number(env: &Environment, prefab: &Prefab, name: &str) -> Option<i32> {
+    env.instance_var(prefab, name)
+        .constant()
+        .and_then(Constant::to_int)
+}

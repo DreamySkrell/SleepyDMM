@@ -18,6 +18,7 @@ use sleepydmm_core::tile_edit::{
 use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
 use super::{EditInput, MapTab, TabOutput, TileAction, edit_error};
+use crate::connect::{Connect, Request};
 use crate::env_state::EnvState;
 use crate::tree::definition_button;
 
@@ -237,7 +238,9 @@ impl MapTab<'_> {
         }
         ui.separator();
         self.select_menus(ui, env, coord, output);
-        self.focus_buttons(ui);
+        self.focus_buttons(ui, Some(coord));
+        ui.separator();
+        self.connect_buttons(ui, env, coord, output);
         ui.separator();
         let icon_size = ui.text_style_height(&egui::TextStyle::Button);
         // Made after the rows are drawn, so they all show the tile as it was.
@@ -360,14 +363,45 @@ impl MapTab<'_> {
         }
     }
 
-    /// Focus on Selection and Clear Focus (also in the View menu).
-    pub(crate) fn focus_buttons(&mut self, ui: &mut egui::Ui) {
+    /// Autopipe and Autowire on the selection, when the menu's tile is in it.
+    fn connect_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &EnvState,
+        coord: Coord3,
+        output: &mut TabOutput,
+    ) {
+        for tool in Connect::ALL {
+            let enabled = self.can_act_on_selection(Some(coord)) && tool.is_configured(env);
+            let label = format!("{} Selection", tool.name());
+            if ui
+                .add_enabled(enabled, egui::Button::new(label))
+                .on_hover_text(tool.help())
+                .on_disabled_hover_text(if tool.is_configured(env) {
+                    "Right-click inside a selection of several tiles"
+                } else {
+                    "This codebase has no config for it"
+                })
+                .clicked()
+            {
+                output.connect = Some(Request {
+                    tool,
+                    selection: true,
+                });
+                ui.close();
+            }
+        }
+    }
+
+    /// Focus on Selection and Clear Focus (also in the View menu). `at` is the tile menu's tile.
+    pub(crate) fn focus_buttons(&mut self, ui: &mut egui::Ui, at: Option<Coord3>) {
         if ui
             .add_enabled(
-                !self.view.tools.selection().is_empty(),
+                self.can_act_on_selection(at),
                 egui::Button::new("Focus on Selection"),
             )
             .on_hover_text("Dim everything outside the selected tiles; the focus stays on them")
+            .on_disabled_hover_text("Needs a selection of several tiles")
             .clicked()
         {
             self.focus_on_selection();
