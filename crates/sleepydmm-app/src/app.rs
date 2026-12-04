@@ -135,6 +135,15 @@ struct MapLoading {
     panes: Vec<usize>,
 }
 
+/// What was chosen in the menu beside a pane's tabs.
+#[derive(Debug, Clone, Copy)]
+enum PaneAction {
+    Available,
+    Open,
+    New,
+    Split,
+}
+
 /// The narrowest a pane of a split view gets, in points.
 const MIN_PANE: f32 = 200.0;
 
@@ -870,10 +879,7 @@ impl SleepyApp {
                     .on_hover_text("A new map filled with the default turf and area")
                     .clicked()
                 {
-                    self.size_dialog = Some(SizeDialog {
-                        resize: None,
-                        size: [255, 255, 1],
-                    });
+                    self.new_map_dialog();
                 }
                 if ui
                     .add(egui::Button::new("Open...").shortcut_text("Ctrl+O"))
@@ -1210,80 +1216,121 @@ impl SleepyApp {
         self.inspector.reset_layout();
     }
 
-    /// A pane's tabs, and the button that splits the view.
+    /// A pane's tabs, and the menu beside them.
     fn tab_bar(&mut self, ui: &mut egui::Ui, index: usize) {
         let focused = index == self.workspace.focused();
         let split = self.workspace.panes().len() > 1;
+        let has_env = self.env.is_some();
         let mut activate = None;
         let mut close = None;
-        let mut split_clicked = false;
+        let mut chosen = None;
         let pane = &self.workspace.panes()[index];
         let shown = pane.shown().map(|view| view.id);
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let hover = if split {
-                    "Show this map in the other pane too (Ctrl+\\)"
-                } else {
-                    "Split Editor Right: show this map in a second pane (Ctrl+\\)"
-                };
-                split_clicked = ui
-                    .add_enabled(shown.is_some(), egui::Button::new("Split ⏵"))
-                    .on_hover_text(hover)
-                    .clicked();
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt("tabs")
-                        .show(ui, |ui| {
-                            for view in pane.views() {
-                                let Some(doc) = self.workspace.doc(view.doc) else {
-                                    continue;
-                                };
-                                let is_shown = Some(view.id) == shown;
-                                let mut text = egui::RichText::new(doc_title(doc));
-                                // With two panes, which one the keyboard goes to.
-                                if split && is_shown {
-                                    text = if focused { text.strong() } else { text.weak() };
-                                }
-                                let mut label = ui.selectable_label(is_shown, text);
-                                if let Some(path) = doc.path() {
-                                    label = label.on_hover_text(path.display().to_string());
-                                }
-                                if label.clicked() {
-                                    activate = Some(view.id);
-                                }
-                                if label.middle_clicked()
-                                    || ui
-                                        .add(egui::Button::new("×").frame(false).small())
-                                        .on_hover_text("Close (Ctrl+W)")
-                                        .clicked()
-                                {
-                                    close = Some(view.id);
-                                }
+            // Room for the menu button after the tabs, however many there are.
+            let button = ui.spacing().interact_size.x;
+            let width = (ui.available_width() - button).max(0.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("tabs")
+                .max_width(width)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for view in pane.views() {
+                            let Some(doc) = self.workspace.doc(view.doc) else {
+                                continue;
+                            };
+                            let is_shown = Some(view.id) == shown;
+                            let mut text = egui::RichText::new(doc_title(doc));
+                            // With two panes, which one the keyboard goes to.
+                            if split && is_shown {
+                                text = if focused { text.strong() } else { text.weak() };
+                            }
+                            let mut label = ui.selectable_label(is_shown, text);
+                            if let Some(path) = doc.path() {
+                                label = label.on_hover_text(path.display().to_string());
+                            }
+                            if label.clicked() {
+                                activate = Some(view.id);
+                            }
+                            if label.middle_clicked()
+                                || ui
+                                    .add(egui::Button::new("×").frame(false).small())
+                                    .on_hover_text("Close (Ctrl+W)")
+                                    .clicked()
+                            {
+                                close = Some(view.id);
+                            }
+                            ui.separator();
+                        }
+                        let last = self.workspace.panes().len() - 1;
+                        for map in &self.map_loading {
+                            if map.panes.iter().any(|&pane| pane.min(last) == index) {
+                                ui.spinner();
+                                ui.weak(file_name(&map.loading.path));
                                 ui.separator();
                             }
-                            let last = self.workspace.panes().len() - 1;
-                            for map in &self.map_loading {
-                                if map.panes.iter().any(|&pane| pane.min(last) == index) {
-                                    ui.spinner();
-                                    ui.weak(file_name(&map.loading.path));
-                                    ui.separator();
-                                }
-                            }
-                        });
+                        }
+                    });
                 });
-            });
+            ui.menu_button("⏷", |ui| {
+                let items = [
+                    (
+                        "Open Available Map...",
+                        "Ctrl+Shift+O",
+                        PaneAction::Available,
+                        has_env,
+                    ),
+                    ("Open...", "Ctrl+O", PaneAction::Open, true),
+                    ("New Map...", "", PaneAction::New, has_env),
+                    (
+                        if split {
+                            "Show in Other Pane"
+                        } else {
+                            "Split Editor Right"
+                        },
+                        "Ctrl+\\",
+                        PaneAction::Split,
+                        shown.is_some(),
+                    ),
+                ];
+                for (label, shortcut, action, enabled) in items {
+                    if matches!(action, PaneAction::Split) {
+                        ui.separator();
+                    }
+                    let item = egui::Button::new(label).shortcut_text(shortcut);
+                    if ui.add_enabled(enabled, item).clicked() {
+                        chosen = Some(action);
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Open a map in this pane, or split the view");
         });
         if let Some(view) = activate {
             self.end_focused_stroke();
             self.workspace.activate(view);
         }
-        if split_clicked {
+        if let Some(action) = chosen {
+            // The menu belongs to this pane.
             self.focus_pane(index);
-            self.split();
+            match action {
+                PaneAction::Available => self.available = Some(String::new()),
+                PaneAction::Open => self.open_dialog(ui.ctx()),
+                PaneAction::New => self.new_map_dialog(),
+                PaneAction::Split => self.split(),
+            }
         }
         if let Some(view) = close {
             self.request_close(ui.ctx(), CloseAction::Tab(view));
         }
+    }
+
+    /// Opens the New Map window.
+    fn new_map_dialog(&mut self) {
+        self.size_dialog = Some(SizeDialog {
+            resize: None,
+            size: [255, 255, 1],
+        });
     }
 
     /// The toolbar and the panes of maps.

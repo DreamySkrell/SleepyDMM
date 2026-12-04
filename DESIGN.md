@@ -273,9 +273,10 @@ are added with the features that use them.
   an open map; several views can show one map, sharing its `Document` (so its undo history) while
   each has its own camera, z-level, chunk cache, tool stroke, selection and focus. A map closes
   with its last view (only then is saving asked about), and a pane with its last tab. Split Editor
-  Right (tab bar, View menu, `Ctrl+\`) shows the current map in a new pane, starting where the old
-  view looks; with two panes it shows it in the other one. Opening a map puts it in the focused
-  pane.
+  Right (pane menu, View menu, `Ctrl+\`) shows the current map in a new pane, starting where the
+  old view looks; with two panes it shows it in the other one. Opening a map puts it in the
+  focused pane. The pane menu, a ⏷ after each pane's tabs, opens maps in that pane (Open Available
+  Map, Open, New Map) and splits; further per-pane actions go there.
 - Variables panel (`var_edit`): instance mode edits the picked atom
   (`edit_instance`), prefab mode replaces every copy of the prefab **on the current map**
   (`edit_prefab`). Each edit is one undo
@@ -637,7 +638,8 @@ elsewhere), or at two corners of the same map, and have a place for scraps. Pane
 VS Code: each has its own tabs. No freely dockable windows, and the side panels stay put.
 
 #### Stage 8a — split view
-- [x] Split Editor Right (a button on the tab bar): two panes side by side, each with its own
+- [x] Split Editor Right (in the ⏷ menu after a pane's tabs, which also opens maps in it): two
+  panes side by side, each with its own
   tabs, camera, z-level, selection and status bar
 - [x] Any map in either pane, the same one in both too: one document and one undo history, shown
   by two views
@@ -647,7 +649,10 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
 #### Stage 8b — scratchpad
 - [ ] One scratchpad map per codebase, for common prefabs and trial edits: an ordinary `.dmm` in
   the app's data folder, kept between sessions
-- [ ] Split Editor Right opens it in the new pane
+- [ ] It copes with types the loaded codebase lacks or has changed (mappers switch branches):
+  such atoms are kept with their vars and drawn as placeholders, as on any map. A scratchpad file
+  that can't be read at all is reported and never overwritten
+- [ ] Split Editor Right opens it in the new pane, and the pane menu has Open Scratchpad
 
 #### Stage 8c — edit in a temporary map
 - [ ] Take the selected tiles (rectangle, room or area) into a temporary map, whole: hidden atoms
@@ -657,7 +662,7 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
   Cancelling costs nothing
 
 #### Stage 8d — layouts
-- [ ] Other arrangements: up to four panes, stacked and grid layouts
+- [ ] Other arrangements: up to four panes, stacked and grid layouts, chosen in the pane menu
 - [ ] Maybe: mark and recall (mark spots with number keys, and pan the view back to them)
 
 ### Stage X — Unorganized TODO
