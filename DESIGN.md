@@ -467,11 +467,18 @@ own tests require sanitized maps.
 - [x] New map, resize map
 
 ### Stage 5 — polish
-- [ ] Hotkeys
+- [ ] No more reading StrongDMM source (except for hotkeys); we are improving beyond StrongDMM now
+- [ ] Left panel right click on atom options: find on map, copy type, go to definition in code
+- [ ] Hotkeys (Space to pan view, S to use the pick tool, etc)
 - [ ] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
-- [ ] Remaining StrongDMM features found by going through its source
+- [ ] Atom tinted green when mousing over it with the pick tool (the green square can stay too)
+- [ ] Additional preset filters in the left panel (pipes, wires, map_effects, floor_decals)
+- [ ] Search should group found atoms by area (toggleable)
+- [ ] Show atom ghost when in Add or Fill tool
+- [ ] Help option in the top bar (for now only a About option that shows app name, version, license)
+- [ ] Maybe: Perf work in loading the .dme (if anything can be done there)
 
-### Stage 6 — beyond StrongDMM
+### Stage X — Unorganized TODO
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
 - [ ] Select a non-rectangular room (flood fill bounded by walls, windows, doors)
 - [ ] Filter non-selected (filter/hide everything outside of selection)
