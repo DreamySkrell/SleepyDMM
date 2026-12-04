@@ -32,7 +32,7 @@ pub fn pipe_families(env: &Environment, config: &Autopipe) -> Vec<Choice> {
         .iter()
         .map(|family| {
             let color = config.variants.iter().find_map(|variant| {
-                let path = type_path(&config.manifold4w, Marker { variant, family });
+                let path = type_path(&config.manifold4w, Pipe { variant, family });
                 type_color(env, &path)
             });
             Choice {
@@ -49,12 +49,12 @@ pub fn pipe_families(env: &Environment, config: &Autopipe) -> Vec<Choice> {
 
 /// The family and variant of a pipe type.
 #[derive(Clone, Copy)]
-struct Marker<'a> {
-    variant: &'a str,
-    family: &'a str,
+pub(super) struct Pipe<'a> {
+    pub(super) variant: &'a str,
+    pub(super) family: &'a str,
 }
 
-fn type_path(shape: &str, marker: Marker) -> String {
+pub(super) fn type_path(shape: &str, marker: Pipe) -> String {
     match marker.family {
         "" => format!("{shape}/{}", marker.variant),
         family => format!("{shape}/{}/{family}", marker.variant),
@@ -62,26 +62,46 @@ fn type_path(shape: &str, marker: Marker) -> String {
 }
 
 /// The family and variant of the pipe of this shape that `path` is, if it is one.
-fn of_shape<'a>(config: &'a Autopipe, shape: &str, path: &str) -> Option<Marker<'a>> {
+fn of_shape<'a>(config: &'a Autopipe, shape: &str, path: &str) -> Option<Pipe<'a>> {
     let rest = path.strip_prefix(shape)?.strip_prefix('/')?;
     let (variant, family) = rest.split_once('/').unwrap_or((rest, ""));
-    Some(Marker {
+    Some(Pipe {
         variant: config.variants.iter().find(|v| *v == variant)?,
         family: config.families.iter().find(|f| *f == family)?,
     })
 }
 
 /// The family and variant of a 4-way manifold, if `path` is one.
-fn marker<'a>(config: &'a Autopipe, path: &str) -> Option<Marker<'a>> {
+fn marker<'a>(config: &'a Autopipe, path: &str) -> Option<Pipe<'a>> {
     of_shape(config, &config.manifold4w, path)
 }
 
-/// The family of a pipe of any shape.
-fn family<'a>(config: &'a Autopipe, path: &str) -> Option<&'a str> {
+/// The family and variant of a pipe of any shape.
+pub(super) fn pipe<'a>(config: &'a Autopipe, path: &str) -> Option<Pipe<'a>> {
     [&config.simple, &config.manifold, &config.manifold4w]
         .into_iter()
         .find_map(|shape| of_shape(config, shape, path))
-        .map(|pipe| pipe.family)
+}
+
+/// True if `path` is a 4-way manifold.
+pub(super) fn is_marker(config: &Autopipe, path: &str) -> bool {
+    marker(config, path).is_some()
+}
+
+/// The bits of an atom's kinds of connection.
+pub(super) fn kinds(env: &Environment, config: &Autopipe, prefab: &Prefab) -> i32 {
+    number(env, prefab, &config.connect_var).unwrap_or(0)
+}
+
+/// Sets the dir of a pipe, leaving the var out if it is the type's own.
+pub(super) fn set_dir(env: &Environment, prefab: &mut Prefab, dir: u8) {
+    let default = type_default(env, prefab, "dir");
+    set_var(
+        prefab,
+        "dir",
+        Constant::Float(f32::from(dir)),
+        default.as_ref(),
+    );
 }
 
 fn cardinal(dir: i32) -> u8 {
@@ -103,7 +123,7 @@ fn clockwise(dir: u8) -> u8 {
 }
 
 /// The sides an atom is open on; none if no rule covers its type.
-fn ports(env: &Environment, config: &Autopipe, prefab: &Prefab) -> u8 {
+pub(super) fn ports(env: &Environment, config: &Autopipe, prefab: &Prefab) -> u8 {
     let rule = config
         .ports
         .iter()
@@ -162,12 +182,12 @@ fn joins(
     if let Some(other) = marker(config, &other.path) {
         return other.family == family;
     }
-    let kinds = |prefab| number(env, prefab, &config.connect_var).unwrap_or(0);
-    ports(env, config, other) & side != 0 && kinds(from) & kinds(other) != 0
+    ports(env, config, other) & side != 0
+        && kinds(env, config, from) & kinds(env, config, other) != 0
 }
 
 /// The shape and dir of the pipe joining `sides`; `None` for all four.
-fn piece(config: &Autopipe, sides: u8) -> Option<(&str, u8)> {
+pub(super) fn piece(config: &Autopipe, sides: u8) -> Option<(&str, u8)> {
     Some(match sides.count_ones() {
         1 | 2 => {
             let dir = if sides & (EAST | WEST) == 0 {
@@ -209,13 +229,7 @@ fn resolve(
     if env.find(&new.path).is_none() {
         return Err(Problem::MissingType(new.path));
     }
-    let default = type_default(env, &new, "dir");
-    set_var(
-        &mut new,
-        "dir",
-        Constant::Float(f32::from(dir)),
-        default.as_ref(),
-    );
+    set_dir(env, &mut new, dir);
     Ok(new)
 }
 
@@ -229,12 +243,11 @@ pub fn autopipe(
     scope: &Scope,
     skip: &PipeSkip,
 ) -> Outcome {
-    let chosen = |pipe: Marker| {
-        !skip.families.contains(pipe.family) && !skip.variants.contains(pipe.variant)
-    };
+    let chosen =
+        |pipe: Pipe| !skip.families.contains(pipe.family) && !skip.variants.contains(pipe.variant);
     run(map, scope, |coord, tile, index| {
         let prefab = &tile[index];
-        let Some(own) = family(config, &prefab.path) else {
+        let Some(own) = pipe(config, &prefab.path).map(|pipe| pipe.family) else {
             return Fate::Keep;
         };
         let found = marker(config, &prefab.path);

@@ -4,9 +4,12 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, Color32};
-use sleepydmm_core::autoconnect::{self, Choice, Outcome, PipeSkip, Scope};
+use sleepydmm_core::autoconnect::{
+    self, Choice, Outcome, PipeSkip, Plan, RouteOptions, Scope, Unresolved,
+};
 use sleepydmm_core::env::{CodebaseConfig, parse_color};
-use sleepydmm_core::view::Visibility;
+use sleepydmm_core::selection::Selection;
+use sleepydmm_core::view::{AtomFilter, Visibility};
 use sleepydmm_core::workspace::DocId;
 
 use crate::env_state::EnvState;
@@ -63,6 +66,23 @@ impl Windows {
         }
     }
 
+    /// Works out what Autopipe's routing would do on `tab`, the focused view, if it is on, for
+    /// the map to show. It is only worked out again when something it depends on changes.
+    pub fn update_preview(&mut self, tab: Option<MapTab>, env: &EnvState, visibility: &Visibility) {
+        for window in &mut self.0 {
+            window.update_preview(tab.as_ref(), env, visibility);
+        }
+    }
+
+    /// The routing to show on the focused view, if it shows `map`.
+    pub fn preview(&self, map: DocId) -> Option<&Plan> {
+        self.0
+            .iter()
+            .filter_map(|window| window.preview.as_ref())
+            .find(|preview| preview.key.map == map)
+            .map(|preview| &preview.plan)
+    }
+
     /// Shows the open windows, which act on `tab`, the focused one. Returns the error of a run
     /// that failed.
     pub fn show(
@@ -92,6 +112,28 @@ struct Window {
     /// What can be ticked; read from the codebase when first shown.
     choices: Option<Vec<Choice>>,
     report: Option<Report>,
+    /// Autopipe also lays new pipes.
+    route: bool,
+    /// The variant to lay where the selected pipes don't tell.
+    route_variant: Option<String>,
+    preview: Option<Preview>,
+}
+
+/// What routing would do, and what that was worked out from.
+struct Preview {
+    key: PreviewKey,
+    plan: Plan,
+}
+
+#[derive(PartialEq)]
+struct PreviewKey {
+    map: DocId,
+    revision: u64,
+    tiles: Selection,
+    visibility: u64,
+    atom_filter: AtomFilter,
+    skip: PipeSkip,
+    options: RouteOptions,
 }
 
 /// What the last run did.
@@ -110,7 +152,79 @@ impl Window {
             skip_variants: BTreeSet::new(),
             choices: None,
             report: None,
+            route: false,
+            route_variant: None,
+            preview: None,
         }
+    }
+
+    /// True if the codebase config has rules for this window to route by.
+    fn can_route(&self, config: &CodebaseConfig) -> bool {
+        self.tool == Connect::Pipes
+            && config
+                .autopipe
+                .as_ref()
+                .is_some_and(|rules| rules.route.is_some())
+    }
+
+    fn pipe_skip(&self) -> PipeSkip {
+        PipeSkip {
+            families: self.skip.clone(),
+            variants: self.skip_variants.clone(),
+        }
+    }
+
+    fn route_options(&self) -> RouteOptions {
+        RouteOptions {
+            variant: self.route_variant.clone(),
+        }
+    }
+
+    fn update_preview(&mut self, tab: Option<&MapTab>, env: &EnvState, visibility: &Visibility) {
+        let wanted = self.open && self.route && self.selection;
+        let rules = env
+            .config
+            .as_ref()
+            .filter(|config| wanted && self.can_route(config))
+            .and_then(|config| config.autopipe.as_ref());
+        let (Some(rules), Some(tab)) = (rules, tab) else {
+            self.preview = None;
+            return;
+        };
+        if !tab.can_act_on_selection(None) {
+            self.preview = None;
+            return;
+        }
+        // Not while a drag is shaping the selection or editing the map: it can take a moment.
+        if tab.view.tools.is_active() {
+            return;
+        }
+        let key = PreviewKey {
+            map: tab.map,
+            revision: tab.doc.revision(),
+            tiles: tab.view.tools.selection().clone(),
+            visibility: visibility.generation(),
+            atom_filter: tab.view.atom_filter().clone(),
+            skip: self.pipe_skip(),
+            options: self.route_options(),
+        };
+        if self.preview.as_ref().is_some_and(|old| old.key == key) {
+            return;
+        }
+        let scope = Scope {
+            tiles: Some(&key.tiles),
+            visibility,
+            atom_filter: &key.atom_filter,
+        };
+        let plan = autoconnect::route(
+            tab.doc.map(),
+            &env.env,
+            rules,
+            &scope,
+            &key.skip,
+            &key.options,
+        );
+        self.preview = Some(Preview { key, plan });
     }
 
     fn show(
@@ -141,6 +255,10 @@ impl Window {
                 ui.separator();
                 self.kind_options(ui, env, config);
                 ui.separator();
+                if self.can_route(config) {
+                    self.route_options_ui(ui, tab.as_deref_mut(), config);
+                    ui.separator();
+                }
                 let blocked = self.blocked(tab.as_deref(), config);
                 let run = ui
                     .add_enabled(blocked.is_none(), egui::Button::new("Run"))
@@ -161,6 +279,7 @@ impl Window {
         if !open {
             self.open = false;
             self.report = None;
+            self.preview = None;
         }
         error
     }
@@ -232,6 +351,65 @@ impl Window {
         }
     }
 
+    /// Whether to route, with which pipes, and what that would do.
+    fn route_options_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab: Option<&mut MapTab>,
+        config: &CodebaseConfig,
+    ) {
+        let ticked = ui
+            .checkbox(&mut self.route, "Route new pipes")
+            .on_hover_text(
+                "Also lay pipes on the selected tiles that join its vents, scrubbers and open pipe \
+             ends, one network per kind of pipe. They are outlined on the map, and the pipes \
+             shown, before Run lays them.",
+            );
+        if ticked.changed() && self.route {
+            self.selection = true;
+        }
+        if !self.route {
+            return;
+        }
+        if !self.selection {
+            ui.weak("Routing works on a selection.");
+            return;
+        }
+        let Some(preview) = &self.preview else {
+            ui.weak("Select the tiles to route in.");
+            return;
+        };
+        let plan = &preview.plan;
+        let found = plan.found_variant.clone();
+        if let Some(rules) = &config.autopipe {
+            ui.horizontal(|ui| {
+                ui.label("New pipes:");
+                let chosen = found.as_ref().or(self.route_variant.as_ref()).cloned();
+                for variant in &rules.variants {
+                    let radio = egui::RadioButton::new(chosen.as_ref() == Some(variant), variant);
+                    if ui
+                        .add_enabled(found.is_none(), radio)
+                        .on_disabled_hover_text("As the pipes selected are")
+                        .clicked()
+                    {
+                        self.route_variant = Some(variant.clone());
+                    }
+                }
+            });
+        }
+        ui.label(format!("To connect: {}", plan.targets.len()));
+        if plan.needs_variant {
+            ui.colored_label(ui.visuals().warn_fg_color, "Choose which pipes to lay.");
+        }
+        places(
+            ui,
+            "Won't be connected",
+            "preview",
+            &plan.outcome.unresolved,
+            tab.filter(|tab| tab.map == preview.key.map),
+        );
+    }
+
     /// Why Run can't be pressed, if it can't.
     fn blocked(&self, tab: Option<&MapTab>, config: &CodebaseConfig) -> Option<&'static str> {
         let Some(tab) = tab else {
@@ -239,6 +417,14 @@ impl Window {
         };
         if self.selection && !tab.can_act_on_selection(None) {
             return Some("Select several tiles first");
+        }
+        if self.route && self.can_route(config) {
+            if !self.selection {
+                return Some("Routing works on a selection");
+            }
+            if self.preview.as_ref().is_some_and(|p| p.plan.needs_variant) {
+                return Some("Choose which pipes to lay");
+            }
         }
         let none = self
             .choices
@@ -271,11 +457,13 @@ impl Window {
         let map = tab.doc.map();
         let mut outcome = match (self.tool, &config.autopipe, &config.autowire) {
             (Connect::Pipes, Some(rules), _) => {
-                let skip = PipeSkip {
-                    families: self.skip.clone(),
-                    variants: self.skip_variants.clone(),
-                };
-                autoconnect::autopipe(map, &env.env, rules, &scope, &skip)
+                let skip = self.pipe_skip();
+                if self.route && self.can_route(config) {
+                    let options = self.route_options();
+                    autoconnect::route(map, &env.env, rules, &scope, &skip, &options).outcome
+                } else {
+                    autoconnect::autopipe(map, &env.env, rules, &scope, &skip)
+                }
             }
             (Connect::Wires, _, Some(rules)) => {
                 autoconnect::autowire(map, &env.env, rules, &scope, &self.skip)
@@ -313,38 +501,57 @@ fn tick(ui: &mut egui::Ui, skip: &mut BTreeSet<String>, key: &str, label: &str) 
 impl Report {
     /// Its places can be jumped to while `tab`, the focused one, shows its map.
     fn show(&self, ui: &mut egui::Ui, tab: Option<&mut MapTab>) {
-        let mut tab = tab.filter(|tab| tab.map == self.map);
         let outcome = &self.outcome;
         ui.label(format!("Replaced: {}", outcome.replaced));
         if outcome.removed > 0 {
             ui.label(format!("Removed as redundant: {}", outcome.removed));
         }
+        if outcome.laid > 0 || outcome.reshaped > 0 {
+            ui.label(format!("Pipes laid: {}", outcome.laid));
+            ui.label(format!("Pipes reshaped to join: {}", outcome.reshaped));
+        }
         if outcome.hidden > 0 {
             ui.label(format!("Left alone because hidden: {}", outcome.hidden));
         }
-        if outcome.unresolved.is_empty() {
-            return;
-        }
-        ui.label(format!("To check: {}", outcome.unresolved.len()));
-        let height = ui.text_style_height(&egui::TextStyle::Body);
-        egui::ScrollArea::vertical().max_height(240.0).show_rows(
+        places(
             ui,
-            height,
-            outcome.unresolved.len(),
-            |ui, rows| {
-                for left in &outcome.unresolved[rows] {
-                    let at = left.coord;
-                    let label = format!("{}, {}, {}: {}", at.x, at.y, at.z, left.problem);
-                    let link = ui
-                        .add_enabled(tab.is_some(), egui::Link::new(label))
-                        .on_hover_text(&left.path);
-                    if link.clicked()
-                        && let Some(tab) = &mut tab
-                    {
-                        tab.focus(at);
-                    }
-                }
-            },
+            "To check",
+            "report",
+            &outcome.unresolved,
+            tab.filter(|tab| tab.map == self.map),
         );
     }
+}
+
+/// Atoms left for the mapper, as links that jump to them while `tab` shows their map. Nothing if
+/// there are none.
+fn places(
+    ui: &mut egui::Ui,
+    title: &str,
+    id: &str,
+    left: &[Unresolved],
+    mut tab: Option<&mut MapTab>,
+) {
+    if left.is_empty() {
+        return;
+    }
+    ui.label(format!("{title}: {}", left.len()));
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(if id == "preview" { 100.0 } else { 240.0 })
+        .show_rows(ui, height, left.len(), |ui, rows| {
+            for left in &left[rows] {
+                let at = left.coord;
+                let label = format!("{}, {}, {}: {}", at.x, at.y, at.z, left.problem);
+                let link = ui
+                    .add_enabled(tab.is_some(), egui::Link::new(label))
+                    .on_hover_text(&left.path);
+                if link.clicked()
+                    && let Some(tab) = &mut tab
+                {
+                    tab.focus(at);
+                }
+            }
+        });
 }

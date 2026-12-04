@@ -95,6 +95,29 @@ types = ["/obj/structure/machinery/atmospherics/omni"]
 shape = "vars"
 vars = ["tag_north", "tag_south", "tag_east", "tag_west"]
 
+# Routing: new pipes from the vents, scrubbers and open pipe ends of a selection.
+[autopipe.route]
+# What a tile costs, unless a rule below covers its turf.
+cost = 5
+costs = [{ types = ["/turf/simulated/floor/plating"], cost = 1 }]
+# Crossed only if there is no other way.
+avoid = ["/turf/simulated/wall", "/obj/effect/map_effect/window_spawner"]
+
+[[autopipe.route.devices]]
+types = ["/obj/structure/machinery/atmospherics/unary/vent_pump"]
+family = "supply"
+
+[[autopipe.route.devices]]
+types = ["/obj/structure/machinery/atmospherics/unary/vent_scrubber"]
+family = "scrubbers"
+
+[[autopipe.route.devices]]
+types = [
+    "/obj/structure/machinery/atmospherics/unary/vent_pump/aux",
+    "/obj/structure/machinery/atmospherics/unary/vent_pump/high_volume/aux",
+]
+family = "aux"
+
 # Autowire: cables with the marker's icon_state become the cables their neighbours call for.
 [autowire]
 cable = "/obj/structure/cable"

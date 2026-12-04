@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::{
-    Outcome, PipeSkip, Problem, Scope, autopipe, autowire, cable_markers, pipe_families,
+    Outcome, PipeSkip, Plan, Problem, RouteOptions, Scope, autopipe, autowire, cable_markers,
+    pipe_families, route,
 };
 use sleepydmm_core::env::{CodebaseConfig, Environment};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
@@ -49,6 +50,9 @@ const CODE: &str = r#"
 	var/east = 0
 	var/west = 0
 /obj/meter
+/obj/window
+/turf/plating
+/turf/wall
 
 /obj/cable
 	icon_state = "0-1"
@@ -125,6 +129,17 @@ shape = "z-pipe"
 types = ["/obj/atmos/omni"]
 shape = "vars"
 vars = ["north", "south", "east", "west"]
+
+[autopipe.route]
+cost = 5
+costs = [{ types = ["/turf/plating"], cost = 1 }]
+avoid = ["/turf/wall", "/obj/window"]
+[[autopipe.route.devices]]
+types = ["/obj/atmos/vent"]
+family = "supply"
+[[autopipe.route.devices]]
+types = ["/obj/atmos/scrubber"]
+family = "red"
 
 [autowire]
 cable = "/obj/cable"
@@ -650,4 +665,290 @@ fn a_cable_already_there_is_not_laid_twice() {
     };
     let outcome = wires(&f, &map, &view);
     assert_eq!(applied(map, outcome, 2, 2), [prefab(straight)]);
+}
+
+const VENT: &str = "/obj/atmos/vent";
+
+/// A map drawn as rows from the top: `.` floor, `p` plating, `#` wall, `w` a window on floor.
+/// Atoms are added at `(column, row)`, both from 0 at the top left.
+fn drawn(rows: &[&str], atoms: &[(i32, i32, Prefab)]) -> GridMap {
+    let size = Coord3::new(rows[0].len() as i32, rows.len() as i32, 1);
+    let mut map = GridMap::new(size, vec![prefab("/turf"), prefab("/area")]);
+    let mut tx = Transaction::new();
+    for (row, line) in rows.iter().enumerate() {
+        for (column, tile) in line.chars().enumerate() {
+            let here = (column as i32, row as i32);
+            let mut prefabs: Vec<Prefab> = atoms
+                .iter()
+                .filter(|(c, r, _)| (*c, *r) == here)
+                .map(|(.., p)| p.clone())
+                .collect();
+            if tile == 'w' {
+                prefabs.push(prefab("/obj/window"));
+            }
+            prefabs.push(prefab(match tile {
+                'p' => "/turf/plating",
+                '#' => "/turf/wall",
+                _ => "/turf",
+            }));
+            prefabs.push(prefab("/area"));
+            tx.set_tile(Coord3::new(here.0 + 1, size.y - here.1, 1), prefabs);
+        }
+    }
+    map.apply(tx).unwrap();
+    map
+}
+
+fn everything(map: &GridMap) -> Selection {
+    let size = map.size();
+    Selection::rect(Coord3::new(1, 1, 1), Coord3::new(size.x, size.y, 1))
+}
+
+fn routed(f: &Fixture, map: &GridMap, tiles: Option<Selection>, variant: Option<&str>) -> Plan {
+    let view = View {
+        tiles,
+        ..View::default()
+    };
+    let config = f.config.autopipe.as_ref().unwrap();
+    let options = RouteOptions {
+        variant: variant.map(str::to_owned),
+    };
+    route(map, &f.env, config, &view.scope(), &view.skip, &options)
+}
+
+/// Applies the plan, checks that undo restores the map, and returns the result.
+fn after(map: &GridMap, plan: &Plan) -> GridMap {
+    let mut doc = Document::new(map.clone());
+    doc.apply("Autopipe", plan.outcome.transaction.clone())
+        .unwrap();
+    let result = doc.map().clone();
+    doc.undo();
+    assert_eq!(doc.map().grid(), map.grid());
+    result
+}
+
+/// The `(column, row)` of the tiles the plan puts or reshapes pipes on, sorted.
+fn piped(map: &GridMap, plan: &Plan) -> Vec<(i32, i32)> {
+    let mut tiles: Vec<(i32, i32)> = plan
+        .pipes
+        .iter()
+        .map(|(at, _)| (at.x - 1, map.size().y - at.y))
+        .collect();
+    tiles.sort();
+    tiles
+}
+
+fn at(map: &GridMap, column: i32, row: i32) -> Vec<Prefab> {
+    let coord = Coord3::new(column + 1, map.size().y - row, 1);
+    let tile = map.grid().get(coord).unwrap();
+    tile.prefabs
+        .iter()
+        .filter(|p| p.path.starts_with("/obj/atmos"))
+        .cloned()
+        .collect()
+}
+
+/// Nothing is left open: routing the result again finds nothing to do.
+fn all_connected(f: &Fixture, map: &GridMap) {
+    let again = routed(f, map, Some(everything(map)), Some("hidden"));
+    assert!(again.outcome.transaction.is_empty(), "{:?}", again.pipes);
+    assert!(
+        again.outcome.unresolved.is_empty(),
+        "{:?}",
+        again.outcome.unresolved
+    );
+}
+
+#[test]
+fn routing_prefers_plating_and_joins_everything() {
+    let f = fixture();
+    let map = drawn(
+        &[
+            "..#..........",
+            "..#..........",
+            "..#..........",
+            "..#..........",
+            "..#.....ppp..",
+            "..#pppppp.p..",
+            "..#p.....####",
+            "..pp.....#...",
+            ".........#...",
+        ],
+        &[
+            (0, 4, with_dir(SIMPLE, 4)),
+            (12, 5, with_dir(SIMPLE, 4)),
+            (6, 2, with_dir(VENT, 2)),
+            (4, 8, with_dir(VENT, 1)),
+            (8, 8, with_dir(VENT, 1)),
+        ],
+    );
+    let plan = routed(&f, &map, Some(everything(&map)), None);
+    assert_eq!(plan.found_variant.as_deref(), Some("hidden"));
+    assert_eq!(plan.targets.len(), 5);
+    assert!(plan.outcome.unresolved.is_empty());
+    let mut expected = vec![
+        (1, 4),
+        (1, 5),
+        (1, 6),
+        (1, 7),
+        (2, 7),
+        (3, 7),
+        (4, 7),
+        (3, 6),
+        (3, 5),
+        (4, 5),
+        (5, 5),
+        (6, 5),
+        (7, 5),
+        (8, 5),
+        (6, 3),
+        (6, 4),
+        (8, 6),
+        (8, 7),
+        (8, 4),
+        (9, 4),
+        (10, 4),
+        (10, 5),
+        (11, 5),
+    ];
+    expected.sort();
+    assert_eq!(piped(&map, &plan), expected);
+    assert_eq!(plan.outcome.laid, expected.len());
+    all_connected(&f, &after(&map, &plan));
+}
+
+#[test]
+fn routing_crosses_walls_only_without_another_way_and_as_little_as_can_be() {
+    let f = fixture();
+    let ends = [(0, 0, with_dir(VENT, 4)), (4, 0, with_dir(VENT, 8))];
+    // The long way round has no wall on it.
+    let map = drawn(&["..#..", ".....", "....."], &ends);
+    let plan = routed(&f, &map, Some(everything(&map)), Some("hidden"));
+    assert_eq!(piped(&map, &plan), [(1, 0), (1, 1), (2, 1), (3, 0), (3, 1)]);
+    // Without it, the wall and the window are crossed, each once.
+    let map = drawn(&["..#..", "##w##"], &ends);
+    let plan = routed(&f, &map, Some(everything(&map)), Some("hidden"));
+    assert_eq!(piped(&map, &plan), [(1, 0), (2, 0), (3, 0)]);
+    all_connected(&f, &after(&map, &plan));
+}
+
+#[test]
+fn routing_taps_into_an_unbroken_main() {
+    let f = fixture();
+    // The main leaves the map on both sides, so it has no open end in the selection.
+    let main = |column| (column, 0, with_dir(SIMPLE, 4));
+    let map = drawn(
+        &["...", "...", "..."],
+        &[main(0), main(1), main(2), (1, 2, with_dir(VENT, 1))],
+    );
+    let tiles = Selection::rect(Coord3::new(2, 1, 1), Coord3::new(2, 3, 1));
+    let plan = routed(&f, &map, Some(tiles), None);
+    assert_eq!((plan.outcome.laid, plan.outcome.reshaped), (1, 1));
+    let result = after(&map, &plan);
+    assert_eq!(at(&result, 1, 0), [with_dir(MANIFOLD, 1)]);
+    assert_eq!(at(&result, 1, 1), [prefab(SIMPLE)]);
+    assert_eq!(at(&result, 0, 0), [with_dir(SIMPLE, 4)]);
+}
+
+#[test]
+fn routing_starts_from_what_autopipe_makes_of_markers() {
+    let f = fixture();
+    let map = drawn(
+        &["....."],
+        &[
+            (0, 0, with_dir(VENT, 4)),
+            (1, 0, prefab(MARKER)),
+            (4, 0, with_dir(VENT, 8)),
+        ],
+    );
+    let plan = routed(&f, &map, Some(everything(&map)), None);
+    assert_eq!(plan.found_variant.as_deref(), Some("hidden"));
+    let result = after(&map, &plan);
+    for column in 1..=3 {
+        assert_eq!(at(&result, column, 0), [with_dir(SIMPLE, 4)], "{column}");
+    }
+    // A marker with nothing around it is joined too, and no longer reported.
+    let map = drawn(
+        &["...."],
+        &[(1, 0, prefab(MARKER)), (3, 0, with_dir(VENT, 8))],
+    );
+    let plan = routed(&f, &map, Some(everything(&map)), None);
+    assert!(plan.outcome.unresolved.is_empty());
+    assert_eq!(at(&after(&map, &plan), 1, 0), [with_dir(SIMPLE, 4)]);
+}
+
+#[test]
+fn routing_families_may_share_tiles() {
+    let f = fixture();
+    let scrubber = "/obj/atmos/scrubber";
+    let map = drawn(
+        &[".....", "....."],
+        &[
+            (0, 0, with_dir(VENT, 4)),
+            (4, 0, with_dir(VENT, 8)),
+            (1, 1, with_dir(scrubber, 1)),
+            (3, 1, with_dir(scrubber, 1)),
+        ],
+    );
+    let plan = routed(&f, &map, Some(everything(&map)), Some("hidden"));
+    assert!(plan.outcome.unresolved.is_empty());
+    let result = after(&map, &plan);
+    assert_eq!(at(&result, 2, 0).len(), 2);
+    all_connected(&f, &result);
+}
+
+#[test]
+fn routing_asks_for_a_variant_it_cannot_tell() {
+    let f = fixture();
+    let map = drawn(
+        &["..."],
+        &[(0, 0, with_dir(VENT, 4)), (2, 0, with_dir(VENT, 8))],
+    );
+    let plan = routed(&f, &map, Some(everything(&map)), None);
+    assert!(plan.needs_variant);
+    assert_eq!(plan.targets.len(), 2);
+    assert_eq!(plan.targets[0].front(), Some(Coord3::new(2, 1, 1)));
+    assert!(plan.outcome.transaction.is_empty());
+    let plan = routed(&f, &map, Some(everything(&map)), Some("hidden"));
+    assert_eq!(at(&after(&map, &plan), 1, 0), [with_dir(SIMPLE, 4)]);
+}
+
+#[test]
+fn routing_reports_what_it_cannot_reach_and_needs_a_selection() {
+    let f = fixture();
+    // The third vent faces off the map.
+    let map = drawn(
+        &["...."],
+        &[
+            (0, 0, with_dir(VENT, 4)),
+            (2, 0, with_dir(VENT, 8)),
+            (3, 0, with_dir(VENT, 4)),
+        ],
+    );
+    let plan = routed(&f, &map, Some(everything(&map)), Some("hidden"));
+    assert_eq!(piped(&map, &plan), [(1, 0)]);
+    assert_eq!(plan.outcome.unresolved.len(), 1);
+    assert_eq!(plan.outcome.unresolved[0].problem, Problem::Unroutable);
+    // One vent has nothing to be joined to.
+    let map = drawn(&["..."], &[(0, 0, with_dir(VENT, 4))]);
+    let plan = routed(&f, &map, Some(everything(&map)), Some("hidden"));
+    assert!(plan.outcome.transaction.is_empty());
+    assert_eq!(plan.outcome.unresolved[0].problem, Problem::Unconnected);
+    // Without a selection there is no routing.
+    let map = drawn(
+        &["..."],
+        &[(0, 0, with_dir(VENT, 4)), (2, 0, with_dir(VENT, 8))],
+    );
+    let plan = routed(&f, &map, None, Some("hidden"));
+    assert!(plan.targets.is_empty() && plan.outcome.transaction.is_empty());
+}
+
+#[test]
+fn routing_leaves_unbroken_mains_alone_when_nothing_is_open() {
+    let f = fixture();
+    let main = |column, row| (column, row, with_dir(SIMPLE, 4));
+    let map = drawn(&["...", "...", "..."], &[main(1, 0), main(1, 2)]);
+    let tiles = Selection::rect(Coord3::new(2, 1, 1), Coord3::new(2, 3, 1));
+    let plan = routed(&f, &map, Some(tiles), None);
+    assert!(plan.targets.is_empty() && plan.outcome.transaction.is_empty());
 }

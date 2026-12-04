@@ -60,6 +60,44 @@ pub struct Autopipe {
     /// Which sides the types that connect to pipes are open on. The longest type path that
     /// covers an atom's type applies.
     pub ports: Vec<PortRule>,
+    /// How routing lays new pipes; without it, there is none.
+    #[serde(default)]
+    pub route: Option<Route>,
+}
+
+/// Routing's rules: which devices are connected, and what it costs to lay a pipe on a tile.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    /// The cost of a tile whose turf no rule of `costs` covers.
+    pub cost: u32,
+    /// Costs of other tiles by their turf; the first rule that covers it applies.
+    #[serde(default)]
+    pub costs: Vec<TurfCost>,
+    /// Tiles holding any of these types (with subtypes) are crossed only if there is no other
+    /// way, and then as few as can be.
+    #[serde(default)]
+    pub avoid: Vec<String>,
+    /// What is connected, and by which family. The longest type path that covers an atom's type
+    /// applies.
+    pub devices: Vec<DeviceRule>,
+}
+
+/// What laying a pipe on some turfs (with subtypes) costs.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurfCost {
+    pub types: Vec<String>,
+    pub cost: u32,
+}
+
+/// Devices (with subtypes) that routing connects.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRule {
+    pub types: Vec<String>,
+    /// One of the families.
+    pub family: String,
 }
 
 /// The ports of some types, with their subtypes.
@@ -181,6 +219,29 @@ impl CodebaseConfig {
                 return Err(error(
                     "autopipe: shape \"vars\", and only it, takes four vars".to_owned(),
                 ));
+            }
+            if let Some(route) = &pipes.route {
+                let types = route
+                    .devices
+                    .iter()
+                    .flat_map(|rule| &rule.types)
+                    .chain(route.costs.iter().flat_map(|rule| &rule.types))
+                    .chain(&route.avoid);
+                if let Some(path) = types.into_iter().find(|p| !p.starts_with('/')) {
+                    return Err(error(format!(
+                        "autopipe.route: {path:?} is not a type path"
+                    )));
+                }
+                if let Some(rule) = route
+                    .devices
+                    .iter()
+                    .find(|rule| !pipes.families.contains(&rule.family))
+                {
+                    return Err(error(format!(
+                        "autopipe.route: {:?} is not one of the families",
+                        rule.family
+                    )));
+                }
             }
         }
         if let Some(wires) = &config.autowire

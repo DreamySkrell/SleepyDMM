@@ -1104,6 +1104,7 @@ impl SleepyApp {
             prefab: self.inspector.selected_prefab.as_ref(),
             clipboard: self.clipboard.as_ref(),
             focused: true,
+            route: None,
         };
         let output = MapTab::from(tab).tile_action(action, None, &edit, env);
         self.take_output(ctx, output);
@@ -2153,6 +2154,10 @@ impl SleepyApp {
                 tab.set_atom_filter(if own { filter } else { &AtomFilter::Off });
             }
         }
+        if let Some(env) = &self.env {
+            let tab = self.workspace.focused_mut().map(MapTab::from);
+            self.connect.update_preview(tab, env, &self.visibility);
+        }
     }
 
     /// One pane: its tabs and the map shown.
@@ -2195,6 +2200,7 @@ impl SleepyApp {
                 prefab: self.inspector.selected_prefab.as_ref(),
                 clipboard: self.clipboard.as_ref(),
                 focused,
+                route: self.connect.preview(tab.doc_id).filter(|_| focused),
             };
             let output = MapTab::from(tab).show(ui, env, &edit);
             // A pick is about the map it was made in.

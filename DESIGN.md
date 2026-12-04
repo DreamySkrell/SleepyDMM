@@ -409,6 +409,34 @@ them.
   `color` vars match. The new types are found by `icon_state` among those beside the marker's
   (`green/straight/...` beside `green/autowire`), so no naming scheme is built in. A cable the
   tile already has isn't laid twice. Knots under machinery are up to the mapper.
+- **Routing** (`autoconnect::route`, an option of the Autopipe window, off by default) lays new
+  pipes joining the vents, scrubbers and open pipe ends of the selection, one network per family.
+  It does the common, tedious case and no clever pipe setups.
+  - Only on a selection, and the new pipes stay on its tiles. Which devices belong to which family
+    is `[[autopipe.route.devices]]` (their `connect_types` don't tell: a vent takes generic pipes
+    too). Other families are left alone.
+  - Autopipe runs first, so the mapper's markers are pipes before routes are sought; the whole
+    run is one undo step.
+  - Devices are never moved or turned, and pipes never removed. An open side (a device's or a pipe
+    end's) must be connected through that side; a pipe end leading off the selection is left. A
+    network without one (an unbroken main, a lone marker) may be joined anywhere, the pipe there
+    becoming a manifold. A network with open ends is joined only at them. Everything of a family
+    in the selection ends up as one network; unbroken mains alone are left as they are.
+  - Tiles holding anything that shares a connect bit with the family are in the way. Other
+    families may share a tile, running the same way or crossing.
+  - Costs come from the turf (`[autopipe.route]`: Aurora's plating 1, anything else 5). Tiles
+    with an `avoid` type (walls, window spawners) are crossed only if there is no other way, and
+    as few as can be. Of equally cheap routes the one with fewer bends wins.
+  - The tree is grown greedily to whatever is cheapest to reach next (from each starting point in
+    turn when there are few), so it is short but not provably the shortest.
+  - Rather than laying markers and letting autopipe shape them, each pipe's shape comes from the
+    route: markers join all their neighbouring markers, so branches side by side would form
+    ladders.
+  - The new pipes are `hidden` or `visible` as the family pipes in the selection are; if they
+    don't tell (none, or both), the window asks.
+  - Before Run, the map outlines what will be connected, with an arrow out of each open side (red
+    if it can't be), and shows the new pipes see-through. It isn't worked out during a drag.
+  - Not in the CLI, which has no selections.
 - Each tool has a window of its own (Tools menu; the tile menu opens it set to the selection):
   scope (selection or whole map), checkboxes of the pipe families and marker variants, or of the
   cable colours, Run, and under it what the last run replaced and left to check, with the places to
@@ -851,18 +879,18 @@ gets a dedicated autopipe helper type, support it too.
 - [x] Focus on Selection greyed out for a single tile
 - [x] CLI `autopipe` and `autowire`
 
-#### Stage 11b — better autopipe
-Ideas, to be settled before starting:
-- [ ] Automatic connection (of devices such as vents and scrubbers to the nearest pipes?), routed
-  around walls
-- [ ] Reshape existing pipes in a selection without placing markers
-- [ ] Turn vents and scrubbers to face the pipe beside them
-- [ ] Preview the changes, then apply or cancel (wanted before any routing)
+#### Stage 11b — better autopipe (done)
+See [Autopipe and autowire](#autopipe-and-autowire). Turning vents and scrubbers to face a pipe
+was dropped: routing doesn't touch devices.
+- [x] Routing: connect the vents, scrubbers and open pipe ends of a selection, avoiding walls
+- [x] Preview: targets outlined and new pipes shown before Run
+- [ ] Maybe: reshape existing pipes in a selection without placing markers
 
 #### Stage 11c — better autowire
 - [ ] Automatic connection, as in 11b (APCs to the nearest cable)
 - [ ] Knots under APCs, terminals and SMESes
-- [ ] Reshape and preview, as in 11b
+- [ ] Preview, as in 11b
+- [ ] Maybe: reshape existing cables without placing markers
 
 ### Stage X — Unorganized TODO
 - [ ] rotating or flipping/mirroring a selection

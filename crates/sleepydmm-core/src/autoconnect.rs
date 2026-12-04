@@ -6,6 +6,7 @@
 //! the run. Like [`bulk`](crate::bulk), these only build a [`Transaction`].
 
 mod pipes;
+mod route;
 mod wires;
 
 use sleepydmm_env::{Environment, VarValue};
@@ -15,6 +16,7 @@ use crate::selection::Selection;
 use crate::view::{AtomFilter, Visibility};
 
 pub use pipes::{PipeSkip, autopipe, pipe_families};
+pub use route::{Plan, RouteOptions, Target, route};
 pub use wires::{autowire, cable_markers};
 
 /// A kind of pipe or cable that a run can be limited by.
@@ -76,6 +78,8 @@ pub enum Problem {
     /// A pipe that shares some sides with what a marker beside it on the tile becomes, but has
     /// others too.
     Overlap,
+    /// No route can reach it within the tiles it was given.
+    Unroutable,
 }
 
 impl std::fmt::Display for Problem {
@@ -84,6 +88,7 @@ impl std::fmt::Display for Problem {
             Problem::Unconnected => f.write_str("nothing to connect to"),
             Problem::MissingType(what) => write!(f, "the codebase has no {what}"),
             Problem::Overlap => f.write_str("overlaps the new pipe"),
+            Problem::Unroutable => f.write_str("no route to it on the selected tiles"),
         }
     }
 }
@@ -106,6 +111,10 @@ pub struct Outcome {
     pub replaced: usize,
     /// Atoms removed as redundant beside what a marker becomes.
     pub removed: usize,
+    /// New pipes laid by routing.
+    pub laid: usize,
+    /// Pipes routing gave another side.
+    pub reshaped: usize,
     pub unresolved: Vec<Unresolved>,
     /// Atoms in scope that would be changed or reported, left alone because the view hides them.
     pub hidden: usize,

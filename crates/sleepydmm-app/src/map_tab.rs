@@ -23,6 +23,7 @@ use eframe::egui::{
     Sense, Shape, Stroke, StrokeKind, Vec2, emath::TSTransform,
 };
 use sleepydmm_core::Document;
+use sleepydmm_core::autoconnect::Plan;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::map::{Coord3, EditError, Prefab};
 use sleepydmm_core::screenshot::{self, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
@@ -59,6 +60,11 @@ const GHOST_OPACITY: f32 = 0.6;
 const FLASH_TIME: Duration = Duration::from_millis(1200);
 /// Darkens what is outside the focus.
 const FOCUS_DIM: Color32 = Color32::from_black_alpha(170);
+/// Outlines what routing is to connect, and what it can't.
+const ROUTE_TARGET: Color32 = Color32::from_rgb(255, 80, 255);
+const ROUTE_FAILED: Color32 = Color32::RED;
+/// Opacity of the pipes routing would lay.
+const ROUTE_OPACITY: f32 = 0.7;
 
 /// What the map view needs from the rest of the editor to run tools.
 pub struct EditInput<'a> {
@@ -72,6 +78,8 @@ pub struct EditInput<'a> {
     pub clipboard: Option<&'a Clipboard>,
     /// This view is in the focused pane, so it takes the keyboard.
     pub focused: bool,
+    /// What Autopipe's routing would do here, to show.
+    pub route: Option<&'a Plan>,
 }
 
 /// What happened in the map view this frame that the rest of the editor acts on.
@@ -546,6 +554,13 @@ impl MapTab<'_> {
             .ghost_prefab
             .as_ref()
             .map(|prefab| env.looks.look(&env.env, prefab));
+        let route_looks: Vec<(Coord3, view::Look)> = edit.route.map_or_else(Vec::new, |plan| {
+            plan.pipes
+                .iter()
+                .filter(|(coord, _)| coord.z == self.view.z)
+                .map(|(coord, prefab)| (*coord, env.looks.look(&env.env, prefab)))
+                .collect()
+        });
         env.sync_textures(&ctx);
 
         // Paint on a layer of our own, transformed from world to screen pixels.
@@ -583,6 +598,9 @@ impl MapTab<'_> {
             StrokeKind::Outside,
         );
         self.paint_preview(&painter, env, preview, pixel, ghost_look.as_ref(), visible);
+        if let Some(plan) = edit.route {
+            self.paint_route(&painter, env, plan, &route_looks, pixel, visible);
+        }
         output
     }
 
@@ -764,6 +782,45 @@ impl MapTab<'_> {
                 Stroke::new(2.0 * pixel, color),
                 StrokeKind::Inside,
             );
+        }
+    }
+
+    /// Shows what routing would do: see-through copies of its pipes, and an outline around what
+    /// it is to connect, with an arrow out of the side to be connected.
+    fn paint_route(
+        &self,
+        painter: &egui::Painter,
+        env: &EnvState,
+        plan: &Plan,
+        pipes: &[(Coord3, view::Look)],
+        pixel: f32,
+        visible: view::Rect,
+    ) {
+        let size = self.doc.map().size();
+        for (coord, look) in pipes {
+            let quads = view::ghost_quads(look, std::slice::from_ref(coord), size, visible);
+            for mesh in quad_meshes(env, &quads, |color| color.gamma_multiply(ROUTE_OPACITY)) {
+                painter.add(Shape::Mesh(mesh));
+            }
+        }
+        for target in plan.targets.iter().filter(|t| t.coord.z == self.view.z) {
+            let failed = plan
+                .outcome
+                .unresolved
+                .iter()
+                .any(|left| left.coord == target.coord && left.path == target.path);
+            let color = if failed { ROUTE_FAILED } else { ROUTE_TARGET };
+            let rect = to_rect(view::tile_rect(target.coord.x, target.coord.y, size));
+            let stroke = Stroke::new(2.0 * pixel, color);
+            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+            if let Some(front) = target.front() {
+                // World pixels run downwards.
+                let towards = Vec2::new(
+                    (front.x - target.coord.x) as f32,
+                    (target.coord.y - front.y) as f32,
+                );
+                painter.arrow(rect.center(), towards * rect.width() * 0.8, stroke);
+            }
         }
     }
 
