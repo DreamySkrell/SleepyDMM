@@ -132,3 +132,10 @@ cost = 5
 costs = [{ types = ["/turf/simulated/floor/plating"], cost = 1 }]
 # Crossed only if there is no other way.
 avoid = ["/turf/simulated/wall", "/obj/effect/map_effect/window_spawner"]
+
+# Autodecals: floor decals painted over a selection. A colour is a type right under `base` with
+# both subtypes.
+[autodecals]
+base = "/obj/effect/floor_decal/corner"
+diagonal = "diagonal"
+full = "full"

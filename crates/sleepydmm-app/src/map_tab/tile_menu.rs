@@ -19,6 +19,7 @@ use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
 use super::{EditInput, MapTab, TabOutput, TileAction, edit_error};
 use crate::connect::Connect;
+use crate::decals;
 use crate::env_state::EnvState;
 use crate::tree::definition_button;
 
@@ -363,7 +364,7 @@ impl MapTab<'_> {
         }
     }
 
-    /// Autopipe and Autowire on the selection, when the menu's tile is in it.
+    /// The auto-tools on the selection, when the menu's tile is in it.
     fn connect_buttons(
         &mut self,
         ui: &mut egui::Ui,
@@ -387,6 +388,21 @@ impl MapTab<'_> {
                 output.connect = Some(tool);
                 ui.close();
             }
+        }
+        let configured = decals::is_configured(env);
+        let enabled = self.can_act_on_selection(Some(coord)) && configured;
+        if ui
+            .add_enabled(enabled, egui::Button::new("Autodecals Selection..."))
+            .on_hover_text(decals::HELP)
+            .on_disabled_hover_text(if configured {
+                "Right-click inside a selection of several tiles"
+            } else {
+                "This codebase has no config for it"
+            })
+            .clicked()
+        {
+            output.autodecals = true;
+            ui.close();
         }
     }
 

@@ -80,6 +80,8 @@ pub struct EditInput<'a> {
     pub focused: bool,
     /// What the routing of Autopipe and Autowire would do here, to show.
     pub routes: Vec<&'a Plan>,
+    /// Tiles to show as Autodecals would leave them.
+    pub decals: &'a [(Coord3, Vec<Prefab>)],
 }
 
 /// What happened in the map view this frame that the rest of the editor acts on.
@@ -100,6 +102,8 @@ pub struct TabOutput {
     pub definition: Option<(PathBuf, u32)>,
     /// A tool to open on the selection (tile menu).
     pub connect: Option<Connect>,
+    /// Open Autodecals (tile menu).
+    pub autodecals: bool,
 }
 
 impl TabOutput {
@@ -112,6 +116,7 @@ impl TabOutput {
         self.replace_base = other.replace_base.or(self.replace_base.take());
         self.definition = other.definition.or(self.definition.take());
         self.connect = other.connect.or(self.connect.take());
+        self.autodecals |= other.autodecals;
     }
 }
 
@@ -561,6 +566,7 @@ impl MapTab<'_> {
             .filter(|(coord, _)| coord.z == self.view.z)
             .map(|(coord, prefab)| (*coord, env.looks.look(&env.env, prefab)))
             .collect();
+        let decal_looks = self.tile_looks(env, edit.decals, visibility);
         env.sync_textures(&ctx);
 
         // Paint on a layer of our own, transformed from world to screen pixels.
@@ -586,6 +592,7 @@ impl MapTab<'_> {
             painter.rect_filled(visible_rect, 0.0, MULTI_Z_SHADOW);
         }
         self.paint_level(&painter, env, self.view.z, visible);
+        self.paint_tiles(&painter, env, &decal_looks, visible);
         self.paint_focus(&painter);
 
         // Map border and hovered tile, one screen pixel wide.
@@ -600,6 +607,44 @@ impl MapTab<'_> {
         self.paint_preview(&painter, env, preview, pixel, ghost_look.as_ref(), visible);
         self.paint_routes(&painter, env, &edit.routes, &route_looks, pixel, visible);
         output
+    }
+
+    /// The looks of the shown atoms of `tiles` on this z-level, in drawing order.
+    fn tile_looks(
+        &self,
+        env: &mut EnvState,
+        tiles: &[(Coord3, Vec<Prefab>)],
+        visibility: &Visibility,
+    ) -> Vec<(Coord3, view::Look)> {
+        let mut looks: Vec<(Coord3, view::Look)> = tiles
+            .iter()
+            .filter(|(coord, _)| coord.z == self.view.z)
+            .flat_map(|(coord, prefabs)| prefabs.iter().map(move |prefab| (*coord, prefab)))
+            .filter(|(_, prefab)| visibility.is_visible(&prefab.path))
+            .map(|(coord, prefab)| (coord, env.looks.look(&env.env, prefab)))
+            .collect();
+        looks.sort_by_key(|(_, look)| look.order);
+        looks
+    }
+
+    /// Draws tiles anew over the map, to show them as an edit would leave them.
+    fn paint_tiles(
+        &self,
+        painter: &egui::Painter,
+        env: &EnvState,
+        looks: &[(Coord3, view::Look)],
+        visible: view::Rect,
+    ) {
+        let size = self.doc.map().size();
+        let quads: Vec<view::Quad> = looks
+            .iter()
+            .flat_map(|(coord, look)| {
+                view::ghost_quads(look, std::slice::from_ref(coord), size, visible)
+            })
+            .collect();
+        for mesh in quad_meshes(env, &quads, |color| color) {
+            painter.add(Shape::Mesh(mesh));
+        }
     }
 
     fn tool_input<'a>(

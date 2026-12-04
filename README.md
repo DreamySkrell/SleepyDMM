@@ -23,8 +23,9 @@ Windows may warn that the file is from an unknown publisher (it is not code-sign
   tools, undo/redo, copy/paste, hiding atom types (e.g. all areas), multiple z-levels.
 - Small diffs: opening and saving a map doesn't rearrange it.
 - A command-line tool for scripted map edits, using the same code as the editor.
-- Planned: room selection by walls, automatic floor decals, autopipe/autowire, preview of Aurora's
-  mapmanip submaps, map diffs against a PR, map-aware merge conflict resolution, room generation.
+- Auto-tools: autopipe, autowire, and floor decal patterns on a selection.
+- Planned: preview of Aurora's mapmanip submaps, map diffs against a PR,
+  map-aware merge conflict resolution, room generation.
 
 See [DESIGN.md](DESIGN.md) for the architecture and roadmap.
 

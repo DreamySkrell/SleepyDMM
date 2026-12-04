@@ -67,7 +67,7 @@ crates/
                    and the "can every map atom be drawn" check. Loads codebase config.
   sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, the panes
                    and views showing them (workspace, layout), the scratchpad, bulk edits by type,
-                   selection, tools (place/fill/pick/delete...), autopipe and autowire, visibility
+                   selection, tools (place/fill/pick/delete...), the auto-tools, visibility
                    filters, building the per-tile draw list.
   sleepydmm-cli    Command-line front end for scripting (roundtrip, set-var, replace, diff...).
   sleepydmm-app    eframe GUI.
@@ -192,8 +192,8 @@ So:
 loaded `.dme`'s file name (case ignored) is used; a file can also be loaded explicitly to try
 changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
 `version` other than the one the build reads. A config has `version`, `name`, `dme`, the
-`[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]` and
-`[autowire]`; more sections are added with the features that use them.
+`[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]`,
+`[autowire]` and `[autodecals]`; more sections are added with the features that use them.
 
 ### Operations and undo
 
@@ -590,6 +590,21 @@ Every field has a default, so files from other builds still load. Visibility fil
 saved: the app always starts showing everything but areas. Filters, pins and view options outlive
 an environment change. A `--bench` run saves nothing.
 
+### Autodecals
+Core in `autodecal`, tested. A tile has four quarters, named by the `dir` of the corner decal that
+paints it (NW 1, NE 4, SE 2, SW 8); a pattern gives quarters to colours, and each colour's become
+the fewest decals (base type for one or a side, `diagonal` for opposite ones, `full` for three).
+- Borders are the quarters along the selection's edge, including the corner quarter at the bend of
+  an L. Whatever isn't selected is outside: walls and doors get no special treatment, and neither
+  do odd selections.
+- Two colours: borders and checkerboard put NW/SE and NE/SW quarters in different colours, except
+  that two-colour checkerboards paint one diagonal only (A on top).
+- Replacing (the default) removes all corner decals from the selected tiles, but not hidden ones.
+  New decals take their place, or go first on the tile, under other decals.
+- The types are in the codebase config (`[autodecals]`). A colour is a type under the base with
+  both subtypes; the base's own `color` var isn't offered.
+- The preview draws the changed tiles anew over the map, so removed decals don't show through.
+
 ## Testing
 
 - Every `Op` and tool has unit tests in its crate, including that applying the inverse restores the
@@ -919,9 +934,10 @@ terminals and SMESes were dropped.
 Floor decals on the selected tiles (any shape), for now only colours of
 `/obj/effect/floor_decal/corner`. No special handling of odd selections: the preview shows what
 they get.
-- [ ] Patterns: borders, checkerboard, inverse checkerboard, two-colour borders, two-colour
-  checkerboard
-- [ ] Preview before Run
+- [x] Patterns: borders, checkerboard, inverse checkerboard, and each of them in two colours
+- [x] A window (Tools menu, and the selection's tile menu): colours, replacing existing corner
+  decals, one undo step
+- [x] Preview before Run
 
 ### Stage X — Unorganized TODO
 - [ ] stage 5, more hotkeys (D to delete just like S is to pick, CTRL+Shift+T to reopen last closed map)

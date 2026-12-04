@@ -10,6 +10,7 @@
 
 mod app;
 mod connect;
+mod decals;
 mod env_state;
 mod filters;
 mod inspector;

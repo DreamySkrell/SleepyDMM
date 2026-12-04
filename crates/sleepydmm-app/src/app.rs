@@ -24,6 +24,7 @@ use sleepydmm_core::view::{AtomFilter, Visibility};
 use sleepydmm_core::workspace::{DocId, ViewId, Workspace};
 
 use crate::connect::{self, Connect};
+use crate::decals::{self, DecalWindow};
 use crate::env_state::{EnvState, file_name};
 use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
@@ -278,6 +279,7 @@ pub struct SleepyApp {
     size_dialog: Option<SizeDialog>,
     /// The Autopipe and Autowire windows.
     connect: connect::Windows,
+    decals: DecalWindow,
     replace_base: Option<ReplaceBaseDialog>,
     /// The map size in the open pane menu.
     menu_size: Option<MenuSize>,
@@ -350,6 +352,7 @@ impl SleepyApp {
             available: None,
             size_dialog: None,
             connect: connect::Windows::default(),
+            decals: DecalWindow::default(),
             replace_base: None,
             menu_size: None,
             screenshot_selection: settings.screenshot_selection,
@@ -459,6 +462,7 @@ impl SleepyApp {
         self.available = None;
         self.size_dialog = None;
         self.connect = connect::Windows::default();
+        self.decals = DecalWindow::default();
         self.replace_base = None;
         self.menu_size = None;
     }
@@ -1105,6 +1109,7 @@ impl SleepyApp {
             clipboard: self.clipboard.as_ref(),
             focused: true,
             routes: Vec::new(),
+            decals: &[],
         };
         let output = MapTab::from(tab).tile_action(action, None, &edit, env);
         self.take_output(ctx, output);
@@ -1143,15 +1148,21 @@ impl SleepyApp {
         if let Some(tool) = output.connect {
             self.connect.open(tool, true);
         }
+        if output.autodecals {
+            self.decals.open();
+        }
         self.errors.extend(output.error);
     }
 
     fn connect_windows(&mut self, ctx: &egui::Context) {
-        let Some(env) = &self.env else {
+        let Some(env) = &mut self.env else {
             return;
         };
         let tab = self.workspace.focused_mut().map(MapTab::from);
         let error = self.connect.show(ctx, tab, env, &self.visibility);
+        self.errors.extend(error);
+        let tab = self.workspace.focused_mut().map(MapTab::from);
+        let error = self.decals.show(ctx, tab, env, &self.visibility);
         self.errors.extend(error);
     }
 
@@ -1172,6 +1183,18 @@ impl SleepyApp {
             {
                 self.connect.open(tool, selection);
             }
+        }
+        let configured = self.env.as_ref().is_some_and(decals::is_configured);
+        if ui
+            .add_enabled(
+                configured,
+                egui::Button::new(format!("{}...", decals::NAME)),
+            )
+            .on_hover_text(decals::HELP)
+            .on_disabled_hover_text("Needs a codebase with a config for it")
+            .clicked()
+        {
+            self.decals.open();
         }
     }
 
@@ -2157,6 +2180,8 @@ impl SleepyApp {
         if let Some(env) = &self.env {
             let tab = self.workspace.focused_mut().map(MapTab::from);
             self.connect.update_preview(tab, env, &self.visibility);
+            let tab = self.workspace.focused_mut().map(MapTab::from);
+            self.decals.update_preview(tab, env, &self.visibility);
         }
     }
 
@@ -2204,6 +2229,11 @@ impl SleepyApp {
                     self.connect.previews(tab.doc_id)
                 } else {
                     Vec::new()
+                },
+                decals: if focused {
+                    self.decals.preview(tab.doc_id)
+                } else {
+                    &[]
                 },
             };
             let output = MapTab::from(tab).show(ui, env, &edit);

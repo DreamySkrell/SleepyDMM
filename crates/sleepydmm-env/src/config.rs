@@ -37,6 +37,21 @@ pub struct CodebaseConfig {
     /// How Autowire works; without it, there is no Autowire.
     #[serde(default)]
     pub autowire: Option<Autowire>,
+    /// What Autodecals paints with; without it, there is no Autodecals.
+    #[serde(default)]
+    pub autodecals: Option<AutoDecals>,
+}
+
+/// Autodecals' types. A colour is a type right under `base` that has both subtypes; its `dir`
+/// picks which quarters of a tile it paints, as Aurora's corner decals do.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoDecals {
+    pub base: String,
+    /// The subpath of a colour's decal of two opposite quarters.
+    pub diagonal: String,
+    /// The subpath of a colour's decal of three quarters.
+    pub full: String,
 }
 
 /// Autopipe's rules. Pipes come in families (supply, scrubbers...), each with a type per shape and
@@ -279,6 +294,20 @@ impl CodebaseConfig {
                 .find(|p| !p.starts_with('/'))
             {
                 return Err(error(format!("autowire: {path:?} is not a type path")));
+            }
+        }
+        if let Some(decals) = &config.autodecals {
+            if !decals.base.starts_with('/') {
+                return Err(error(format!(
+                    "autodecals: {:?} is not a type path",
+                    decals.base
+                )));
+            }
+            if let Some(subpath) = [&decals.diagonal, &decals.full]
+                .into_iter()
+                .find(|s| s.is_empty() || s.starts_with('/'))
+            {
+                return Err(error(format!("autodecals: {subpath:?} is not a subpath")));
             }
         }
         Ok(config)
