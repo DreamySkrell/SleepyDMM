@@ -71,6 +71,7 @@ enum PrefabAction {
     Dirs(Prefab),
     CopyType(String),
     Search(Query),
+    ReplaceBase(String),
 }
 
 /// The right-click menu of a prefab, as StrongDMM's.
@@ -93,6 +94,12 @@ fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
         "Search by Prefab",
         "Find every copy of this prefab on the current map",
         PrefabAction::Search(Query::Prefab(prefab.clone())),
+    );
+    item(
+        ui,
+        "Replace Base Type...",
+        "Move atoms of this type, or a parent of it, to another type's subpaths",
+        PrefabAction::ReplaceBase(prefab.path.clone()),
     );
     ui.separator();
     item(
@@ -133,6 +140,8 @@ fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
 pub struct Inspector {
     /// A search asked for from the prefabs menu or a var's menu, for the app to run.
     pub search: Option<Query>,
+    /// A type to open Replace Base Type on, asked for from the prefabs menu.
+    pub replace_base: Option<String>,
     prefabs: Option<(PrefabsKey, TypePrefabs)>,
     pub selected_prefab: Option<Prefab>,
     /// Prefabs made in this session that may not be on any map (edited in prefab mode), so the
@@ -170,6 +179,7 @@ impl Default for Inspector {
     fn default() -> Inspector {
         Inspector {
             search: None,
+            replace_base: None,
             prefabs: None,
             selected_prefab: None,
             extra_prefabs: Vec::new(),
@@ -449,6 +459,7 @@ impl Inspector {
             }
             PrefabAction::CopyType(path) => ctx.copy_text(path),
             PrefabAction::Search(query) => self.search = Some(query),
+            PrefabAction::ReplaceBase(path) => self.replace_base = Some(path),
         }
         None
     }

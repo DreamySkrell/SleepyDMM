@@ -24,6 +24,7 @@ use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
 use crate::map_tab::{EditInput, MapTab, TabOutput, TileAction};
 use crate::panel_text::PanelText;
+use crate::replace_base::ReplaceBaseDialog;
 use crate::search_panel::SearchPanel;
 use crate::settings::{Settings, push_recent};
 use crate::tree::{EnvTree, TreeAction, open_in_vscode};
@@ -198,6 +199,7 @@ pub struct SleepyApp {
     available: Option<String>,
     /// The New Map or Resize window, when open.
     size_dialog: Option<SizeDialog>,
+    replace_base: Option<ReplaceBaseDialog>,
     /// Remove vars equal to their type's value before saving (StrongDMM's "sanitize variables").
     sanitize: bool,
     title: String,
@@ -254,6 +256,7 @@ impl SleepyApp {
             errors: Vec::new(),
             available: None,
             size_dialog: None,
+            replace_base: None,
             sanitize: settings.sanitize,
             title: String::new(),
             bench,
@@ -341,6 +344,7 @@ impl SleepyApp {
         self.selected_type = None;
         self.available = None;
         self.size_dialog = None;
+        self.replace_base = None;
     }
 
     fn open_map(&mut self, ctx: &egui::Context, path: &Path) {
@@ -733,7 +737,35 @@ impl SleepyApp {
             self.search.search(query);
             self.top_right = TopRight::Search;
         }
+        if let Some(path) = output.replace_base {
+            self.open_replace_base(path);
+        }
         self.errors.extend(output.error);
+    }
+
+    fn open_replace_base(&mut self, path: String) {
+        if self.tabs.is_empty() {
+            self.errors
+                .push("Open a map to replace types on it".to_owned());
+        } else {
+            self.replace_base = Some(ReplaceBaseDialog::new(path));
+        }
+    }
+
+    fn replace_base_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.replace_base else {
+            return;
+        };
+        let (Some(tab), Some(env)) = (self.tabs.get_mut(self.active), &mut self.env) else {
+            // The last map was closed.
+            self.replace_base = None;
+            return;
+        };
+        let (open, error) = dialog.show(ctx, tab, env);
+        if !open {
+            self.replace_base = None;
+        }
+        self.errors.extend(error);
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -959,6 +991,7 @@ impl SleepyApp {
 
     /// The environment tree, or what to do without one.
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
+        let mut replace = None;
         scaled_panel_contents(ui, &mut self.tree_text, |ui, scale| match &mut self.env {
             Some(env) => {
                 let action = self.tree.show(
@@ -982,6 +1015,7 @@ impl SleepyApp {
                             self.errors.push(error);
                         }
                     }
+                    Some(TreeAction::ReplaceBase(path)) => replace = Some(path),
                     None => {}
                 }
             }
@@ -996,6 +1030,9 @@ impl SleepyApp {
                 ui.label("File > Open... (Ctrl+O) a .dme to begin.");
             }
         });
+        if let Some(path) = replace {
+            self.open_replace_base(path);
+        }
     }
 
     /// File > Recent Environments and Recent Maps (those under the environment's folder), and
@@ -1481,6 +1518,7 @@ impl eframe::App for SleepyApp {
                                         );
                                         output.error = error;
                                         output.search = self.inspector.search.take();
+                                        output.replace_base = self.inspector.replace_base.take();
                                     }
                                     TopRight::Search => {
                                         output = self.search.show(
@@ -1556,6 +1594,7 @@ impl eframe::App for SleepyApp {
 
         self.available_maps_window(&ctx);
         self.size_window(&ctx);
+        self.replace_base_window(&ctx);
         self.unsaved_dialog(&ctx);
         self.errors_window(&ctx);
         self.about_window(&ctx);

@@ -345,6 +345,14 @@ impl MapTab {
             output.search = Some(Query::Prefab(atom.prefab.clone()));
             ui.close();
         }
+        if ui
+            .button("Replace Base Type...")
+            .on_hover_text("Move atoms of this type, or a parent of it, to another type's subpaths")
+            .clicked()
+        {
+            output.replace_base = Some(atom.prefab.path.clone());
+            ui.close();
+        }
         let defaults = &env.defaults;
         if ui.button("Delete").clicked() {
             error = error.or(edit_with(self, "Delete Instance", &|p, i| {

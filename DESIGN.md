@@ -304,6 +304,13 @@ are added with the features that use them.
   edits, F3 and the map filter (`Excluded`; forgotten with a new search, tab or grouping). "Edit
   Var" sets or resets one var on all results as one undo step (`change_found`): a type's default
   removes the var, and setting skips atoms whose type lacks it or declares it const or static.
+- Replace Base Type (`rebase`): every atom at or under a base type, in the selection or on the
+  whole map (hidden atoms too), moves to the same subpath of a new base, keeping its vars, as one
+  undo step (`replace_base`). Offered as new bases (`candidates`) are only types that have every
+  subpath found there, as atoms of the same kind; the old base's siblings come first. The dialog
+  opens from the environment tree, prefabs menu or tile menu; the base can be any segment of the
+  path it was opened from. It follows the current map and selection while open, but keeps its
+  scope: with "Selection" and nothing selected, it replaces nothing.
 - New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
   Map > Resize is one undo step (`Op::Resize`). New tiles get `/world`'s turf and area.
 
@@ -361,7 +368,7 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 ### UI layout
 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles. Right click
-  on a type: Find on Map (search by type), Find with Subtypes, Copy Type, Go to Definition
+  on a type: Find on Map (search by type), Find with Subtypes, Replace Base Type, Copy Type, Go to Definition
   (VS Code, `code.cmd -g file:line`, at the first place the code declares the type: `Environment::definition`).
 - **Centre:** map tabs and the map view, with a toolbar (tools), z-level controls, a status bar
   (hovered coordinates) and a right-click tile menu. Holding Space pans as the middle mouse
@@ -581,7 +588,7 @@ a search found. Selecting single atoms (rather than tiles) is left for later; so
   are found again
 - [x] Search "In focus": results only on the tiles in focus, like "In selection"
 
-### Stage 7 — search and replace
+### Stage 7 — search and replace (done)
 Split in three. Searching by prefab already works (from the menus). A search combines a type with
 at most one var: the use is finding one value (say, a `req_access`) across many kinds of atom, not
 matching several vars at once.
@@ -599,18 +606,19 @@ matching several vars at once.
   Delete All and Replace All)
 - [x] Set Var on All and Reset Var on All, on the results
 
-#### Stage 7c — Replace Base Type
+#### Stage 7c — Replace Base Type (done)
 Swap the base of a set of types, keeping their subpaths: `…/corner/dark_green`, `/diagonal` and
 `/full` become `…/corner/dark_blue`, `/diagonal` and `/full`. Nothing about it is specific to
 floor decals.
-- [ ] Dialog: scope (the selection, if any, or the whole map), the types found under the base with
+- [x] Dialog: scope (the selection, if any, or the whole map), the types found under the base with
   counts, and candidates: only types that have all the same subpaths (no partial ones), siblings
   first, with icons and a filter box; a preview of each old and new type
-- [ ] Keeps instance vars; one undo step; logic in core, tested
-- [ ] Opened from the environment tree; also try the prefabs menu and the tile menu's atoms (there
+- [x] Keeps instance vars; one undo step; logic in core, tested
+- [x] Opened from the environment tree; also try the prefabs menu and the tile menu's atoms (there
   the base starts at the atom's type and can be moved up)
 
 ### Stage X — Unorganized TODO
+- [ ] variables panel visibility improvements (show pins and/or modified at the same time, show pinned vars last that the atom doesn't have)
 - [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the

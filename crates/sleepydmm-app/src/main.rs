@@ -11,6 +11,7 @@ mod filters;
 mod inspector;
 mod map_tab;
 mod panel_text;
+mod replace_base;
 mod search_panel;
 mod settings;
 mod tree;

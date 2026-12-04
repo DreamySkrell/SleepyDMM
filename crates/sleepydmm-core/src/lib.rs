@@ -11,6 +11,7 @@ mod document;
 pub mod inspect;
 pub mod map_size;
 pub mod prefabs;
+pub mod rebase;
 pub mod search;
 pub mod selection;
 pub mod tile_edit;

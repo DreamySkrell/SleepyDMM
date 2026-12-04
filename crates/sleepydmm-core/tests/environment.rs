@@ -5,6 +5,7 @@ use sleepydmm_core::env::{Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::prefabs::{dir_variants, icon_state_variants};
+use sleepydmm_core::rebase::candidates;
 use sleepydmm_core::search::{
     AtomQuery, Query, TypeMatch, VarQuery, VarScope, VarTest, change_found, find,
 };
@@ -35,6 +36,16 @@ const CODE: &str = r#"
 	brightness = rand(1, 2)
 
 /obj/invisible
+
+/obj/corner/green/diagonal
+/obj/corner/green/full
+/obj/corner/blue/diagonal
+/obj/corner/blue/full
+/obj/corner/red/full
+/obj/stripe/white/diagonal
+/obj/stripe/white/full
+/turf/tile/diagonal
+/turf/tile/full
 
 #define ACCESS_ENGINE 10
 
@@ -561,4 +572,33 @@ fn var_edits_on_search_results() {
         assert_eq!((edit.changed, edit.skipped), (0, 3), "{name}");
         assert!(edit.tx.is_empty());
     }
+}
+
+#[test]
+fn base_type_candidates() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let green = "/obj/corner/green";
+    let found = |types: &[&str]| candidates(env, green, types.iter().copied());
+
+    // Every subpath must exist; siblings come first. Turfs don't stand in for objs.
+    let all = found(&[
+        green,
+        "/obj/corner/green/diagonal",
+        "/obj/corner/green/full",
+    ]);
+    assert_eq!(all.paths, ["/obj/corner/blue", "/obj/stripe/white"]);
+    assert_eq!(all.siblings, 1);
+
+    // Only what is there to replace has to exist.
+    let full = found(&["/obj/corner/green/full"]);
+    assert_eq!(
+        full.paths,
+        ["/obj/corner/blue", "/obj/corner/red", "/obj/stripe/white"]
+    );
+    assert_eq!(full.siblings, 2);
+
+    // A type the codebase lacks has no stand-in.
+    assert!(found(&["/obj/corner/green/gone"]).paths.is_empty());
+    assert!(found(&[]).paths.is_empty());
 }

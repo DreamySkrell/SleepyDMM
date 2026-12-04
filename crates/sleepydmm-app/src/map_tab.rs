@@ -78,6 +78,8 @@ pub struct TabOutput {
     pub tool: Option<Tool>,
     /// A search to run (tile menu).
     pub search: Option<Query>,
+    /// A type to open Replace Base Type on.
+    pub replace_base: Option<String>,
 }
 
 impl TabOutput {
@@ -87,6 +89,7 @@ impl TabOutput {
         self.copied = other.copied.or(self.copied.take());
         self.tool = other.tool.or(self.tool.take());
         self.search = other.search.or(self.search.take());
+        self.replace_base = other.replace_base.or(self.replace_base.take());
     }
 }
 

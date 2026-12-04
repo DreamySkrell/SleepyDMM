@@ -3,8 +3,8 @@
 //! It shows `/area`, `/turf`, `/obj` and `/mob`, each type with its icon. Typing in the filter box
 //! turns it into a flat list of paths containing the text. In visibility mode each type has a
 //! checkbox that hides it (and its subtypes) on the map; a partly checked box means some subtype
-//! is hidden. Right click on a type: find it (or its subtypes too) on the map, copy its path, or
-//! open its definition in VS Code.
+//! is hidden. Right click on a type: find it (or its subtypes too) on the map, replace it as a
+//! base type, copy its path, or open its definition in VS Code.
 //!
 //! The tree is flattened into rows and drawn with `show_rows`, so only rows on screen are laid out.
 
@@ -31,6 +31,8 @@ const ARROW: f32 = 12.0;
 pub enum TreeAction {
     /// Search the map for this type, or its subtypes too.
     Find(String, TypeMatch),
+    /// Open Replace Base Type on this type.
+    ReplaceBase(String),
     /// Open this file at this line in VS Code.
     OpenDefinition(PathBuf, u32),
 }
@@ -248,6 +250,15 @@ impl EnvTree {
                     .clicked()
                 {
                     self.action = Some(TreeAction::Find(path.clone(), TypeMatch::WithSubtypes));
+                }
+                if ui
+                    .button("Replace Base Type...")
+                    .on_hover_text(
+                        "Move the map's atoms of this type and its subtypes to another type's                          subpaths",
+                    )
+                    .clicked()
+                {
+                    self.action = Some(TreeAction::ReplaceBase(path.clone()));
                 }
                 if ui.button("Copy Type").clicked() {
                     ui.ctx().copy_text(path.clone());
