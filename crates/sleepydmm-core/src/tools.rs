@@ -88,7 +88,7 @@ impl Tool {
                  Hold Shift while dragging to nudge it by pixels (pixel_x, pixel_y)."
             }
             Tool::Pick => {
-                "Select the atom under the mouse.
+                "Select the atom under the mouse.\n\
                  Hold S to pick with any tool; releasing it goes back to that tool."
             }
             Tool::Delete => {

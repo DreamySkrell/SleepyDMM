@@ -1096,6 +1096,11 @@ impl SleepyApp {
         if let Some(path) = output.replace_base {
             self.open_replace_base(path);
         }
+        if let Some((file, line)) = output.definition
+            && let Err(error) = open_in_vscode(&file, line)
+        {
+            self.errors.push(error);
+        }
         self.errors.extend(output.error);
     }
 
@@ -1899,11 +1904,15 @@ impl SleepyApp {
                 }
             }
             ui.separator();
-            ui.toggle_value(&mut self.aim_dir, "Aim Dir").on_hover_text(
-                "Add picks the dir by the mouse's place in the tile: the nearest edge for an icon                  with 4 dirs, a 3×3 grid for one with 8 (its middle keeps the prefab's dir).
-                 Holding Ctrl does the same.",
-            );
-            ui.separator();
+            // An option of the Add tool alone.
+            if self.tool.current() == Tool::Add {
+                ui.toggle_value(&mut self.aim_dir, "Aim Dir").on_hover_text(
+                    "Add picks the dir by the mouse's place in the tile: the nearest edge for an \
+                     icon with 4 dirs, a 3×3 grid for one with 8 (its middle keeps the prefab's \
+                     dir).\nHolding Ctrl does the same.",
+                );
+                ui.separator();
+            }
             match &self.inspector.selected_prefab {
                 Some(prefab) => {
                     ui.weak("Placing:");

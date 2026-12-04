@@ -254,7 +254,8 @@ impl EnvTree {
                 if ui
                     .button("Replace Base Type...")
                     .on_hover_text(
-                        "Move the map's atoms of this type and its subtypes to another type's                          subpaths",
+                        "Move the map's atoms of this type and its subtypes to another type's \
+                         subpaths",
                     )
                     .clicked()
                 {
@@ -263,15 +264,8 @@ impl EnvTree {
                 if ui.button("Copy Type").clicked() {
                     ui.ctx().copy_text(path.clone());
                 }
-                let definition = env.env.definition(id);
-                let button = ui
-                    .add_enabled(definition.is_some(), egui::Button::new("Go to Definition"))
-                    .on_disabled_hover_text("Built into BYOND, not defined in the code");
-                if let Some((file, line)) = definition {
-                    let button = button.on_hover_text(format!("{}:{line}", file.display()));
-                    if button.clicked() {
-                        self.action = Some(TreeAction::OpenDefinition(file, line));
-                    }
+                if let Some((file, line)) = definition_button(ui, env, &path) {
+                    self.action = Some(TreeAction::OpenDefinition(file, line));
                 }
             });
         });
@@ -283,6 +277,22 @@ impl EnvTree {
         }
         self.rows = None;
     }
+}
+
+/// A menu's Go to Definition on a type; returns the file and line to open once clicked.
+pub fn definition_button(ui: &mut egui::Ui, env: &EnvState, path: &str) -> Option<(PathBuf, u32)> {
+    let id = env.env.find(path);
+    let definition = id.and_then(|id| env.env.definition(id));
+    let why_not = match id {
+        Some(_) => "Built into BYOND, not defined in the code",
+        None => "The loaded code has no such type",
+    };
+    let button = ui
+        .add_enabled(definition.is_some(), egui::Button::new("Go to Definition"))
+        .on_disabled_hover_text(why_not);
+    let (file, line) = definition?;
+    let button = button.on_hover_text(format!("{}:{line}", file.display()));
+    button.clicked().then_some((file, line))
 }
 
 /// Opens `file` at `line` in VS Code (`code -g`), which must be on `PATH`.

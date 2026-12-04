@@ -266,7 +266,8 @@ are added with the features that use them.
   capped: long paths lose middle segments (`/obj/…/green/dark`), and hovering shows the whole
   label. Per atom: quick edit (Nudge X/Y for movables, a dir slider over the icon state's
   directions; dragging edits live and makes one undo step on release), Move to Top / Up / Down /
-  to Bottom among the tile's objs and mobs, Select (pick), Delete, Replace, Reset to Default. `tools::edit_atom`
+  to Bottom among the tile's objs and mobs, Select (pick), Go to Definition (as in the environment
+  tree), Delete, Replace, Reset to Default. `tools::edit_atom`
   applies these. Quick edit is always shown and nudges `pixel_x/y`.
 - An atom is referred to as `AtomRef` (tile, index in the tile, prefab); it is checked against the
   map before use, since any edit can make it stale.
@@ -760,6 +761,7 @@ submenu; this makes them quick.
 
 #### Stage 9d — place with direction (done)
 A drag keeps the dir aimed at where the button went down: it enters further tiles at their edges.
+The toggle is in the toolbar only while Add is the tool.
 - [x] In Add (not Fill), the mouse's position in the tile picks the `dir`: with a 4-dir icon state
   the nearest edge (four triangles), with an 8-dir one a 3×3 grid whose centre keeps the prefab's
   dir. States with one dir are placed as usual. The ghost shows the result
@@ -767,8 +769,8 @@ A drag keeps the dir aimed at where the button went down: it enters further tile
   with Shift (pixel offset) and Alt
 - [x] Only `dir` is set (a type's default removes the var); no pixel offsets for wall-mounted things
 
-#### Stage 9e — code
-- [ ] Go to Definition on an atom in the tile menu, as in the environment tree
+#### Stage 9e — code (done)
+- [x] Go to Definition on an atom in the tile menu, as in the environment tree
 
 ### Stage X — Unorganized TODO
 - [ ] view without any environment loaded (recent envs, recent maps in any env)

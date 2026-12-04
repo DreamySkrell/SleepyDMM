@@ -19,6 +19,7 @@ use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
 use super::{EditInput, MapTab, TabOutput, TileAction, edit_error};
 use crate::env_state::EnvState;
+use crate::tree::definition_button;
 
 /// The widest the menu gets, in points; longer atom labels are shortened to fit.
 const MENU_WIDTH: f32 = 320.0;
@@ -460,6 +461,10 @@ impl MapTab<'_> {
             .clicked()
         {
             output.replace_base = Some(atom.prefab.path.clone());
+            ui.close();
+        }
+        if let Some(definition) = definition_button(ui, env, &atom.prefab.path) {
+            output.definition = Some(definition);
             ui.close();
         }
         let defaults = &env.defaults;

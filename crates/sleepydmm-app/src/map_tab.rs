@@ -86,6 +86,8 @@ pub struct TabOutput {
     pub search: Option<Query>,
     /// A type to open Replace Base Type on.
     pub replace_base: Option<String>,
+    /// A file and line to open in VS Code (the tile menu's Go to Definition).
+    pub definition: Option<(PathBuf, u32)>,
 }
 
 impl TabOutput {
@@ -96,6 +98,7 @@ impl TabOutput {
         self.tool = other.tool.or(self.tool.take());
         self.search = other.search.or(self.search.take());
         self.replace_base = other.replace_base.or(self.replace_base.take());
+        self.definition = other.definition.or(self.definition.take());
     }
 }
 

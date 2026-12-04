@@ -454,7 +454,8 @@ impl SearchPanel {
             ui.checkbox(&mut self.limit, "In selection")
                 .on_hover_text("Only atoms on the selected tiles (Select tool)");
             ui.checkbox(&mut self.in_focus, "In focus").on_hover_text(
-                "Only atoms on the tiles in focus (View > Focus on Selection);                  with In selection, on tiles both selected and in focus",
+                "Only atoms on the tiles in focus (View > Focus on Selection); with In \
+                 selection, on tiles both selected and in focus",
             );
             ui.checkbox(&mut self.by_area, "By area")
                 .on_hover_text("Group the results by area, the area with the most first");
@@ -473,7 +474,8 @@ impl SearchPanel {
                         .on_hover_text("Show the map as the type filters say");
                     ui.selectable_value(&mut self.found_filter, FoundFilter::Only, "Show only found")
                         .on_hover_text(
-                            "Hide the objs and mobs that weren't found; turfs and areas stay                              as the type filters say",
+                            "Hide the objs and mobs that weren't found; turfs and areas stay as \
+                             the type filters say",
                         );
                     ui.selectable_value(&mut self.found_filter, FoundFilter::Hide, "Hide found")
                         .on_hover_text("Hide what was found");
