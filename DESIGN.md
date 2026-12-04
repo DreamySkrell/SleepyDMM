@@ -315,17 +315,17 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
   (loading 226 icon files) and draws at 56 fps zoomed out, about 1,160 fps at 1:1.
 - [x] `configs/aurora.toml` format and loading
 
-### Stage 3 — viewer
-Implemented (core in `sleepydmm_core::view` and `inspect`, tested; app rewritten), **not yet checked
-by hand in the running app** nor re-benchmarked on Horizon. Tick each item once checked.
-- [ ] Four-panel layout, open environment, open maps in tabs (background loading; maps need a
+### Stage 3 — viewer (done)
+Core in `sleepydmm_core::view` and `inspect`, tested; checked by hand in the running app. Horizon
+(4 z-levels) loads in 0.96 s and draws at 63 fps zoomed to fit, about 1,100 fps at 1:1.
+- [x] Four-panel layout, open environment, open maps in tabs (background loading; maps need a
   loaded environment, as in StrongDMM; File > Open Available Map lists the `.dmm` files under the
   environment)
-- [ ] Map rendering, pan/zoom, z-levels, hovered tile coordinates (StrongDMM controls: middle
+- [x] Map rendering, pan/zoom, z-levels, hovered tile coordinates (StrongDMM controls: middle
   mouse or Space+drag pans, √2 zoom steps, Ctrl+Up/Down; chunks built lazily within a frame budget,
   meshes drawn on a transformed egui layer without per-frame copies)
-- [ ] Multi-Z rendering (lower z-levels under a 35% shadow, Ctrl+0, on by default, as StrongDMM)
-- [ ] Visibility filters (View menu Ctrl+1..4, Show All; checkbox mode in the environment tree)
+- [x] Multi-Z rendering (lower z-levels under a 35% shadow, Ctrl+0, on by default, as StrongDMM)
+- [x] Visibility filters (View menu Ctrl+1..4, Show All; checkbox mode in the environment tree)
 - [x] Read-only prefabs panel (variants of the selected type in open maps) and variables panel
   (name and value columns split half and half, divider draggable; globals left out; tmp, const and
   static vars hidden unless toggled, as StrongDMM)
