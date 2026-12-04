@@ -916,6 +916,8 @@ terminals and SMESes were dropped.
 - [ ] Maybe: reshape existing cables without placing markers
 
 ### Stage X — Unorganized TODO
+- [ ] stage 5, more hotkeys (D to delete just like S is to pick, CTRL+Shift+T to reopen last closed map)
+- [ ] special var view for access lists specifically (access datum subtypes only, one in a line, always a list)
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
