@@ -1,7 +1,7 @@
 //! Finding atoms on a map by type and var, or by prefab, grouping them by area, and editing what
-//! was found. Groups nest, e.g. by area and within each area by type.
+//! was found. Groups nest, e.g. by area and within each area by type, and can be left out.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use sleepydmm_env::{Environment, VarValue};
@@ -10,6 +10,7 @@ use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction, is_subtype};
 use crate::selection::{Selection, area_of};
 use crate::tile_edit::{TileDefaults, remove_atoms, replace_atoms};
 use crate::tools::AtomRef;
+use crate::var_edit::{BUILT_IN_VARS, VarChange, change_var};
 
 /// What to look for.
 #[derive(Debug, Clone, PartialEq)]
@@ -240,6 +241,8 @@ pub struct Group {
     pub path: Vec<String>,
     /// Its atoms (those of its subgroups included) in the ordered results.
     pub atoms: Range<usize>,
+    /// It has no subgroups.
+    pub innermost: bool,
 }
 
 /// Found atoms put in the order of nested groups, `by` the outermost level first. At each level
@@ -287,9 +290,110 @@ fn add_groups(
         groups.push(Group {
             path: path.clone(),
             atoms: start..start + atoms.len(),
+            innermost: inner.is_empty(),
         });
         add_groups(map, atoms, inner, &path, ordered, groups);
     }
+}
+
+/// The groups of results left out, e.g. of Delete All. It remembers innermost groups by path, so
+/// it still holds when the results are found again with the same grouping.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Excluded(HashSet<Vec<String>>);
+
+impl Excluded {
+    /// For each of the `count` results grouped as `groups`, whether it is still in.
+    pub fn kept(&self, groups: &[Group], count: usize) -> Vec<bool> {
+        let mut kept = vec![true; count];
+        for group in groups {
+            if group.innermost && self.0.contains(&group.path) {
+                kept[group.atoms.clone()].fill(false);
+            }
+        }
+        kept
+    }
+
+    /// Leaves out the group `groups[index]` with its subgroups if all of it is in; otherwise puts
+    /// all of it back.
+    pub fn toggle(&mut self, groups: &[Group], index: usize) {
+        let Some(group) = groups.get(index) else {
+            return;
+        };
+        // Subgroups follow their group.
+        let innermost: Vec<&Vec<String>> = groups[index..]
+            .iter()
+            .take_while(|g| g.path.starts_with(&group.path))
+            .filter(|g| g.innermost)
+            .map(|g| &g.path)
+            .collect();
+        if innermost.iter().any(|path| self.0.contains(*path)) {
+            for path in innermost {
+                self.0.remove(path);
+            }
+        } else {
+            self.0.extend(innermost.into_iter().cloned());
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// A var edit of many atoms.
+#[derive(Debug)]
+pub struct FoundEdit {
+    pub tx: Transaction,
+    /// Atoms the edit changes.
+    pub changed: usize,
+    /// Atoms left alone because a map can't set the var on them.
+    pub skipped: usize,
+}
+
+/// Sets or resets var `name` on the atoms (those still on the map), as the variables panel does
+/// for one: a value equal to the type's default removes the var. Setting skips atoms whose type
+/// lacks the var (unless the map sets it on them already) or declares it `const` or `static`.
+pub fn change_found(
+    map: &GridMap,
+    found: &[AtomRef],
+    env: &Environment,
+    name: &str,
+    change: &VarChange,
+) -> FoundEdit {
+    let mut skipped = 0;
+    let mut changing = Vec::new();
+    for atom in found.iter().filter(|atom| atom.is_current(map)) {
+        if matches!(change, VarChange::Set(_)) && !can_set(env, &atom.prefab, name) {
+            skipped += 1;
+        } else if change_var(env, &atom.prefab, name, change.clone()) != atom.prefab {
+            changing.push(atom.clone());
+        }
+    }
+    let tx = edit_found(map, &changing, |prefabs, indexes| {
+        let mut out = prefabs.to_vec();
+        for &index in indexes {
+            out[index] = change_var(env, &out[index], name, change.clone());
+        }
+        out
+    });
+    FoundEdit {
+        tx,
+        changed: changing.len(),
+        skipped,
+    }
+}
+
+/// Whether a map can set var `name` on this prefab.
+fn can_set(env: &Environment, prefab: &Prefab, name: &str) -> bool {
+    if BUILT_IN_VARS.contains(&name) {
+        return false;
+    }
+    let id = env.find(&prefab.path);
+    if id.is_some_and(|id| env.is_read_only(id, name)) {
+        return false;
+    }
+    prefab.vars.contains_key(name)
+        || id.is_some_and(|id| env.type_var(id, name) != VarValue::Missing)
 }
 
 /// Deletes the atoms (those still on the map). A tile that loses its last turf or area gets the
@@ -522,6 +626,44 @@ mod tests {
         // No levels: as found.
         let (ordered, groups) = group(&map, found.clone(), &[]);
         assert_eq!((ordered, groups), (found, Vec::new()));
+    }
+
+    #[test]
+    fn groups_can_be_left_out() {
+        let map = map_with_areas();
+        let query = atoms("/obj/lamp", TypeMatch::WithSubtypes, None);
+        let found = find(&map, &query, None, None);
+        let (ordered, groups) = group(&map, found, &[GroupBy::Area, GroupBy::Type]);
+        let at = |path: &str| {
+            groups
+                .iter()
+                .position(|g| g.path.join(" ") == path)
+                .unwrap()
+        };
+        let mut excluded = Excluded::default();
+        let left = |excluded: &Excluded| -> Vec<(i32, i32, usize)> {
+            let kept = excluded.kept(&groups, ordered.len());
+            let atoms: Vec<AtomRef> = ordered
+                .iter()
+                .zip(kept)
+                .filter(|(_, kept)| *kept)
+                .map(|(atom, _)| atom.clone())
+                .collect();
+            places(&atoms)
+        };
+        let all = left(&excluded);
+        assert_eq!(all.len(), 5);
+
+        // A type within an area: only there.
+        excluded.toggle(&groups, at("/area/a /obj/lamp"));
+        assert_eq!(left(&excluded), [(2, 2, 0), (1, 2, 0), (3, 1, 0)]);
+        // The area, partly out: all of it back, then all of it out.
+        excluded.toggle(&groups, at("/area/a"));
+        assert_eq!(left(&excluded), all);
+        excluded.toggle(&groups, at("/area/a"));
+        assert_eq!(left(&excluded), [(1, 2, 0), (3, 1, 0)]);
+        excluded.clear();
+        assert_eq!(left(&excluded), all);
     }
 
     #[test]

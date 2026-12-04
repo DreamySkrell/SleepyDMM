@@ -5,7 +5,9 @@ use sleepydmm_core::env::{Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::prefabs::{dir_variants, icon_state_variants};
-use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery, VarScope, VarTest, find};
+use sleepydmm_core::search::{
+    AtomQuery, Query, TypeMatch, VarQuery, VarScope, VarTest, change_found, find,
+};
 use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{
@@ -490,4 +492,73 @@ fn search_by_var_value() {
     assert_eq!(like.scope, VarScope::Effective);
     let none = VarQuery::same_as(env, &atoms[6], "req_access");
     assert_eq!(none.test, VarTest::Any);
+}
+
+#[test]
+fn var_edits_on_search_results() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let value = |text: &str| parse_var_text(text).unwrap();
+    let mut named = Prefab::from_path("/obj/door/engine");
+    named
+        .vars
+        .insert("name".to_owned(), Constant::string("hatch"));
+    let mut map = GridMap::new(Coord3::new(2, 1, 1), vec![Prefab::from_path("/turf")]);
+    let mut tx = Transaction::new();
+    tx.set_tile(
+        Coord3::new(1, 1, 1),
+        vec![
+            Prefab::from_path("/obj/door"),
+            Prefab::from_path("/obj/lamp"),
+            Prefab::from_path("/turf"),
+        ],
+    );
+    tx.set_tile(
+        Coord3::new(2, 1, 1),
+        vec![named, Prefab::from_path("/turf")],
+    );
+    map.apply(tx).unwrap();
+    let before = map.clone();
+    let everything = Query::Atoms(AtomQuery {
+        path: "/obj".to_owned(),
+        types: TypeMatch::SubtypesOnly,
+        var: None,
+    });
+    let found = find(&map, &everything, Some(env), None);
+
+    // The lamp has no access var; the engine door has this value already, from its type.
+    let set = VarChange::Set(value("list(10)"));
+    let edit = change_found(&map, &found, env, "req_access", &set);
+    assert_eq!((edit.changed, edit.skipped), (1, 1));
+    let undo = map.apply(edit.tx).unwrap().inverse;
+    let tile = |map: &GridMap, x| {
+        map.grid()
+            .get(Coord3::new(x, 1, 1))
+            .unwrap()
+            .prefabs
+            .clone()
+    };
+    assert_eq!(
+        tile(&map, 1)[0].vars.get("req_access"),
+        Some(&value("list(10)"))
+    );
+    assert!(tile(&map, 1)[1].vars.is_empty());
+    assert_eq!(tile(&map, 2), tile(&before, 2));
+    map.apply(undo).unwrap();
+    assert_eq!(map.grid(), before.grid());
+
+    // Reset removes the var where the map sets it.
+    let edit = change_found(&map, &found, env, "name", &VarChange::Reset);
+    assert_eq!((edit.changed, edit.skipped), (1, 0));
+    let undo = map.apply(edit.tx).unwrap().inverse;
+    assert!(tile(&map, 2)[0].vars.is_empty());
+    map.apply(undo).unwrap();
+    assert_eq!(map.grid(), before.grid());
+
+    // Neither built-in nor const vars can be set.
+    for name in ["loc", "MAX_BRIGHTNESS"] {
+        let edit = change_found(&map, &found, env, name, &VarChange::Set(value("1")));
+        assert_eq!((edit.changed, edit.skipped), (0, 3), "{name}");
+        assert!(edit.tx.is_empty());
+    }
 }

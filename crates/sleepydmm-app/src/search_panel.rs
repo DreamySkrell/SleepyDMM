@@ -2,7 +2,8 @@
 //! or by prefab (from the prefabs and tile menus), and jumps to, picks, deletes or replaces them,
 //! one at a time or all at once. Results can be limited to the selection and to the focus, and
 //! grouped by area, by type, or by type within each area (most results first; each group can be
-//! collapsed). The map can show only what
+//! collapsed, or unticked to leave it out of the actions on all, F3 and the map filter). A var
+//! can be set or reset on all results. The map can show only what
 //! was found (among objs and mobs), or hide it.
 //!
 //! Results are worked out again whenever the map, the tab or the selection changes, so they never
@@ -14,13 +15,13 @@ use eframe::egui::{self, RichText, vec2};
 use sleepydmm_core::env::Environment;
 use sleepydmm_core::map::{Prefab, format_prefab, format_value};
 use sleepydmm_core::search::{
-    AtomQuery, Group, GroupBy, Query, TypeMatch, VarQuery, VarScope, VarTest, delete_found, find,
-    find_var, group, replace_found,
+    AtomQuery, Excluded, Group, GroupBy, Query, TypeMatch, VarQuery, VarScope, VarTest,
+    change_found, delete_found, find, find_var, group, replace_found,
 };
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tile_edit::{TileDefaults, remove_atom, replace_atom};
 use sleepydmm_core::tools::{AtomRef, edit_atom};
-use sleepydmm_core::var_edit::parse_var_text;
+use sleepydmm_core::var_edit::{VarChange, parse_var_text};
 use sleepydmm_core::view::AtomFilter;
 
 use crate::map_tab::{MapTab, TabOutput};
@@ -81,6 +82,14 @@ pub struct SearchPanel {
     /// The paths of the groups whose contents are folded away.
     collapsed: HashSet<Vec<String>>,
     results: Vec<AtomRef>,
+    /// The groups unticked.
+    excluded: Excluded,
+    /// Which of `results` are in: not in an unticked group.
+    kept: Vec<bool>,
+    /// The row for editing a var of all results, when open: its name and value boxes.
+    var_edit: Option<(String, String)>,
+    /// How the last var edit of all results went.
+    note: Option<String>,
     /// The result last jumped to.
     current: Option<usize>,
     /// Why what is in the boxes can't be searched for.
@@ -99,6 +108,8 @@ enum Action {
     Replace(usize),
     DeleteAll,
     ReplaceAll,
+    /// Set a var on all results, or reset it.
+    EditAll(String, VarChange),
 }
 
 impl SearchPanel {
@@ -130,6 +141,8 @@ impl SearchPanel {
 
     fn run(&mut self, query: Query) {
         self.query = Some(query);
+        self.excluded.clear();
+        self.note = None;
         self.found = None;
         self.current = None;
         self.bad_input = None;
@@ -143,6 +156,7 @@ impl SearchPanel {
                 self.query = None;
                 self.results.clear();
                 self.groups.clear();
+                self.kept.clear();
                 self.bad_input = None;
                 self.filter_dirty = true;
             }
@@ -308,6 +322,14 @@ impl SearchPanel {
         if self.found.as_ref() != Some(&found) {
             let map = tab.doc.map();
             self.results = find(map, query, Some(env), found.within.as_ref());
+            if self
+                .found
+                .as_ref()
+                .is_some_and(|f| f.tab != found.tab || f.grouping != found.grouping)
+            {
+                self.excluded.clear();
+                self.note = None;
+            }
             (self.results, self.groups) =
                 group(map, std::mem::take(&mut self.results), &found.grouping);
             if self
@@ -322,6 +344,7 @@ impl SearchPanel {
             }
             self.current = self.current.filter(|&i| i < self.results.len());
             self.found = Some(found);
+            self.kept = self.excluded.kept(&self.groups, self.results.len());
             self.filter_dirty = true;
         }
     }
@@ -331,7 +354,7 @@ impl SearchPanel {
         self.refresh(tab, env);
         if self.filter_dirty {
             self.filter_dirty = false;
-            let places = || self.results.iter().map(|a| (a.coord, a.index)).collect();
+            let places = || self.kept_results().map(|a| (a.coord, a.index)).collect();
             self.atom_filter = match self.found_filter {
                 _ if self.query.is_none() => AtomFilter::Off,
                 FoundFilter::All => AtomFilter::Off,
@@ -354,19 +377,33 @@ impl SearchPanel {
         }
     }
 
-    /// Jumps to the next result (`step` 1) or the previous one (-1), wrapping around, as
-    /// StrongDMM's F3 and Shift+F3.
+    /// The results still in.
+    fn kept_results(&self) -> impl Iterator<Item = &AtomRef> {
+        self.results
+            .iter()
+            .zip(&self.kept)
+            .filter(|(_, kept)| **kept)
+            .map(|(atom, _)| atom)
+    }
+
+    /// Jumps to the next result (`step` 1) or the previous one (-1) of those in, wrapping around,
+    /// as StrongDMM's F3 and Shift+F3.
     pub fn step(&mut self, tab: &mut MapTab, env: &Environment, step: isize) {
         self.refresh(tab, env);
-        let count = self.results.len() as isize;
-        if count == 0 {
-            return;
-        }
+        let kept = |&i: &usize| self.kept[i];
+        let mut all = (0..self.results.len()).filter(kept);
         let next = match self.current {
-            Some(i) => (i as isize + step).rem_euclid(count),
-            None if step > 0 => 0,
-            None => count - 1,
-        } as usize;
+            Some(current) if step > 0 => all.clone().find(|&i| i > current).or_else(|| all.next()),
+            Some(current) => all
+                .clone()
+                .rfind(|&i| i < current)
+                .or_else(|| all.next_back()),
+            None if step > 0 => all.next(),
+            None => all.next_back(),
+        };
+        let Some(next) = next else {
+            return;
+        };
         self.current = Some(next);
         // Unfold its groups, so it shows in the list.
         for group in self.groups.iter().filter(|g| g.atoms.contains(&next)) {
@@ -388,11 +425,7 @@ impl SearchPanel {
             }
             rows.push(Row::Group(index));
             // Only the innermost groups list atoms; the others are followed by their subgroups.
-            let innermost = self
-                .groups
-                .get(index + 1)
-                .is_none_or(|next| next.path.len() <= depth);
-            if innermost && !self.collapsed.contains(&group.path) {
+            if group.innermost && !self.collapsed.contains(&group.path) {
                 rows.extend(group.atoms.clone().map(Row::Atom));
             }
         }
@@ -416,7 +449,7 @@ impl SearchPanel {
         self.query_boxes(ui);
         self.refresh(tab, env);
         let mut action = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.limit, "In selection")
                 .on_hover_text("Only atoms on the selected tiles (Select tool)");
             ui.checkbox(&mut self.in_focus, "In focus").on_hover_text(
@@ -445,8 +478,10 @@ impl SearchPanel {
                         .on_hover_text("Hide what was found");
                 });
             self.filter_dirty |= self.found_filter != before;
-            ui.separator();
-            let any = !self.results.is_empty();
+        });
+        ui.horizontal(|ui| {
+            let count = self.kept.iter().filter(|kept| **kept).count();
+            let any = count > 0;
             if ui
                 .add_enabled(any, egui::Button::new("Delete All"))
                 .clicked()
@@ -459,6 +494,18 @@ impl SearchPanel {
                 .clicked()
             {
                 action = Some(Action::ReplaceAll);
+            }
+            if ui
+                .selectable_label(self.var_edit.is_some(), "Edit Var")
+                .on_hover_text("Set or reset a var on all results")
+                .clicked()
+            {
+                self.var_edit = match self.var_edit {
+                    Some(_) => None,
+                    // Most likely the var searched for.
+                    None => Some((self.var_name.trim().to_owned(), String::new())),
+                };
+                self.note = None;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -475,10 +522,22 @@ impl SearchPanel {
                 {
                     self.step(tab, env, -1);
                 }
-                let at = self.current.map_or("-".to_owned(), |i| (i + 1).to_string());
-                ui.label(format!("{at}/{}", self.results.len()));
+                // The current result's place among those in.
+                let at = self.current.filter(|&i| self.kept.get(i) == Some(&true));
+                let at = at.map_or("-".to_owned(), |i| {
+                    self.kept[..=i]
+                        .iter()
+                        .filter(|kept| **kept)
+                        .count()
+                        .to_string()
+                });
+                let label = ui.label(format!("{at}/{count}"));
+                if count < self.results.len() {
+                    label.on_hover_text(format!("{} left out", self.results.len() - count));
+                }
             });
         });
+        self.var_edit_row(ui, &mut action);
         ui.separator();
 
         let row_height = ui.spacing().interact_size.y;
@@ -491,14 +550,15 @@ impl SearchPanel {
         let rows = self.rows();
         let levels = self.grouping();
         let mut fold = None;
+        let mut tick = None;
         egui::ScrollArea::both()
             .id_salt("search")
             .auto_shrink(false)
             .show_rows(ui, row_height, rows.len(), |ui, range| {
                 for &row in &rows[range] {
                     let index = match row {
-                        Row::Group(group) => {
-                            let group = &self.groups[group];
+                        Row::Group(index) => {
+                            let group = &self.groups[index];
                             let depth = group.path.len() - 1;
                             let open = !self.collapsed.contains(&group.path);
                             let arrow = if open { "⏷" } else { "⏵" };
@@ -506,10 +566,30 @@ impl SearchPanel {
                                 Some("") | None => "(no area)",
                                 Some(path) => path,
                             };
-                            let label = format!("{arrow} {name} ({})", group.atoms.len());
+                            let kept = &self.kept[group.atoms.clone()];
+                            let count = kept.iter().filter(|kept| **kept).count();
+                            let mut all = count == kept.len();
+                            let partly = count > 0 && !all;
+                            let size = if count == kept.len() {
+                                count.to_string()
+                            } else {
+                                format!("{count} of {}", kept.len())
+                            };
+                            let label = format!("{arrow} {name} ({size})");
                             ui.allocate_ui(vec2(ui.available_width(), row_height), |ui| {
                                 ui.horizontal(|ui| {
                                     ui.add_space(depth as f32 * row_height);
+                                    let checkbox = egui::Checkbox::without_text(&mut all)
+                                        .indeterminate(partly);
+                                    if ui
+                                        .add(checkbox)
+                                        .on_hover_text(
+                                            "Untick to leave these out of the actions on all",
+                                        )
+                                        .changed()
+                                    {
+                                        tick = Some(index);
+                                    }
                                     if ui.selectable_label(false, label).clicked() {
                                         fold = Some(group.path.clone());
                                     }
@@ -529,6 +609,8 @@ impl SearchPanel {
                                     .monospace();
                             if self.current == Some(index) {
                                 text = text.color(egui::Color32::GOLD);
+                            } else if !self.kept[index] {
+                                text = text.weak();
                             }
                             ui.label(text);
                             let buttons = [
@@ -576,9 +658,69 @@ impl SearchPanel {
         {
             self.collapsed.insert(path);
         }
+        if let Some(group) = tick {
+            self.excluded.toggle(&self.groups, group);
+            self.kept = self.excluded.kept(&self.groups, self.results.len());
+            self.filter_dirty = true;
+            // The map's filter was worked out before the click.
+            ui.ctx().request_repaint();
+        }
         match action {
-            Some(action) => self.act(tab, action, prefab, defaults),
+            Some(action) => self.act(tab, action, prefab, env, defaults),
             None => TabOutput::default(),
+        }
+    }
+
+    /// The boxes and buttons that set or reset a var on all results, when open.
+    fn var_edit_row(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        let any = self.kept.contains(&true);
+        let Some((name, value)) = &mut self.var_edit else {
+            return;
+        };
+        let mut error = None;
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(name)
+                    .id_salt("edit_all_name")
+                    .hint_text("Var")
+                    .desired_width(ui.available_width() * 0.3),
+            );
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .id_salt("edit_all_value")
+                    .hint_text("New value")
+                    .desired_width(ui.available_width() * 0.4),
+            );
+            let name = name.trim();
+            let ready = any && !name.is_empty();
+            if ui
+                .add_enabled(
+                    ready && !value.trim().is_empty(),
+                    egui::Button::new("Set on All"),
+                )
+                .on_hover_text("Set the var to this value on all results")
+                .clicked()
+            {
+                match parse_var_text(value) {
+                    Ok(value) => {
+                        *action = Some(Action::EditAll(name.to_owned(), VarChange::Set(value)));
+                    }
+                    Err(e) => error = Some(format!("Value: {} (text needs quotes)", e.message)),
+                }
+            }
+            if ui
+                .add_enabled(ready, egui::Button::new("Reset on All"))
+                .on_hover_text("Remove the var from all results, so their types' values apply")
+                .clicked()
+            {
+                *action = Some(Action::EditAll(name.to_owned(), VarChange::Reset));
+            }
+        });
+        if error.is_some() {
+            self.note = error;
+        }
+        if let Some(note) = &self.note {
+            ui.label(note);
         }
     }
 
@@ -587,6 +729,7 @@ impl SearchPanel {
         tab: &mut MapTab,
         action: Action,
         prefab: Option<&Prefab>,
+        env: &Environment,
         defaults: &TileDefaults,
     ) -> TabOutput {
         let mut output = TabOutput::default();
@@ -629,7 +772,8 @@ impl SearchPanel {
             }
             Action::DeleteAll => {
                 self.current = None;
-                let tx = delete_found(tab.doc.map(), &self.results, defaults);
+                let found: Vec<AtomRef> = self.kept_results().cloned().collect();
+                let tx = delete_found(tab.doc.map(), &found, defaults);
                 tab.doc.apply("Delete All", tx)
             }
             Action::ReplaceAll => {
@@ -637,8 +781,24 @@ impl SearchPanel {
                     return output;
                 };
                 self.current = None;
-                let tx = replace_found(tab.doc.map(), &self.results, prefab, defaults);
+                let found: Vec<AtomRef> = self.kept_results().cloned().collect();
+                let tx = replace_found(tab.doc.map(), &found, prefab, defaults);
                 tab.doc.apply("Replace All", tx)
+            }
+            Action::EditAll(name, change) => {
+                self.current = None;
+                let found: Vec<AtomRef> = self.kept_results().cloned().collect();
+                let edit = change_found(tab.doc.map(), &found, env, &name, &change);
+                let (label, done) = match change {
+                    VarChange::Set(_) => ("Set Var on All", "Set"),
+                    VarChange::Reset => ("Reset Var on All", "Reset"),
+                };
+                let mut note = format!("{done} {name} on {} atoms", edit.changed);
+                if edit.skipped > 0 {
+                    note += &format!("; skipped {} that can't set it", edit.skipped);
+                }
+                self.note = Some(note);
+                tab.doc.apply(label, edit.tx)
             }
         };
         output.error = tab.changed(result);

@@ -299,7 +299,11 @@ are added with the features that use them.
   focus (both ticked: tiles both selected and in focus). "By area" groups them by the area on
   their tile and "By type" by their type, both together by type within each area (`group`); at
   each level the group with the most results comes first. Groups fold, and F3 follows the grouped
-  order, unfolding the groups it lands in.
+  order, unfolding the groups it lands in. Each group has a checkbox; unticking leaves its results
+  (there only: a type within an area, or a whole area) out of Delete All, Replace All, the var
+  edits, F3 and the map filter (`Excluded`; forgotten with a new search, tab or grouping). "Edit
+  Var" sets or resets one var on all results as one undo step (`change_found`): a type's default
+  removes the var, and setting skips atoms whose type lacks it or declares it const or static.
 - New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
   Map > Resize is one undo step (`Op::Resize`). New tiles get `/world`'s turf and area.
 
@@ -582,17 +586,18 @@ Split in three. Searching by prefab already works (from the menus). A search com
 at most one var: the use is finding one value (say, a `req_access`) across many kinds of atom, not
 matching several vars at once.
 
-#### Stage 7a — type and var search
+#### Stage 7a — type and var search (done)
 - [x] Type match: exact, with subtypes, or subtypes only; no type means all types. "Find with
   Subtypes" in the environment tree
 - [x] Var condition: a var name and, optionally, a value (is / is not), matched against vars set on
   the map only, or against the value set or inherited. No "any var changed", no text matching
 - [x] "Search for This Var" on a row of the variables panel
 
-#### Stage 7b — narrowing and bulk var edits
+#### Stage 7b — narrowing and bulk var edits (done)
 - [x] Group results by type, with counts; with "By area", by type within each area
-- [ ] A checkbox per type to leave it out of the results (and so of Delete All and Replace All)
-- [ ] Set Var on All and Reset Var on All, on the results
+- [x] A checkbox per group (areas too) to leave it, and only it, out of the results (and so of
+  Delete All and Replace All)
+- [x] Set Var on All and Reset Var on All, on the results
 
 #### Stage 7c — Replace Base Type
 Swap the base of a set of types, keeping their subpaths: `…/corner/dark_green`, `/diagonal` and
