@@ -9,6 +9,7 @@ mod app;
 mod env_state;
 mod inspector;
 mod map_tab;
+mod panel_text;
 mod tree;
 
 use std::path::PathBuf;

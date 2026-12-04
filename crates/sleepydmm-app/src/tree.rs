@@ -16,8 +16,11 @@ use sleepydmm_core::view::Visibility;
 use crate::env_state::EnvState;
 
 const ROOTS: [&str; 4] = ["/area", "/turf", "/obj", "/mob"];
+/// Icon size and indent per depth at text scale 1.
 const ICON: f32 = 16.0;
 const INDENT: f32 = 14.0;
+/// Width of the expand arrow's slot at text scale 1, kept empty for types without subtypes.
+const ARROW: f32 = 12.0;
 
 #[derive(Default)]
 pub struct EnvTree {
@@ -40,6 +43,7 @@ impl EnvTree {
         env: &mut EnvState,
         visibility: &mut Visibility,
         selected: &mut Option<String>,
+        scale: f32,
     ) {
         // Buttons first, right to left, so the filter box takes exactly the width that is left.
         ui.horizontal(|ui| {
@@ -60,7 +64,7 @@ impl EnvTree {
         ui.separator();
 
         let filter = self.filter.trim().to_owned();
-        let row_height = ui.spacing().interact_size.y.max(ICON + 2.0);
+        let row_height = ui.spacing().interact_size.y.max(ICON * scale + 2.0);
         if filter.is_empty() {
             let rows = self.rows.get_or_insert_with(|| {
                 let mut rows = Vec::new();
@@ -78,7 +82,7 @@ impl EnvTree {
                 rows.len(),
                 |ui, range| {
                     for &(id, depth) in &rows[range] {
-                        self.row(ui, env, visibility, selected, id, depth, false);
+                        self.row(ui, env, visibility, selected, scale, id, depth, false);
                     }
                 },
             );
@@ -116,7 +120,7 @@ impl EnvTree {
                 rows.len(),
                 |ui, range| {
                     for &id in &rows[range] {
-                        self.row(ui, env, visibility, selected, id, 0, true);
+                        self.row(ui, env, visibility, selected, scale, id, 0, true);
                     }
                 },
             );
@@ -130,29 +134,16 @@ impl EnvTree {
         env: &mut EnvState,
         visibility: &mut Visibility,
         selected: &mut Option<String>,
+        scale: f32,
         id: TypeId,
         depth: usize,
         full_path: bool,
     ) {
         let path = env.env.path(id).to_owned();
+        let icon = ICON * scale;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_space(depth as f32 * INDENT);
-            let has_children = !env.env.children(id).is_empty();
-            if !full_path {
-                if has_children {
-                    let open = self.expanded.contains(&id);
-                    let arrow = if open { "⏷" } else { "⏵" };
-                    if ui
-                        .add(egui::Button::new(arrow).frame(false).small())
-                        .clicked()
-                    {
-                        self.toggle(id);
-                    }
-                } else {
-                    ui.add_space(ICON);
-                }
-            }
+            ui.spacing_mut().item_spacing.x = 4.0 * scale;
+            ui.add_space(depth as f32 * INDENT * scale);
             if self.visibility_mode {
                 let visible = visibility.is_visible(&path);
                 let partly = visible && visibility.has_hidden_subtype(&path);
@@ -162,11 +153,25 @@ impl EnvTree {
                     visibility.toggle(&path);
                 }
             } else {
-                match env.type_icon(ui.ctx(), &path, ICON) {
+                match env.type_icon(ui.ctx(), &path, icon) {
                     Some(image) => {
                         ui.add(image);
                     }
-                    None => ui.add_space(ICON),
+                    None => ui.add_space(icon),
+                }
+            }
+            let has_children = !env.env.children(id).is_empty();
+            if !full_path {
+                let arrow_size = egui::vec2(ARROW * scale, ui.spacing().interact_size.y);
+                if has_children {
+                    let open = self.expanded.contains(&id);
+                    let arrow = if open { "⏷" } else { "⏵" };
+                    let button = egui::Button::new(arrow).frame(false).small();
+                    if ui.add_sized(arrow_size, button).clicked() {
+                        self.toggle(id);
+                    }
+                } else {
+                    ui.add_space(arrow_size.x);
                 }
             }
             let text = if full_path {

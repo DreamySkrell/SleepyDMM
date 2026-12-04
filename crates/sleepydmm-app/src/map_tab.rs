@@ -23,14 +23,13 @@ use sleepydmm_core::view::{
 };
 
 use crate::env_state::{EnvState, file_name};
+use crate::panel_text::{POINTS_PER_NOTCH, wheel_points};
 
 /// Time per frame spent building chunks; the rest is built over the next frames.
 const BUILD_BUDGET: Duration = Duration::from_millis(12);
 /// Darkens the z-levels drawn below the current one, as StrongDMM's multi-Z rendering.
 const MULTI_Z_SHADOW: Color32 = Color32::from_black_alpha(89);
 const BACKGROUND: Color32 = Color32::from_rgb(24, 24, 30);
-/// Wheel distance in points that counts as one notch, for trackpads and smooth wheels.
-const POINTS_PER_NOTCH: f32 = 50.0;
 
 static NEXT_TAB: AtomicU64 = AtomicU64::new(0);
 
@@ -286,21 +285,7 @@ impl MapTab {
         self.hovered = None;
         if let Some(pointer) = response.hover_pos() {
             let local = to_point(pointer - rect.min);
-            // Wheel notches, whatever unit the device reports.
-            let wheel: f32 = ui.input(|i| {
-                i.events
-                    .iter()
-                    .map(|event| match event {
-                        egui::Event::MouseWheel { unit, delta, .. } => match unit {
-                            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
-                                delta.y * POINTS_PER_NOTCH
-                            }
-                            egui::MouseWheelUnit::Point => delta.y,
-                        },
-                        _ => 0.0,
-                    })
-                    .sum()
-            });
+            let wheel = wheel_points(ui);
             self.wheel += wheel;
             let steps = (self.wheel / POINTS_PER_NOTCH).trunc();
             if steps != 0.0 {

@@ -16,6 +16,8 @@ pub struct VarRow {
     pub instance: bool,
     /// Declared or set by the type itself rather than inherited.
     pub type_sets: bool,
+    /// Declared `tmp`, `const` or `static`: hidden unless asked for, as in StrongDMM.
+    pub tmp_const_static: bool,
 }
 
 /// Text shown for a var whose value isn't a compile-time constant.
@@ -44,6 +46,7 @@ pub fn prefab_vars(env: &Environment, prefab: &Prefab) -> Vec<VarRow> {
                 value,
                 instance: prefab.vars.contains_key(name),
                 type_sets: id.is_some_and(|id| env.sets_var(id, name)),
+                tmp_const_static: id.is_some_and(|id| env.is_tmp_const_or_static(id, name)),
             }
         })
         .collect()

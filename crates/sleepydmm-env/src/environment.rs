@@ -202,6 +202,20 @@ impl Environment {
         VarValue::Missing
     }
 
+    /// True if the var is declared `tmp`, `const` or `static` (on this type or the parent type
+    /// that declares it). StrongDMM hides these vars by default.
+    pub fn is_tmp_const_or_static(&self, id: TypeId, name: &str) -> bool {
+        let mut current = Some(self.ty(id));
+        while let Some(ty) = current {
+            if let Some(declaration) = ty.vars.get(name).and_then(|var| var.declaration.as_ref()) {
+                let flags = &declaration.var_type.flags;
+                return flags.is_tmp() || flags.is_const() || flags.is_static();
+            }
+            current = self.objtree.parent_of(ty);
+        }
+        false
+    }
+
     /// True if the type itself declares or sets the var, rather than inheriting it.
     pub fn sets_var(&self, id: TypeId, name: &str) -> bool {
         self.ty(id).vars.contains_key(name)
@@ -220,11 +234,12 @@ impl Environment {
     }
 
     /// Names of every var a type has, its own and inherited, each once. Parent types' vars come
-    /// first, in declaration order, so built-in vars like `name` and `icon` lead.
+    /// first, in declaration order, so built-in vars like `name` and `icon` lead. The root type's
+    /// vars are globals (`NORTH`, `SEE_MOBS`...), not the type's, and are left out.
     pub fn var_names(&self, id: TypeId) -> Vec<&str> {
         let mut chain = Vec::new();
         let mut current = Some(self.ty(id));
-        while let Some(ty) = current {
+        while let Some(ty) = current.filter(|ty| !ty.is_root()) {
             chain.push(ty);
             current = self.objtree.parent_of(ty);
         }

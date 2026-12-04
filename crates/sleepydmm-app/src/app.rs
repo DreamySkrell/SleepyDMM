@@ -15,6 +15,7 @@ use sleepydmm_core::view::Visibility;
 use crate::env_state::{EnvState, file_name};
 use crate::inspector::Inspector;
 use crate::map_tab::MapTab;
+use crate::panel_text::PanelText;
 use crate::tree::EnvTree;
 
 /// Something loading on a background thread.
@@ -108,6 +109,10 @@ pub struct SleepyApp {
     /// Salts the panel ids; Window > Reset Layout bumps it so panels start over at their default
     /// sizes.
     layout: u32,
+    /// Text sizes of the side panels (Ctrl+wheel over a panel).
+    tree_text: PanelText,
+    prefabs_text: PanelText,
+    vars_text: PanelText,
 }
 
 impl SleepyApp {
@@ -136,6 +141,9 @@ impl SleepyApp {
             last_frame: Instant::now(),
             frame_ms: 0.0,
             layout: 0,
+            tree_text: PanelText::new(1.5),
+            prefabs_text: PanelText::new(2.0),
+            vars_text: PanelText::new(1.0),
         };
         if let Some(dme) = dme {
             app.load_env(ctx, &dme);
@@ -396,10 +404,10 @@ impl SleepyApp {
             ui.menu_button("Window", |ui| {
                 if ui
                     .button("Reset Layout")
-                    .on_hover_text("Put the panels back at their default sizes")
+                    .on_hover_text("Put the panels back at their default sizes and text sizes")
                     .clicked()
                 {
-                    self.layout += 1;
+                    self.reset_layout();
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -416,6 +424,14 @@ impl SleepyApp {
                 }
             });
         });
+    }
+
+    fn reset_layout(&mut self) {
+        self.layout += 1;
+        self.tree_text.reset();
+        self.prefabs_text.reset();
+        self.vars_text.reset();
+        self.inspector.reset_layout();
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
@@ -601,6 +617,19 @@ fn fixed_panel_contents<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) ->
     result
 }
 
+/// [`fixed_panel_contents`] with the panel's own text size, which Ctrl+wheel over it changes.
+/// `add` gets the text scale, to size icons to match.
+fn scaled_panel_contents<R>(
+    ui: &mut egui::Ui,
+    text: &mut PanelText,
+    add: impl FnOnce(&mut egui::Ui, f32) -> R,
+) -> R {
+    fixed_panel_contents(ui, |ui| {
+        text.apply(ui, ui.max_rect());
+        add(ui, text.scale)
+    })
+}
+
 impl eframe::App for SleepyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -622,11 +651,14 @@ impl eframe::App for SleepyApp {
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| {
-                fixed_panel_contents(ui, |ui| match &mut self.env {
-                    Some(env) => {
-                        self.tree
-                            .show(ui, env, &mut self.visibility, &mut self.selected_type)
-                    }
+                scaled_panel_contents(ui, &mut self.tree_text, |ui, scale| match &mut self.env {
+                    Some(env) => self.tree.show(
+                        ui,
+                        env,
+                        &mut self.visibility,
+                        &mut self.selected_type,
+                        scale,
+                    ),
                     None if self.env_loading.is_some() => {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -653,17 +685,20 @@ impl eframe::App for SleepyApp {
                         .resizable(true)
                         .default_size(half)
                         .show(ui, |ui| {
-                            fixed_panel_contents(ui, |ui| {
+                            scaled_panel_contents(ui, &mut self.prefabs_text, |ui, scale| {
                                 self.inspector.show_prefabs(
                                     ui,
                                     env,
                                     &self.tabs,
                                     self.selected_type.as_deref(),
+                                    scale,
                                 );
                             })
                         });
                     egui::CentralPanel::default_margins().show(ui, |ui| {
-                        self.inspector.show_vars(ui, env);
+                        scaled_panel_contents(ui, &mut self.vars_text, |ui, _| {
+                            self.inspector.show_vars(ui, env);
+                        })
                     });
                 })
             });

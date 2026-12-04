@@ -11,6 +11,11 @@ const CODE: &str = r#"
 	icon = 'icons/missing.dmi'
 	layer = 3
 	var/brightness = 4
+	var/tmp/flicker = 0
+	var/const/MAX_BRIGHTNESS = 10
+	var/static/lamps = 0
+
+/var/global_lamps = 0
 
 /obj/lamp/bright
 	brightness = 8
@@ -66,6 +71,18 @@ fn var_rows() {
     let name = row(&instance, "name");
     assert_eq!(name.value, "\"desk lamp\"");
     assert!(name.instance);
+
+    // Globals (the root type's vars, BYOND's `NORTH` among them) are not a type's vars.
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.name == "global_lamps" || r.name == "NORTH")
+    );
+    // tmp, const and static vars are listed but marked, so the panel can hide them.
+    for special in ["flicker", "MAX_BRIGHTNESS", "lamps"] {
+        assert!(row(&bright, special).tmp_const_static, "{special}");
+    }
+    assert!(!brightness.tmp_const_static && !name.tmp_const_static);
 
     assert_eq!(
         row(&Prefab::from_path("/obj/lamp/computed"), "brightness").value,
