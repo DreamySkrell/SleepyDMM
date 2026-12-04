@@ -1,0 +1,36 @@
+# Builds the Windows executables and attaches them to a GitHub release.
+# To release: bump `version` in Cargo.toml, commit, then `git tag v0.1.0 && git push origin v0.1.0`.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      # Link the C runtime statically, so the .exe runs without the Visual C++ Redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked --workspace
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/sleepydmm-app.exe dist/SleepyDMM.exe
+          # Not sleepydmm.exe: it would clash with SleepyDMM.exe on a case-insensitive file system.
+          Copy-Item target/release/sleepydmm.exe dist/sleepydmm-cli.exe
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/SleepyDMM.exe dist/sleepydmm-cli.exe `
+            --title "SleepyDMM ${{ github.ref_name }}" --generate-notes
