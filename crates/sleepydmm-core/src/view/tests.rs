@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use sleepydmm_env::{AtlasSlot, DrawOrder};
-use sleepydmm_map::{Coord3, GridMap, Prefab, Transaction};
+use sleepydmm_map::{Coord3, GridMap, Op, Prefab, Transaction};
 
 use super::*;
 use crate::Document;
@@ -390,4 +390,49 @@ fn ghost_quads_are_placed_as_atoms_are() {
     // Nothing for a prefab without a sprite.
     let none = fake_look(&Prefab::from_path("/obj/none"));
     assert!(ghost_quads(&none, &tiles, size, everywhere()).is_empty());
+}
+
+#[test]
+fn every_cache_catches_up_with_the_document() {
+    let mut doc = Document::new(floor_map(Coord3::new(40, 40, 1)));
+    let visibility = Visibility::new();
+    let mut caches = [
+        ChunkCache::new(doc.map().size()),
+        ChunkCache::new(doc.map().size()),
+    ];
+    for cache in &mut caches {
+        cache.sync(&doc);
+        build_all(cache, doc.map(), 1, &visibility);
+    }
+    let coord = Coord3::new(20, 5, 1);
+    let mut tx = Transaction::new();
+    tx.set_tile(
+        coord,
+        vec![
+            Prefab::from_path("/turf/floor"),
+            Prefab::from_path("/area/a"),
+        ],
+    );
+    tx.set_tile(coord, vec![Prefab::from_path("/turf/floor")]);
+    doc.apply("edit", tx).unwrap();
+    let dirty = |cache: &ChunkCache| -> Vec<ChunkId> {
+        cache.ids(1).filter(|&id| cache.is_dirty(id)).collect()
+    };
+    for cache in &mut caches {
+        cache.sync(&doc);
+        assert_eq!(dirty(cache), [ChunkCache::chunk_of(coord)]);
+        build_all(cache, doc.map(), 1, &visibility);
+        // Nothing new: nothing to redo.
+        cache.sync(&doc);
+        assert!(dirty(cache).is_empty());
+    }
+    // A resize starts the caches over at the new size.
+    let size = Coord3::new(20, 20, 1);
+    let fill = vec![Prefab::from_path("/turf/floor")];
+    doc.apply("resize", [Op::Resize { size, fill }].into_iter().collect())
+        .unwrap();
+    for cache in &mut caches {
+        cache.sync(&doc);
+        assert_eq!(cache.size(), size);
+    }
 }

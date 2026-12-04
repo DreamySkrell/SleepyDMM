@@ -13,9 +13,10 @@ use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
 use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery};
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
+use sleepydmm_core::workspace::{DocId, Workspace};
 
 use crate::env_state::EnvState;
-use crate::map_tab::MapTab;
+use crate::map_tab::{MapTab, MapView, edit_error};
 use crate::settings::VarsView;
 
 /// Prefab icon size at text scale 1.
@@ -39,8 +40,8 @@ enum Mode {
 #[derive(Debug, Clone, PartialEq)]
 struct PrefabsKey {
     path: String,
-    tabs: Vec<(u64, u64)>,
-    current: Option<u64>,
+    maps: Vec<(DocId, u64)>,
+    current: Option<DocId>,
     extras: usize,
 }
 
@@ -151,7 +152,7 @@ pub struct Inspector {
     /// changing the copies on the map (StrongDMM's staged prefab).
     staged: Option<Prefab>,
     /// The picked atom and the id of the tab it is on.
-    instance: Option<(u64, AtomRef)>,
+    instance: Option<(DocId, AtomRef)>,
     mode: Mode,
     /// Var rows of the prefab shown, by its text form.
     vars: Option<(String, Vec<VarRow>)>,
@@ -236,10 +237,10 @@ impl Inspector {
     }
 
     /// Edits the atom Pick picked on the tab `tab` (instance mode), selecting its prefab.
-    pub fn pick(&mut self, tab: u64, atom: AtomRef) {
+    pub fn pick(&mut self, map: DocId, atom: AtomRef) {
         self.selected_prefab = Some(atom.prefab.clone());
         self.staged = None;
-        self.instance = Some((tab, atom));
+        self.instance = Some((map, atom));
         self.mode = Mode::Instance;
         self.editing = None;
         self.error = None;
@@ -255,14 +256,14 @@ impl Inspector {
         self.error = None;
     }
 
-    /// Follows the picked atom through edits to its tile. If it is gone, or its tab isn't the
+    /// Follows the picked atom through edits to its tile. If it is gone, or its map isn't the
     /// current one, the panel goes back to prefab mode, as StrongDMM's `Sync`.
     pub fn sync(&mut self, current: Option<&MapTab>) {
         let Some((id, atom)) = &self.instance else {
             return;
         };
         let found = current
-            .filter(|tab| tab.id() == *id)
+            .filter(|tab| tab.map == *id)
             .and_then(|tab| atom.find_again(tab.doc.map()));
         match found {
             Some(atom) => self.instance = Some((*id, atom)),
@@ -286,8 +287,7 @@ impl Inspector {
         &mut self,
         ui: &mut egui::Ui,
         env: &mut EnvState,
-        tabs: &mut [MapTab],
-        active: usize,
+        workspace: &mut Workspace<MapView>,
         selected_type: Option<&str>,
         scale: f32,
     ) -> Option<String> {
@@ -303,22 +303,23 @@ impl Inspector {
         {
             self.select_prefab(Prefab::from_path(path));
         }
+        let current = workspace.current().map(|(view, _)| view.doc);
         let key = PrefabsKey {
             path: path.to_owned(),
-            tabs: tabs
-                .iter()
-                .map(|tab| (tab.id(), tab.doc.revision()))
+            maps: workspace
+                .docs()
+                .map(|(id, doc)| (id, doc.revision()))
                 .collect(),
-            current: tabs.get(active).map(MapTab::id),
+            current,
             extras: self.extra_prefabs.len(),
         };
         let stale = self.prefabs.as_ref().is_none_or(|(k, _)| *k != key);
         // Counting goes through every tile, so not on every frame of a stroke.
-        let stroke = tabs.iter().any(|tab| tab.tools.is_active());
+        let stroke = workspace.views().any(|view| view.state.tools.is_active());
         let type_changed = self.prefabs.as_ref().is_none_or(|(k, _)| k.path != path);
         if stale && (!stroke || type_changed) {
-            let maps: Vec<&GridMap> = tabs.iter().map(|tab| tab.doc.map()).collect();
-            let current = (active < tabs.len()).then_some(active);
+            let maps: Vec<&GridMap> = workspace.docs().map(|(_, doc)| doc.map()).collect();
+            let current = workspace.docs().position(|(id, _)| Some(id) == current);
             let found = type_prefabs(&maps, current, path, &self.extra_prefabs);
             self.prefabs = Some((key, found));
         }
@@ -401,7 +402,8 @@ impl Inspector {
                 }
             });
         let action = action?;
-        self.prefab_action(ui.ctx(), env, tabs.get_mut(active), action)
+        let mut tab = workspace.focused_mut().map(MapTab::from);
+        self.prefab_action(ui.ctx(), env, tab.as_mut(), action)
     }
 
     /// Does what was chosen in the prefabs list. Returns an error to report, if an edit failed.
@@ -409,7 +411,7 @@ impl Inspector {
         &mut self,
         ctx: &egui::Context,
         env: &mut EnvState,
-        tab: Option<&mut MapTab>,
+        tab: Option<&mut MapTab<'_>>,
         action: PrefabAction,
     ) -> Option<String> {
         match action {
@@ -424,11 +426,11 @@ impl Inspector {
                     self.select_prefab(Prefab::from_path(&prefab.path));
                 }
                 if let Some(tab) = tab {
-                    tab.tools.end_stroke(&mut tab.doc);
+                    tab.view.tools.end_stroke(tab.doc);
                     let tx = delete_prefab(tab.doc.map(), &prefab, &env.defaults);
                     if !tx.is_empty() {
                         let result = tab.doc.apply("Delete Instances", tx);
-                        return tab.changed(result);
+                        return edit_error(result);
                     }
                 }
             }
@@ -479,7 +481,7 @@ impl Inspector {
         &mut self,
         ui: &mut egui::Ui,
         env: &EnvState,
-        mut tab: Option<&mut MapTab>,
+        mut tab: Option<&mut MapTab<'_>>,
     ) -> Option<String> {
         ui.horizontal(|ui| {
             ui.strong("Variables");
@@ -815,7 +817,7 @@ impl Inspector {
     fn apply(
         &mut self,
         env: &EnvState,
-        tab: Option<&mut MapTab>,
+        tab: Option<&mut MapTab<'_>>,
         prefab: &Prefab,
         name: &str,
         change: VarChange,
@@ -825,11 +827,10 @@ impl Inspector {
             return None;
         }
         match (self.mode, &self.instance, tab) {
-            (Mode::Instance, Some((id, atom)), Some(tab)) if tab.id() == *id => {
-                tab.tools.end_stroke(&mut tab.doc);
-                match edit_instance(&mut tab.doc, atom, new.clone(), "Edit Variable") {
-                    Ok(Some((atom, changes))) => {
-                        tab.changed(Ok(changes));
+            (Mode::Instance, Some((id, atom)), Some(tab)) if tab.map == *id => {
+                tab.view.tools.end_stroke(tab.doc);
+                match edit_instance(tab.doc, atom, new.clone(), "Edit Variable") {
+                    Ok(Some((atom, _))) => {
                         self.instance = Some((*id, atom));
                         self.selected_prefab = Some(new);
                         None
@@ -848,9 +849,9 @@ impl Inspector {
                 if self.staged.take().is_some() {
                     // A new prefab: the map's copies of the one it came from stay.
                 } else if let Some(tab) = tab {
-                    tab.tools.end_stroke(&mut tab.doc);
-                    let result = edit_prefab(&mut tab.doc, prefab, &new, "Replace Prefab");
-                    if let Some(error) = tab.changed(result) {
+                    tab.view.tools.end_stroke(tab.doc);
+                    let result = edit_prefab(tab.doc, prefab, &new, "Replace Prefab");
+                    if let Some(error) = edit_error(result) {
                         return Some(error);
                     }
                 }

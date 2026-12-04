@@ -3,7 +3,8 @@
 //! Map edits themselves (`Op`, `Transaction`, `GridMap::apply`) live in `sleepydmm-map`, so that
 //! nothing outside that crate can change a map's tiles any other way. This crate adds the
 //! [`Document`] (an open map with undo/redo), edits built from ops ([`bulk`], [`tile_edit`]) and
-//! the map tools ([`tools`]) with their [`selection`] and [`clipboard`].
+//! the map tools ([`tools`]) with their [`selection`] and [`clipboard`], and the [`workspace`] of
+//! open maps and the panes that show them.
 
 pub mod bulk;
 pub mod clipboard;
@@ -18,6 +19,7 @@ pub mod tile_edit;
 pub mod tools;
 pub mod var_edit;
 pub mod view;
+pub mod workspace;
 
 pub use document::Document;
 

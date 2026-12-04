@@ -6,9 +6,10 @@
 use eframe::egui::{self, vec2};
 use sleepydmm_core::rebase::{Candidates, candidates, rebased, replace_base, types_under};
 use sleepydmm_core::selection::Selection;
+use sleepydmm_core::workspace::DocId;
 
 use crate::env_state::EnvState;
-use crate::map_tab::MapTab;
+use crate::map_tab::{MapTab, edit_error};
 
 const ICON: f32 = 16.0;
 const TYPES_HEIGHT: f32 = 160.0;
@@ -17,7 +18,7 @@ const LIST_HEIGHT: f32 = 260.0;
 /// What the lists were worked out from.
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
-    tab: u64,
+    map: DocId,
     revision: u64,
     base: String,
     within: Option<Selection>,
@@ -90,10 +91,10 @@ impl ReplaceBaseDialog {
         let (Some(lists), Some(chosen)) = (&self.lists, &self.chosen) else {
             return (open, None);
         };
-        tab.tools.end_stroke(&mut tab.doc);
+        tab.view.tools.end_stroke(tab.doc);
         let tx = replace_base(tab.doc.map(), &self.base, chosen, lists.key.within.as_ref());
         let result = tab.doc.apply("Replace Base Type", tx);
-        (false, tab.changed(result))
+        (false, edit_error(result))
     }
 
     /// The path it was opened from, each segment a base to choose.
@@ -136,7 +137,7 @@ impl ReplaceBaseDialog {
     }
 
     fn scope_row(&mut self, ui: &mut egui::Ui, tab: &MapTab) {
-        let tiles = tab.tools.selection().len();
+        let tiles = tab.view.tools.selection().len();
         let in_selection = self.in_selection.get_or_insert(tiles > 0);
         ui.horizontal(|ui| {
             ui.label("In:");
@@ -150,10 +151,10 @@ impl ReplaceBaseDialog {
 
     fn refresh(&mut self, tab: &MapTab, env: &EnvState) {
         let key = Key {
-            tab: tab.id(),
+            map: tab.map,
             revision: tab.doc.revision(),
             base: self.base.clone(),
-            within: (self.in_selection == Some(true)).then(|| tab.tools.selection().clone()),
+            within: (self.in_selection == Some(true)).then(|| tab.view.tools.selection().clone()),
         };
         if self.lists.as_ref().is_some_and(|lists| lists.key == key) {
             return;

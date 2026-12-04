@@ -65,8 +65,8 @@ crates/
   sleepydmm-env    Loads a .dme with dreammaker: atom type tree, var lookup, render vars,
                    .dmi loading, frame selection, the CPU side of the texture atlas,
                    and the "can every map atom be drawn" check. Loads codebase config.
-  sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, bulk
-                   edits by type, selection, tools (place/fill/pick/delete...),
+  sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, the panes
+                   and views showing them (workspace), bulk edits by type, selection, tools (place/fill/pick/delete...),
                    visibility filters, building the per-tile draw list.
   sleepydmm-cli    Command-line front end for scripting (roundtrip, set-var, replace, diff...).
   sleepydmm-app    eframe GUI.
@@ -266,6 +266,16 @@ are added with the features that use them.
   `/turf` and `/area` if unset). Tiles that had none to begin with don't get one, so an edit
   changes no more than it must.
 - `Document::revision` counts map changes, so views (the prefab counts) know when to refresh.
+  `Document::changes_since` says what changed since a revision (it remembers the last 256, else
+  everything counts as changed), so each view redraws its own copy of the map whichever view or
+  panel made the edit; nothing has to tell the views.
+- Panes and views (`workspace`): up to two panes side by side, each with tabs. A tab is a view of
+  an open map; several views can show one map, sharing its `Document` (so its undo history) while
+  each has its own camera, z-level, chunk cache, tool stroke, selection and focus. A map closes
+  with its last view (only then is saving asked about), and a pane with its last tab. Split Editor
+  Right (tab bar, View menu, `Ctrl+\`) shows the current map in a new pane, starting where the old
+  view looks; with two panes it shows it in the other one. Opening a map puts it in the focused
+  pane.
 - Variables panel (`var_edit`): instance mode edits the picked atom
   (`edit_instance`), prefab mode replaces every copy of the prefab **on the current map**
   (`edit_prefab`). Each edit is one undo
@@ -275,7 +285,7 @@ are added with the features that use them.
   equal to the type's default removes the var, and a reset button removes it. `const`/`static`
   vars are read-only and BYOND's own vars (`loc`, `type`, `x`...) are left out.
   The picked atom is followed through edits to its tile (`AtomRef::find_again`); if it is gone,
-  or another tab is current, the panel drops back to prefab mode.
+  or another map is current, the panel drops back to prefab mode.
 - Prefabs made in the editor that no map uses yet (edited in prefab mode, generated) are kept for
   the session, so the prefabs list still shows them.
 - Prefabs menu (`prefabs`): New starts a copy whose prefab-mode edits make a new prefab and leave
@@ -370,8 +380,12 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles. Right click
   on a type: Find on Map (search by type), Find with Subtypes, Replace Base Type, Copy Type, Go to Definition
   (VS Code, `code.cmd -g file:line`, at the first place the code declares the type: `Environment::definition`).
-- **Centre:** map tabs and the map view, with a toolbar (tools), z-level controls, a status bar
-  (hovered coordinates) and a right-click tile menu. Holding Space pans as the middle mouse
+- **Centre:** a toolbar (tools) over one or two panes, each with its map tabs, the map view,
+  z-level controls, a status bar (hovered coordinates) and a right-click tile menu. Any click in
+  a pane focuses it (marked by a line under its tabs) and then does what it does there. The
+  focused pane is what the panels, menus and shortcuts act on; copy, cut, paste, delete and
+  deselect from the keyboard go to the pane under the mouse, which takes the focus. The search's
+  map filter applies to every view of the focused map. Holding Space pans as the middle mouse
   button does, without a click. Holding S switches to Pick until it is released
   (`tools::ToolChoice`), so a mapper can pick an atom and go straight back to Add or Fill; 5
   switches to Pick for good.
@@ -406,7 +420,7 @@ eframe's storage (`persistence` feature; a RON file in the user's app data folde
 and panel sizes, and our `Settings` (`sleepydmm-app/src/settings.rs`): recent environments and
 maps (10 each, newest first; File > Recent Maps lists those under the environment's folder),
 whether to reopen the last session at startup (on by default: the last environment and the maps
-open at exit, when no `--dme` is given), sanitize, multi-z, tree checkbox mode,
+open at exit, pane by pane, when no `--dme` is given), sanitize, multi-z, tree checkbox mode,
 search grouping, the variables panel's options, pins and divider, text sizes, and the layout salt.
 Every field has a default, so files from other builds still load. Visibility filters are not
 saved: the app always starts showing everything but areas. Filters, pins and view options outlive
@@ -623,11 +637,11 @@ elsewhere), or at two corners of the same map, and have a place for scraps. Pane
 VS Code: each has its own tabs. No freely dockable windows, and the side panels stay put.
 
 #### Stage 8a — split view
-- [ ] Split Editor Right (a button on the tab bar): two panes side by side, each with its own
+- [x] Split Editor Right (a button on the tab bar): two panes side by side, each with its own
   tabs, camera, z-level, selection and status bar
-- [ ] Any map in either pane, the same one in both too: one document and one undo history, shown
+- [x] Any map in either pane, the same one in both too: one document and one undo history, shown
   by two views
-- [ ] The focused pane (the one last clicked) is what the tools, panels, menus and shortcuts act
+- [x] The focused pane (the one last clicked) is what the tools, panels, menus and shortcuts act
   on; copy and paste work across panes
 
 #### Stage 8b — scratchpad

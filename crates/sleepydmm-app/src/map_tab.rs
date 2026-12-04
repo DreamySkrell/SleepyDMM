@@ -1,4 +1,6 @@
-//! An open map: its document, camera, chunk cache and the egui meshes built from it.
+//! A view of an open map ([`MapView`]: camera, chunk cache, the egui meshes built from it, tool
+//! state and selection) and, paired with the map it shows, [`MapTab`]. Views of one map share its
+//! document.
 //!
 //! Input follows StrongDMM (`canvas/control.go`, `canvas_camera.go`): the middle mouse button, or
 //! Space with the left button, pans; each wheel notch zooms by √2 around the mouse; Ctrl+Up/Down
@@ -14,7 +16,6 @@ mod tile_menu;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -23,13 +24,14 @@ use eframe::egui::{
 };
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
-use sleepydmm_core::map::{Changes, Coord3, EditError, Prefab};
+use sleepydmm_core::map::{Coord3, EditError, Prefab};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tools::{AtomRef, Mark, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
     self, AtomFilter, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
 };
+use sleepydmm_core::workspace::{DocId, Tab, ViewId};
 
 use crate::env_state::{EnvState, file_name};
 use crate::panel_text::{POINTS_PER_NOTCH, wheel_points};
@@ -64,6 +66,8 @@ pub struct EditInput<'a> {
     pub prefab: Option<&'a Prefab>,
     /// The clipboard, shared by all maps.
     pub clipboard: Option<&'a Clipboard>,
+    /// This view is in the focused pane, so it takes the keyboard.
+    pub focused: bool,
 }
 
 /// What happened in the map view this frame that the rest of the editor acts on.
@@ -103,11 +107,8 @@ pub enum TileAction {
     Deselect,
 }
 
-static NEXT_TAB: AtomicU64 = AtomicU64::new(0);
-
-pub struct MapTab {
-    id: u64,
-    pub doc: Document,
+/// What one view of a map keeps to itself.
+pub struct MapView {
     pub camera: Camera,
     pub z: i32,
     chunks: ChunkCache,
@@ -149,15 +150,12 @@ struct Focus {
     outside: Vec<(i32, i32, i32)>,
 }
 
-impl MapTab {
-    pub fn new(doc: Document) -> MapTab {
-        let chunks = ChunkCache::new(doc.map().size());
-        MapTab {
-            id: NEXT_TAB.fetch_add(1, Ordering::Relaxed),
-            doc,
+impl MapView {
+    pub fn new(doc: &Document) -> MapView {
+        MapView {
             camera: Camera::default(),
             z: 1,
-            chunks,
+            chunks: ChunkCache::new(doc.map().size()),
             meshes: HashMap::new(),
             needs_fit: true,
             wheel: 0.0,
@@ -176,68 +174,84 @@ impl MapTab {
         }
     }
 
-    /// Unique for the run of the program.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        self.doc.path()
-    }
-
-    pub fn title(&self) -> String {
-        let name = self
-            .path()
-            .map(file_name)
-            .unwrap_or_else(|| "untitled".to_owned());
-        if self.doc.is_modified() {
-            format!("{name}*")
-        } else {
-            name
+    /// A new view of the same map, starting where `from` is looking.
+    pub fn beside(doc: &Document, from: &MapView) -> MapView {
+        MapView {
+            camera: from.camera,
+            z: from.z,
+            needs_fit: from.needs_fit,
+            ..MapView::new(doc)
         }
     }
+}
 
-    pub fn is_same_file(&self, path: &Path) -> bool {
-        let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-        self.path()
-            .is_some_and(|own| canonical(own) == canonical(path))
+/// A map's name for tabs and titles, with a `*` if it is modified.
+pub fn doc_title(doc: &Document) -> String {
+    let name = doc
+        .path()
+        .map(file_name)
+        .unwrap_or_else(|| "untitled".to_owned());
+    if doc.is_modified() {
+        format!("{name}*")
+    } else {
+        name
     }
+}
 
+/// True if the map's file is `path`, however either is written.
+pub fn is_same_file(doc: &Document, path: &Path) -> bool {
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    doc.path()
+        .is_some_and(|own| canonical(own) == canonical(path))
+}
+
+/// The error to report for an edit, if it failed. Views redraw what edits change by themselves
+/// (`ChunkCache::sync`).
+pub fn edit_error<T>(result: Result<T, EditError>) -> Option<String> {
+    result.err().map(|error| format!("Edit failed: {error}"))
+}
+
+/// A view with the map it shows.
+pub struct MapTab<'a> {
+    id: ViewId,
+    /// The map, which other views may show too.
+    pub map: DocId,
+    pub doc: &'a mut Document,
+    pub view: &'a mut MapView,
+}
+
+impl<'a> From<Tab<'a, MapView>> for MapTab<'a> {
+    fn from(tab: Tab<'a, MapView>) -> MapTab<'a> {
+        MapTab {
+            id: tab.id,
+            map: tab.doc_id,
+            doc: tab.doc,
+            view: tab.state,
+        }
+    }
+}
+
+impl MapTab<'_> {
     pub fn z_levels(&self) -> i32 {
         self.doc.map().size().z
     }
 
     pub fn set_z(&mut self, z: i32) {
-        self.z = z.clamp(1, self.z_levels());
+        self.view.z = z.clamp(1, self.z_levels());
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
-        self.tools.set_tool(&mut self.doc, tool);
+        self.view.tools.set_tool(self.doc, tool);
     }
 
     pub fn undo(&mut self) {
-        self.tools.end_stroke(&mut self.doc);
-        if let Some(changes) = self.doc.undo() {
-            self.chunks.invalidate(self.doc.map(), &changes);
-        }
+        self.view.tools.end_stroke(self.doc);
+        self.doc.undo();
     }
 
     pub fn redo(&mut self) {
-        self.tools.end_stroke(&mut self.doc);
-        if let Some(changes) = self.doc.redo() {
-            self.chunks.invalidate(self.doc.map(), &changes);
-        }
-    }
-
-    /// Redraws what an edit changed, or reports why it failed.
-    pub(crate) fn changed(&mut self, result: Result<Changes, EditError>) -> Option<String> {
-        match result {
-            Ok(changes) => {
-                self.chunks.invalidate(self.doc.map(), &changes);
-                None
-            }
-            Err(error) => Some(format!("Edit failed: {error}")),
-        }
+        self.view.tools.end_stroke(self.doc);
+        self.doc.redo();
     }
 
     /// Copy, cut, paste, delete (on the selection, or else on `at` or the tile last hovered) and
@@ -249,42 +263,36 @@ impl MapTab {
         edit: &EditInput,
         env: &EnvState,
     ) -> TabOutput {
-        let at = at.or_else(|| self.last_hovered.map(|(x, y)| Coord3::new(x, y, self.z)));
+        let at = at.or_else(|| {
+            self.view
+                .last_hovered
+                .map(|(x, y)| Coord3::new(x, y, self.view.z))
+        });
         let mut output = TabOutput::default();
         let (visibility, defaults) = (edit.visibility, &env.defaults);
         match action {
-            TileAction::Copy => output.copied = self.tools.copy(&self.doc, at, visibility),
-            TileAction::Cut => match self.tools.cut(&mut self.doc, at, visibility, defaults) {
-                Ok((copied, changes)) => {
-                    output.copied = copied;
-                    output.error = self.changed(Ok(changes));
-                }
-                Err(error) => output.error = self.changed(Err(error)),
+            TileAction::Copy => output.copied = self.view.tools.copy(self.doc, at, visibility),
+            TileAction::Cut => match self.view.tools.cut(self.doc, at, visibility, defaults) {
+                Ok((copied, _)) => output.copied = copied,
+                Err(error) => output.error = edit_error::<()>(Err(error)),
             },
             TileAction::Paste => {
                 if let (Some(clipboard), Some(at)) = (edit.clipboard, at) {
-                    let result = self.tools.paste(&mut self.doc, clipboard, at, defaults);
-                    output.error = self.changed(result);
+                    let result = self.view.tools.paste(self.doc, clipboard, at, defaults);
+                    output.error = edit_error(result);
                     output.tool = Some(Tool::Select);
                 }
             }
             TileAction::Delete => {
                 let result = self
+                    .view
                     .tools
-                    .delete_tiles(&mut self.doc, at, visibility, defaults);
-                output.error = self.changed(result);
+                    .delete_tiles(self.doc, at, visibility, defaults);
+                output.error = edit_error(result);
             }
-            TileAction::Deselect => self.tools.deselect(&mut self.doc),
+            TileAction::Deselect => self.view.tools.deselect(self.doc),
         }
         output
-    }
-
-    /// Saves the map to `path`, which becomes its file.
-    pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
-        self.tools.end_stroke(&mut self.doc);
-        self.doc
-            .save_as(path)
-            .map_err(|e| format!("Saving {}: {e}", path.display()))
     }
 
     /// Shows the tile: its z-level, centred in the view, flashing for a moment.
@@ -295,10 +303,11 @@ impl MapTab {
             (tile.min.x + tile.max.x) / 2.0,
             (tile.min.y + tile.max.y) / 2.0,
         );
-        self.camera
-            .center_on(center, to_point(self.view_rect.size()));
-        self.needs_fit = false;
-        self.flash = Some((coord, Instant::now()));
+        self.view
+            .camera
+            .center_on(center, to_point(self.view.view_rect.size()));
+        self.view.needs_fit = false;
+        self.view.flash = Some((coord, Instant::now()));
     }
 
     /// Focuses on the selected tiles: everything else is dimmed, until [`clear_focus`]. The
@@ -306,8 +315,8 @@ impl MapTab {
     ///
     /// [`clear_focus`]: Self::clear_focus
     pub fn focus_on_selection(&mut self) {
-        let tiles = self.tools.selection().clone();
-        self.focus_tiles = (!tiles.is_empty()).then(|| Focus {
+        let tiles = self.view.tools.selection().clone();
+        self.view.focus_tiles = (!tiles.is_empty()).then(|| Focus {
             tiles,
             size: Coord3::new(0, 0, 0),
             outside: Vec::new(),
@@ -315,30 +324,34 @@ impl MapTab {
     }
 
     pub fn clear_focus(&mut self) {
-        self.focus_tiles = None;
+        self.view.focus_tiles = None;
     }
 
     pub fn has_focus(&self) -> bool {
-        self.focus_tiles.is_some()
+        self.view.focus_tiles.is_some()
     }
 
     /// The tiles in focus, if there is a focus.
     pub fn focused_tiles(&self) -> Option<&Selection> {
-        self.focus_tiles.as_ref().map(|focus| &focus.tiles)
+        self.view.focus_tiles.as_ref().map(|focus| &focus.tiles)
     }
 
     /// Hides single atoms (the search panel's filter).
     pub fn set_atom_filter(&mut self, filter: &AtomFilter) {
-        self.chunks.set_atom_filter(filter);
+        self.view.chunks.set_atom_filter(filter);
     }
 
     pub fn zoom_to(&mut self, step: i32) {
-        let center = to_point(self.view_rect.size() / 2.0);
-        self.camera.zoom_at(center, step - self.camera.step());
+        let center = to_point(self.view.view_rect.size() / 2.0);
+        self.view
+            .camera
+            .zoom_at(center, step - self.view.camera.step());
     }
 
     /// Shows the map view and its status bar in the rest of `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
+        // The map may have lost z-levels since.
+        self.set_z(self.view.z);
         egui::Panel::bottom(("status", self.id)).show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::no_frame()
             .show(ui, |ui| self.canvas(ui, env, edit))
@@ -347,24 +360,24 @@ impl MapTab {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let text = match self.hovered {
+            let text = match self.view.hovered {
                 Some((x, y)) => format!("X:{x:03} Y:{y:03}"),
                 None => "out of bounds".to_owned(),
             };
             ui.monospace(text)
                 .on_hover_text("Tile coordinates of the mouse");
-            if let Some((atom, _)) = &self.hovered_atom {
+            if let Some((atom, _)) = &self.view.hovered_atom {
                 ui.separator();
                 ui.monospace(&atom.prefab.path)
                     .on_hover_text("The atom under the mouse");
             }
-            let selected = self.tools.selection().len();
+            let selected = self.view.tools.selection().len();
             if selected > 0 {
                 ui.separator();
                 ui.monospace(format!("{selected} selected"))
                     .on_hover_text("Selected tiles (Ctrl+D deselects)");
             }
-            if let Some(focus) = &self.focus_tiles {
+            if let Some(focus) = &self.view.focus_tiles {
                 ui.separator();
                 if ui
                     .link(format!("{} in focus", focus.tiles.len()))
@@ -375,9 +388,9 @@ impl MapTab {
                 }
             }
             ui.separator();
-            ui.monospace(format!("{:.0}%", self.camera.zoom() * 100.0))
+            ui.monospace(format!("{:.0}%", self.view.camera.zoom() * 100.0))
                 .on_hover_text("Zoom (mouse wheel)");
-            if self.building {
+            if self.view.building {
                 ui.separator();
                 ui.spinner();
             }
@@ -386,18 +399,18 @@ impl MapTab {
                     return;
                 }
                 let up = ui
-                    .add_enabled(self.z < self.z_levels(), egui::Button::new("⏶"))
+                    .add_enabled(self.view.z < self.z_levels(), egui::Button::new("⏶"))
                     .on_hover_text("Next z-level (Ctrl+Up)");
                 let down = ui
-                    .add_enabled(self.z > 1, egui::Button::new("⏷"))
+                    .add_enabled(self.view.z > 1, egui::Button::new("⏷"))
                     .on_hover_text("Previous z-level (Ctrl+Down)");
-                ui.monospace(format!("Z:{}", self.z))
+                ui.monospace(format!("Z:{}", self.view.z))
                     .on_hover_text("Current z-level");
                 if up.clicked() {
-                    self.set_z(self.z + 1);
+                    self.set_z(self.view.z + 1);
                 }
                 if down.clicked() {
-                    self.set_z(self.z - 1);
+                    self.set_z(self.view.z - 1);
                 }
             });
         });
@@ -407,51 +420,62 @@ impl MapTab {
         let (visibility, multi_z) = (edit.visibility, edit.multi_z);
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
-        self.view_rect = rect;
-        if self.needs_fit && rect.width() > 0.0 {
-            self.camera
+        self.view.view_rect = rect;
+        if self.view.needs_fit && rect.width() > 0.0 {
+            self.view
+                .camera
                 .fit(to_point(rect.size()), self.doc.map().size());
-            self.needs_fit = false;
+            self.view.needs_fit = false;
         }
-        self.handle_input(ui, &response, rect);
+        self.handle_input(ui, &response, rect, edit.focused);
         // The atom under the mouse, from the chunks as last drawn, so it is the one on screen.
-        self.hovered_atom = self.hover_world.and_then(|world| {
+        self.view.hovered_atom = self.view.hover_world.and_then(|world| {
             let hit = self
+                .view
                 .chunks
-                .atom_at(self.z, world, env.looks.sprites().atlas())?;
+                .atom_at(self.view.z, world, env.looks.sprites().atlas())?;
             let atom = AtomRef::at(self.doc.map(), hit.coord, hit.index)?;
             Some((atom, hit.quad))
         });
         let mut output = self.run_tool(ui, &response, env, edit);
         if response.secondary_clicked() {
-            self.tools.end_stroke(&mut self.doc);
-            self.menu_tile = self.hovered.map(|(x, y)| Coord3::new(x, y, self.z));
+            self.view.tools.end_stroke(self.doc);
+            self.view.menu_tile = self
+                .view
+                .hovered
+                .map(|(x, y)| Coord3::new(x, y, self.view.z));
         }
-        self.quick_drag = false;
-        if self.menu_tile.is_some() {
+        let quick_dragged = std::mem::take(&mut self.view.quick_drag);
+        if self.view.menu_tile.is_some() {
             output.merge(self.tile_menu(&response, env, edit));
         }
-        // A quick edit let go of while the menu closed: make it its undo step.
-        if !self.quick_drag && !self.tools.is_active() && self.doc.is_editing() {
+        // A quick edit let go of while the menu closed: make it its undo step. Only this view's:
+        // another view of the map may have a stroke in progress.
+        if quick_dragged
+            && !self.view.quick_drag
+            && !self.view.tools.is_active()
+            && self.doc.is_editing()
+        {
             self.doc.commit();
         }
 
         let ctx = ui.ctx().clone();
         let view_size = to_point(rect.size());
-        let visible = self.camera.visible_world(view_size);
+        let visible = self.view.camera.visible_world(view_size);
 
         // Bring the chunks in view up to date, lower z-levels too if they're drawn.
-        let first_z = if multi_z { 1 } else { self.z };
+        self.view.chunks.sync(self.doc);
+        let first_z = if multi_z { 1 } else { self.view.z };
         let start = Instant::now();
         let mut building = false;
-        for z in first_z..=self.z {
+        for z in first_z..=self.view.z {
             let budget = BUILD_BUDGET.saturating_sub(start.elapsed());
             let EnvState {
                 env: environment,
                 looks,
                 ..
             } = env;
-            let result = self.chunks.update(
+            let result = self.view.chunks.update(
                 self.doc.map(),
                 z,
                 visible,
@@ -461,7 +485,7 @@ impl MapTab {
             );
             building |= result.pending;
         }
-        self.building = building;
+        self.view.building = building;
         if building {
             ctx.request_repaint();
         }
@@ -471,8 +495,8 @@ impl MapTab {
 
         // Paint on a layer of our own, transformed from world to screen pixels.
         let transform = TSTransform::new(
-            rect.min.to_vec2() + to_vec(self.camera.pan),
-            self.camera.zoom(),
+            rect.min.to_vec2() + to_vec(self.view.camera.pan),
+            self.view.camera.zoom(),
         );
         let layer = LayerId::new(egui::Order::Background, Id::unique(("map", self.id)));
         ctx.set_sublayer(ui.layer_id(), layer);
@@ -484,18 +508,18 @@ impl MapTab {
         painter.set_clip_rect(transform.inverse() * rect);
         let visible_rect = to_rect(visible);
 
-        self.quads_drawn = 0;
-        if multi_z && self.z > 1 {
-            for z in 1..self.z {
+        self.view.quads_drawn = 0;
+        if multi_z && self.view.z > 1 {
+            for z in 1..self.view.z {
                 self.paint_level(&painter, env, z, visible);
             }
             painter.rect_filled(visible_rect, 0.0, MULTI_Z_SHADOW);
         }
-        self.paint_level(&painter, env, self.z, visible);
+        self.paint_level(&painter, env, self.view.z, visible);
         self.paint_focus(&painter);
 
         // Map border and hovered tile, one screen pixel wide.
-        let pixel = 1.0 / self.camera.zoom();
+        let pixel = 1.0 / self.view.camera.zoom();
         let world = map_world_size(self.doc.map().size());
         painter.rect_stroke(
             Rect::from_min_size(Pos2::ZERO, Vec2::new(world.x, world.y)),
@@ -523,9 +547,12 @@ impl MapTab {
         mods: ToolMods,
     ) -> ToolInput<'a> {
         ToolInput {
-            tile: self.hovered.map(|(x, y)| Coord3::new(x, y, self.z)),
-            world: self.hover_world,
-            atom: self.hovered_atom.as_ref().map(|(atom, _)| atom),
+            tile: self
+                .view
+                .hovered
+                .map(|(x, y)| Coord3::new(x, y, self.view.z)),
+            world: self.view.hover_world,
+            atom: self.view.hovered_atom.as_ref().map(|(atom, _)| atom),
             prefab: edit.prefab,
             mods,
             visibility: edit.visibility,
@@ -552,9 +579,12 @@ impl MapTab {
         });
         // Built from fields, not `tool_input`, so `doc` and `tools` can be borrowed apart.
         let input = ToolInput {
-            tile: self.hovered.map(|(x, y)| Coord3::new(x, y, self.z)),
-            world: self.hover_world,
-            atom: self.hovered_atom.as_ref().map(|(atom, _)| atom),
+            tile: self
+                .view
+                .hovered
+                .map(|(x, y)| Coord3::new(x, y, self.view.z)),
+            world: self.view.hover_world,
+            atom: self.view.hovered_atom.as_ref().map(|(atom, _)| atom),
             prefab: edit.prefab,
             mods,
             visibility: edit.visibility,
@@ -562,22 +592,19 @@ impl MapTab {
             env: Some(&env.env),
         };
         let result = if pressed && response.hovered() && !space {
-            self.tools.press(&mut self.doc, input)
-        } else if self.tools.is_active() && down {
-            self.tools.drag(&mut self.doc, input)
-        } else if self.tools.is_active() {
-            self.tools.release(&mut self.doc, input)
+            self.view.tools.press(self.doc, input)
+        } else if self.view.tools.is_active() && down {
+            self.view.tools.drag(self.doc, input)
+        } else if self.view.tools.is_active() {
+            self.view.tools.release(self.doc, input)
         } else {
             return TabOutput::default();
         };
         match result {
-            Ok(result) => {
-                self.chunks.invalidate(self.doc.map(), &result.changes);
-                TabOutput {
-                    picked: result.picked,
-                    ..TabOutput::default()
-                }
-            }
+            Ok(result) => TabOutput {
+                picked: result.picked,
+                ..TabOutput::default()
+            },
             Err(error) => TabOutput {
                 error: Some(format!("Edit failed: {error}")),
                 ..TabOutput::default()
@@ -598,14 +625,14 @@ impl MapTab {
         ghost_look: Option<&view::Look>,
         visible: view::Rect,
     ) {
-        let preview = self.tools.preview(self.tool_input(env, edit, mods));
+        let preview = self.view.tools.preview(self.tool_input(env, edit, mods));
         let size = self.doc.map().size();
         let tile_rect = |c: Coord3| to_rect(view::tile_rect(c.x, c.y, size));
-        let selection = self.tools.selection();
-        if selection.z() == Some(self.z) {
+        let selection = self.view.tools.selection();
+        if selection.z() == Some(self.view.z) {
             for (y, x0, x1) in selection.runs() {
-                let rect = tile_rect(Coord3::new(x0, y, self.z))
-                    .union(tile_rect(Coord3::new(x1, y, self.z)));
+                let rect = tile_rect(Coord3::new(x0, y, self.view.z))
+                    .union(tile_rect(Coord3::new(x1, y, self.view.z)));
                 painter.rect_filled(rect, 0.0, SELECT_FILL);
             }
             let stroke = Stroke::new(pixel, SELECT_BORDER);
@@ -625,7 +652,7 @@ impl MapTab {
             }
         }
         for (coord, mark) in preview.tiles {
-            if coord.z != self.z {
+            if coord.z != self.view.z {
                 continue;
             }
             let (fill, border) = match mark {
@@ -645,8 +672,8 @@ impl MapTab {
             };
             painter.rect_filled(tile_rect(a).union(tile_rect(b)), 0.0, fill);
         }
-        if let Some((coord, start)) = self.flash
-            && coord.z == self.z
+        if let Some((coord, start)) = self.view.flash
+            && coord.z == self.view.z
             && start.elapsed() < FLASH_TIME
         {
             // Blinks three times.
@@ -672,7 +699,7 @@ impl MapTab {
                 painter.add(Shape::Mesh(mesh));
             }
         }
-        if let (Some(mark), Some((_, quad))) = (preview.atom, &self.hovered_atom) {
+        if let (Some(mark), Some((_, quad))) = (preview.atom, &self.view.hovered_atom) {
             let (color, tint) = match mark {
                 Mark::Erase => (Color32::RED, ERASE_TINT),
                 _ => (Color32::GREEN, PICK_TINT),
@@ -693,11 +720,11 @@ impl MapTab {
     /// Dims what is outside the focus: on its z-level the tiles outside it, on others all of it.
     fn paint_focus(&mut self, painter: &egui::Painter) {
         let size = self.doc.map().size();
-        let Some(focus) = &mut self.focus_tiles else {
+        let Some(focus) = &mut self.view.focus_tiles else {
             return;
         };
         let world = map_world_size(size);
-        if focus.tiles.z() != Some(self.z) {
+        if focus.tiles.z() != Some(self.view.z) {
             let map = Rect::from_min_size(Pos2::ZERO, Vec2::new(world.x, world.y));
             painter.rect_filled(map, 0.0, FOCUS_DIM);
             return;
@@ -719,58 +746,65 @@ impl MapTab {
         z: i32,
         visible: view::Rect,
     ) {
-        for (id, chunk) in self.chunks.visible(z, visible) {
-            let entry = self.meshes.entry(id).or_insert((0, Vec::new()));
+        for (id, chunk) in self.view.chunks.visible(z, visible) {
+            let entry = self.view.meshes.entry(id).or_insert((0, Vec::new()));
             if entry.0 != chunk.version {
                 *entry = (chunk.version, chunk_meshes(env, &chunk.quads));
             }
             for mesh in &entry.1 {
                 painter.add(Shape::Mesh(mesh.clone()));
             }
-            self.quads_drawn += chunk.quads.len();
+            self.view.quads_drawn += chunk.quads.len();
         }
     }
 
-    fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect) {
+    fn handle_input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: Rect,
+        focused: bool,
+    ) {
         // Middle drag pans; so does moving the mouse over the map with Space held (no click
         // needed), unless Space is being typed into a text box.
         let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
         if response.dragged_by(PointerButton::Middle) {
-            self.camera.pan_by(to_point(response.drag_delta()));
+            self.view.camera.pan_by(to_point(response.drag_delta()));
         } else if space && (response.contains_pointer() || response.dragged()) {
-            self.camera
+            self.view
+                .camera
                 .pan_by(to_point(ui.input(|i| i.pointer.delta())));
         }
 
-        self.hovered = None;
-        self.hover_world = None;
+        self.view.hovered = None;
+        self.view.hover_world = None;
         if let Some(pointer) = response.hover_pos() {
             let local = to_point(pointer - rect.min);
             let wheel = wheel_points(ui);
-            self.wheel += wheel;
-            let steps = (self.wheel / POINTS_PER_NOTCH).trunc();
+            self.view.wheel += wheel;
+            let steps = (self.view.wheel / POINTS_PER_NOTCH).trunc();
             if steps != 0.0 {
-                self.wheel -= steps * POINTS_PER_NOTCH;
-                self.camera.zoom_at(local, steps as i32);
+                self.view.wheel -= steps * POINTS_PER_NOTCH;
+                self.view.camera.zoom_at(local, steps as i32);
             }
-            let world = self.camera.screen_to_world(local);
-            self.hover_world = Some(world);
-            self.hovered = tile_at(world, self.doc.map().size());
-            if self.hovered.is_some() {
-                self.last_hovered = self.hovered;
+            let world = self.view.camera.screen_to_world(local);
+            self.view.hover_world = Some(world);
+            self.view.hovered = tile_at(world, self.doc.map().size());
+            if self.view.hovered.is_some() {
+                self.view.last_hovered = self.view.hovered;
             }
         } else {
-            self.wheel = 0.0;
+            self.view.wheel = 0.0;
         }
 
-        if !ui.ctx().egui_wants_keyboard_input() {
+        if focused && !ui.ctx().egui_wants_keyboard_input() {
             let next = KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowUp);
             let previous = KeyboardShortcut::new(Modifiers::COMMAND, Key::ArrowDown);
             if ui.input_mut(|i| i.consume_shortcut(&next)) {
-                self.set_z(self.z + 1);
+                self.set_z(self.view.z + 1);
             }
             if ui.input_mut(|i| i.consume_shortcut(&previous)) {
-                self.set_z(self.z - 1);
+                self.set_z(self.view.z - 1);
             }
         }
     }

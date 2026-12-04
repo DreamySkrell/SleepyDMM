@@ -20,8 +20,10 @@ pub struct Settings {
     pub recent_maps: Vec<PathBuf>,
     /// At startup (without `--dme`), load the last environment and the maps open at exit.
     pub reopen: bool,
-    /// Maps open at exit, in tab order.
+    /// Maps open at exit in the first (left) pane, in tab order.
     pub open_maps: Vec<PathBuf>,
+    /// Those of each further pane.
+    pub more_panes: Vec<Vec<PathBuf>>,
     pub sanitize: bool,
     pub multi_z: bool,
     /// The environment tree shows visibility checkboxes.
@@ -45,6 +47,7 @@ impl Default for Settings {
             recent_maps: Vec::new(),
             reopen: true,
             open_maps: Vec::new(),
+            more_panes: Vec::new(),
             sanitize: true,
             multi_z: true,
             tree_checkboxes: false,

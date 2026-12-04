@@ -1,8 +1,12 @@
 //! An open map with its undo history.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use sleepydmm_map::{Applied, Changes, EditError, GridMap, MapError, Transaction};
+
+/// How many changes a document remembers, for views catching up.
+const CHANGE_LOG: usize = 256;
 
 /// One undo (or redo) step: the transaction that reverses it, and a name for menus.
 #[derive(Clone, Debug)]
@@ -33,6 +37,8 @@ pub struct Document {
     saved_state: Option<u64>,
     /// Counts changes to the map, for views that cache what they show of it.
     revision: u64,
+    /// What the last revisions changed, oldest first; the last entry led to `revision`.
+    log: VecDeque<Changes>,
 }
 
 impl Document {
@@ -47,6 +53,7 @@ impl Document {
             next_id: 1,
             saved_state: Some(0),
             revision: 0,
+            log: VecDeque::new(),
         }
     }
 
@@ -68,6 +75,19 @@ impl Document {
     /// what it cached is out of date.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Everything that changed since the map was at `revision`, so that each view of the map can
+    /// redraw its own copy, whoever made the edits. `None` if that is longer ago than the
+    /// document remembers: redraw everything.
+    pub fn changes_since(&self, revision: u64) -> Option<Changes> {
+        let behind = usize::try_from(self.revision.checked_sub(revision)?).ok()?;
+        let first = self.log.len().checked_sub(behind)?;
+        let mut all = Changes::default();
+        for changes in self.log.range(first..) {
+            all.merge(changes.clone());
+        }
+        Some(all)
     }
 
     /// Saves to the document's file. Panics if it has none; use [`save_as`](Document::save_as).
@@ -243,6 +263,10 @@ impl Document {
         let applied = self.map.apply(transaction)?;
         if !applied.changes.is_empty() {
             self.revision += 1;
+            if self.log.len() == CHANGE_LOG {
+                self.log.pop_front();
+            }
+            self.log.push_back(applied.changes.clone());
         }
         Ok(applied)
     }
@@ -255,6 +279,38 @@ mod tests {
 
     fn prefabs(paths: &[&str]) -> Vec<Prefab> {
         paths.iter().map(|&p| Prefab::from_path(p)).collect()
+    }
+
+    #[test]
+    fn views_can_catch_up_on_changes() {
+        let mut doc = doc();
+        let start = doc.revision();
+        assert_eq!(doc.changes_since(start), Some(Changes::default()));
+        let set = |doc: &mut Document, x: i32, path: &str| {
+            let mut tx = Transaction::new();
+            tx.push(sleepydmm_map::Op::SetTile {
+                coord: Coord3::new(x, 1, 1),
+                prefabs: prefabs(&[path, "/turf/floor", "/area/a"]),
+            });
+            doc.apply("Set", tx).unwrap();
+        };
+        set(&mut doc, 1, "/obj/a");
+        let middle = doc.revision();
+        set(&mut doc, 2, "/obj/b");
+        doc.undo();
+        let since_start = doc.changes_since(start).unwrap();
+        assert_eq!(
+            since_start.tiles,
+            [Coord3::new(1, 1, 1), Coord3::new(2, 1, 1)]
+        );
+        let since_middle = doc.changes_since(middle).unwrap();
+        assert_eq!(since_middle.tiles, [Coord3::new(2, 1, 1)]);
+        assert_eq!(doc.changes_since(doc.revision() + 1), None);
+        for i in 0..CHANGE_LOG {
+            set(&mut doc, 1, if i % 2 == 0 { "/obj/c" } else { "/obj/d" });
+        }
+        assert_eq!(doc.changes_since(start), None);
+        assert!(doc.changes_since(doc.revision() - 1).is_some());
     }
 
     fn doc() -> Document {

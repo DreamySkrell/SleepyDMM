@@ -16,6 +16,7 @@ use super::camera::{TILE_SIZE, tile_rect};
 use super::geom::{Point, Rect};
 use super::looks::Look;
 use super::visibility::Visibility;
+use crate::Document;
 use sleepydmm_env::{Atlas, DrawOrder};
 
 /// Chunk size in tiles.
@@ -84,6 +85,8 @@ pub struct ChunkCache {
     slots: Vec<Slot>,
     visibility_generation: Option<u64>,
     atom_filter: AtomFilter,
+    /// The document revision the cache has caught up with ([`ChunkCache::sync`]).
+    revision: u64,
 }
 
 /// Source of [`Chunk::version`]s: unique across caches, so a cache that starts over never reuses
@@ -107,6 +110,7 @@ impl ChunkCache {
             slots,
             visibility_generation: None,
             atom_filter: AtomFilter::Off,
+            revision: 0,
         }
     }
 
@@ -177,6 +181,20 @@ impl ChunkCache {
                 self.slots[index].dirty = true;
             }
         }
+    }
+
+    /// [Invalidates](Self::invalidate) whatever changed in `doc` since the last call, however it
+    /// was changed. Call it before building or drawing; every view of a map has its own cache.
+    pub fn sync(&mut self, doc: &Document) {
+        let map = doc.map();
+        match doc.changes_since(self.revision) {
+            Some(changes) if changes.is_empty() && map.size() == self.size => {}
+            Some(changes) => self.invalidate(map, &changes),
+            // Too far behind to know what changed: redo it all.
+            None if map.size() == self.size => self.invalidate_all(),
+            None => self.invalidate(map, &Changes::default()),
+        }
+        self.revision = doc.revision();
     }
 
     /// Hides single atoms on top of the type filters; the chunks it changes are rebuilt.

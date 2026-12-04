@@ -23,14 +23,15 @@ use sleepydmm_core::tile_edit::{TileDefaults, remove_atom, replace_atom};
 use sleepydmm_core::tools::{AtomRef, edit_atom};
 use sleepydmm_core::var_edit::{VarChange, parse_var_text};
 use sleepydmm_core::view::AtomFilter;
+use sleepydmm_core::workspace::DocId;
 
-use crate::map_tab::{MapTab, TabOutput};
+use crate::map_tab::{MapTab, TabOutput, edit_error};
 
 /// What the results were found for: the tab and its map revision, and the tiles they were
 /// limited to (selection, focus, or the tiles in both).
 #[derive(Debug, Clone, PartialEq)]
 struct Found {
-    tab: u64,
+    map: DocId,
     revision: u64,
     within: Option<Selection>,
     grouping: Vec<GroupBy>,
@@ -314,7 +315,7 @@ impl SearchPanel {
             return;
         };
         let found = Found {
-            tab: tab.id(),
+            map: tab.map,
             revision: tab.doc.revision(),
             within: self.within(tab),
             grouping: self.grouping(),
@@ -325,7 +326,7 @@ impl SearchPanel {
             if self
                 .found
                 .as_ref()
-                .is_some_and(|f| f.tab != found.tab || f.grouping != found.grouping)
+                .is_some_and(|f| f.map != found.map || f.grouping != found.grouping)
             {
                 self.excluded.clear();
                 self.note = None;
@@ -339,7 +340,7 @@ impl SearchPanel {
             {
                 self.current = None;
             }
-            if self.found.as_ref().is_none_or(|f| f.tab != found.tab) {
+            if self.found.as_ref().is_none_or(|f| f.map != found.map) {
                 self.current = None;
             }
             self.current = self.current.filter(|&i| i < self.results.len());
@@ -368,7 +369,7 @@ impl SearchPanel {
     /// The tiles the results are limited to: the selection and/or the focus, as ticked and
     /// where there is one; `None` for the whole map.
     fn within(&self, tab: &MapTab) -> Option<Selection> {
-        let selection = tab.tools.selection();
+        let selection = tab.view.tools.selection();
         let selection = (self.limit && !selection.is_empty()).then_some(selection);
         let focus = tab.focused_tiles().filter(|_| self.in_focus);
         match (selection, focus) {
@@ -437,7 +438,7 @@ impl SearchPanel {
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        tab: Option<&mut MapTab>,
+        tab: Option<&mut MapTab<'_>>,
         prefab: Option<&Prefab>,
         env: &Environment,
         defaults: &TileDefaults,
@@ -733,7 +734,7 @@ impl SearchPanel {
         defaults: &TileDefaults,
     ) -> TabOutput {
         let mut output = TabOutput::default();
-        tab.tools.end_stroke(&mut tab.doc);
+        tab.view.tools.end_stroke(tab.doc);
         let result = match action {
             Action::Jump(index) => {
                 self.current = Some(index);
@@ -750,7 +751,7 @@ impl SearchPanel {
             Action::Delete(index) => {
                 self.current = None;
                 edit_atom(
-                    &mut tab.doc,
+                    tab.doc,
                     &self.results[index],
                     "Delete Instance",
                     false,
@@ -763,7 +764,7 @@ impl SearchPanel {
                 };
                 self.current = None;
                 edit_atom(
-                    &mut tab.doc,
+                    tab.doc,
                     &self.results[index],
                     "Replace Instance",
                     false,
@@ -801,7 +802,7 @@ impl SearchPanel {
                 tab.doc.apply(label, edit.tx)
             }
         };
-        output.error = tab.changed(result);
+        output.error = edit_error(result);
         output
     }
 }

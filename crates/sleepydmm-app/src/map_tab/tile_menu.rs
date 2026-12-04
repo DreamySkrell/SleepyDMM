@@ -14,7 +14,7 @@ use sleepydmm_core::tile_edit::{
 };
 use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
-use super::{EditInput, MapTab, TabOutput, TileAction};
+use super::{EditInput, MapTab, TabOutput, TileAction, edit_error};
 use crate::env_state::EnvState;
 
 /// The widest the menu gets, in points; longer atom labels are shortened to fit.
@@ -56,7 +56,7 @@ fn elide_label(name: &str, path: &str, fits: impl Fn(&str) -> bool) -> String {
     label
 }
 
-impl MapTab {
+impl MapTab<'_> {
     /// Shows the menu of `menu_tile` while it is open.
     pub(super) fn tile_menu(
         &mut self,
@@ -69,7 +69,7 @@ impl MapTab {
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| self.menu_contents(ui, env, edit, &mut output));
         if shown.is_none() {
-            self.menu_tile = None;
+            self.view.menu_tile = None;
         }
         output
     }
@@ -81,7 +81,7 @@ impl MapTab {
         edit: &EditInput,
         output: &mut TabOutput,
     ) {
-        let Some(coord) = self.menu_tile else {
+        let Some(coord) = self.view.menu_tile else {
             return;
         };
         let Some(tile) = self.doc.map().grid().get(coord) else {
@@ -243,7 +243,7 @@ impl MapTab {
                 if walls {
                     selection = selection.with_ring(map.size());
                 }
-                self.tools.select(&mut self.doc, selection);
+                self.view.tools.select(self.doc, selection);
                 output.tool = Some(Tool::Select);
                 ui.close();
             }
@@ -254,7 +254,7 @@ impl MapTab {
     pub(crate) fn focus_buttons(&mut self, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
-                !self.tools.selection().is_empty(),
+                !self.view.tools.selection().is_empty(),
                 egui::Button::new("Focus on Selection"),
             )
             .on_hover_text("Dim everything outside the selected tiles; the focus stays on them")
@@ -303,8 +303,8 @@ impl MapTab {
         ui.separator();
 
         let edit_with = |this: &mut MapTab, name: &str, f: &dyn Fn(&[_], usize) -> Vec<_>| {
-            let result = edit_atom(&mut this.doc, atom, name, false, f);
-            this.changed(result)
+            let result = edit_atom(this.doc, atom, name, false, f);
+            edit_error(result)
         };
         if movable {
             let moves = [
@@ -427,16 +427,16 @@ impl MapTab {
         value: i32,
     ) -> Option<String> {
         if response.dragged() {
-            self.quick_drag = true;
+            self.view.quick_drag = true;
         }
         let mut error = None;
         if response.changed() {
             let default = type_default(&env.env, &atom.prefab, var);
             let name = format!("Quick Edit: {label}");
-            let result = edit_atom(&mut self.doc, atom, &name, response.dragged(), |p, i| {
+            let result = edit_atom(self.doc, atom, &name, response.dragged(), |p, i| {
                 set_atom_var(p, i, var, Constant::Float(value as f32), default.as_ref())
             });
-            error = self.changed(result);
+            error = edit_error(result);
         }
         if response.drag_stopped() {
             self.doc.commit();

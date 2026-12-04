@@ -1,4 +1,4 @@
-//! The editor window: menus, panels, map tabs, and loading on background threads.
+//! The editor window: menus, panels, panes of map tabs, and loading on background threads.
 //!
 //! As in StrongDMM, an environment (`.dme`) is opened first and maps are opened in it; opening
 //! another environment closes the maps. Closing a modified map (or the environment, or the app)
@@ -18,11 +18,14 @@ use sleepydmm_core::search::{AtomQuery, Query};
 use sleepydmm_core::tools::{Tool, ToolChoice};
 use sleepydmm_core::var_edit::sanitize_document;
 use sleepydmm_core::view::{AtomFilter, Visibility};
+use sleepydmm_core::workspace::{DocId, ViewId, Workspace};
 
 use crate::env_state::{EnvState, file_name};
 use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
-use crate::map_tab::{EditInput, MapTab, TabOutput, TileAction};
+use crate::map_tab::{
+    EditInput, MapTab, MapView, TabOutput, TileAction, doc_title, edit_error, is_same_file,
+};
 use crate::panel_text::PanelText;
 use crate::replace_base::ReplaceBaseDialog;
 use crate::search_panel::SearchPanel;
@@ -126,17 +129,26 @@ enum TopRight {
     Search,
 }
 
-/// The map size window: for a new map, or for resizing the tab with this id.
+/// A map loading, and the panes to show it in.
+struct MapLoading {
+    loading: Loading<Document>,
+    panes: Vec<usize>,
+}
+
+/// The narrowest a pane of a split view gets, in points.
+const MIN_PANE: f32 = 200.0;
+
+/// The map size window: for a new map, or for resizing this one.
 struct SizeDialog {
-    resize: Option<u64>,
+    resize: Option<DocId>,
     size: [i32; 3],
 }
 
 /// Something that closes maps, waiting for the unsaved-changes dialog.
 #[derive(Debug, Clone, PartialEq)]
 enum CloseAction {
-    /// The tab with this id.
-    Tab(u64),
+    /// A tab.
+    Tab(ViewId),
     All,
     Env,
     /// Load another environment, which closes the maps.
@@ -147,8 +159,8 @@ enum CloseAction {
 /// A close waiting for the user to save or drop the modified maps it would close.
 struct PendingClose {
     action: CloseAction,
-    /// Ids of the modified tabs.
-    tabs: Vec<u64>,
+    /// The modified maps.
+    maps: Vec<DocId>,
 }
 
 /// Benchmark phases: zoomed to fit the whole map, then 1:1.
@@ -176,11 +188,11 @@ impl Bench {
 pub struct SleepyApp {
     env: Option<EnvState>,
     env_loading: Option<Loading<Environment>>,
-    map_loading: Vec<Loading<Document>>,
-    /// Maps asked for while the environment was loading.
-    queued_maps: Vec<PathBuf>,
-    tabs: Vec<MapTab>,
-    active: usize,
+    map_loading: Vec<MapLoading>,
+    /// Maps asked for while the environment was loading, with their panes.
+    queued_maps: Vec<(PathBuf, usize)>,
+    /// The open maps, in panes of tabs.
+    workspace: Workspace<MapView>,
     visibility: Visibility,
     multi_z: bool,
     tree: EnvTree,
@@ -240,8 +252,7 @@ impl SleepyApp {
             env_loading: None,
             map_loading: Vec::new(),
             queued_maps: Vec::new(),
-            tabs: Vec::new(),
-            active: 0,
+            workspace: Workspace::new(),
             visibility: start_visibility(),
             multi_z: settings.multi_z,
             tree: EnvTree::default(),
@@ -279,7 +290,7 @@ impl SleepyApp {
         app.prefabs_text.scale = app.settings.prefabs_text;
         app.vars_text.scale = app.settings.vars_text;
 
-        let mut maps = maps;
+        let mut maps: Vec<(PathBuf, usize)> = maps.into_iter().map(|map| (map, 0)).collect();
         match dme {
             Some(dme) => app.load_env(ctx, &dme),
             None if app.settings.reopen => {
@@ -287,14 +298,20 @@ impl SleepyApp {
                     && last.is_file()
                 {
                     app.load_env(ctx, &last);
-                    let open = app.settings.open_maps.iter().filter(|m| m.is_file());
-                    maps.splice(0..0, open.cloned());
+                    let panes = std::iter::once(&app.settings.open_maps)
+                        .chain(&app.settings.more_panes)
+                        .enumerate();
+                    let open = panes.flat_map(|(pane, maps)| {
+                        let files = maps.iter().filter(|map| map.is_file());
+                        files.map(move |map| (map.clone(), pane))
+                    });
+                    maps.splice(0..0, open);
                 }
             }
             None => {}
         }
-        for map in maps {
-            app.open_map(ctx, &map);
+        for (map, pane) in maps {
+            app.open_map_in(ctx, &map, pane);
         }
         app
     }
@@ -302,11 +319,13 @@ impl SleepyApp {
     /// Copies what is kept elsewhere into the settings, to save them.
     fn sync_settings(&mut self) {
         let settings = &mut self.settings;
-        settings.open_maps = self
-            .tabs
-            .iter()
-            .filter_map(|tab| tab.path().map(Path::to_owned))
-            .collect();
+        let mut panes = self.workspace.panes().iter().map(|pane| {
+            let docs = pane.views().iter().map(|view| view.doc);
+            docs.filter_map(|id| self.workspace.doc(id)?.path().map(Path::to_owned))
+                .collect::<Vec<PathBuf>>()
+        });
+        settings.open_maps = panes.next().unwrap_or_default();
+        settings.more_panes = panes.collect();
         settings.sanitize = self.sanitize;
         settings.multi_z = self.multi_z;
         settings.tree_checkboxes = self.tree.visibility_mode;
@@ -347,26 +366,73 @@ impl SleepyApp {
         self.replace_base = None;
     }
 
+    /// Opens a map in the focused pane.
     fn open_map(&mut self, ctx: &egui::Context, path: &Path) {
-        if let Some(index) = self.tabs.iter().position(|tab| tab.is_same_file(path)) {
-            self.active = index;
+        self.open_map_in(ctx, path, self.workspace.focused());
+    }
+
+    fn open_map_in(&mut self, ctx: &egui::Context, path: &Path, pane: usize) {
+        let open = self
+            .workspace
+            .docs()
+            .find(|(_, doc)| is_same_file(doc, path))
+            .map(|(id, _)| id);
+        if let Some(id) = open {
+            self.end_focused_stroke();
+            self.workspace.show(pane, id, MapView::new);
             return;
         }
-        if self.map_loading.iter().any(|loading| loading.path == path) {
+        if let Some(map) = self.map_loading.iter_mut().find(|m| m.loading.path == path) {
+            if !map.panes.contains(&pane) {
+                map.panes.push(pane);
+            }
             return;
         }
         if self.env.is_none() {
             if self.env_loading.is_some() {
-                self.queued_maps.push(path.to_owned());
+                self.queued_maps.push((path.to_owned(), pane));
             } else {
                 self.errors
                     .push("Open an environment (.dme) before opening a map.".to_owned());
             }
             return;
         }
-        self.map_loading.push(Loading::spawn(ctx, path, |path| {
+        let loading = Loading::spawn(ctx, path, |path| {
             Document::open(path).map_err(|e| e.to_string())
-        }));
+        });
+        self.map_loading.push(MapLoading {
+            loading,
+            panes: vec![pane],
+        });
+    }
+
+    /// Ends the stroke in the focused view, before the focus or its tab goes elsewhere.
+    fn end_focused_stroke(&mut self) {
+        if let Some(tab) = self.workspace.focused_mut() {
+            tab.state.tools.end_stroke(tab.doc);
+        }
+    }
+
+    /// Ends the strokes in every view of a map, before it is changed or saved as a whole.
+    fn end_strokes(&mut self, map: DocId) {
+        for view in self.workspace.views_of(map) {
+            if let Some(tab) = self.workspace.tab_mut(view) {
+                tab.state.tools.end_stroke(tab.doc);
+            }
+        }
+    }
+
+    fn focus_pane(&mut self, pane: usize) {
+        if pane != self.workspace.focused() {
+            self.end_focused_stroke();
+            self.workspace.focus(pane);
+        }
+    }
+
+    /// Split Editor Right.
+    fn split(&mut self) {
+        self.end_focused_stroke();
+        self.workspace.split(MapView::beside);
     }
 
     /// Opens a `.dme` as the environment or a `.dmm` as a map.
@@ -399,29 +465,31 @@ impl SleepyApp {
 
     /// Does `action`, first asking whether to save the modified maps it would close.
     fn request_close(&mut self, ctx: &egui::Context, action: CloseAction) {
-        let tabs: Vec<u64> = self
-            .tabs
-            .iter()
-            .filter(|tab| match &action {
-                CloseAction::Tab(id) => tab.id() == *id,
+        // Closing a tab closes its map only if no other tab shows it.
+        let maps: Vec<DocId> = self
+            .workspace
+            .docs()
+            .filter(|(id, _)| match &action {
+                CloseAction::Tab(view) => self.workspace.views_of(*id) == [*view],
                 _ => true,
             })
-            .filter(|tab| tab.doc.is_modified())
-            .map(MapTab::id)
+            .filter(|(_, doc)| doc.is_modified())
+            .map(|(id, _)| id)
             .collect();
-        if tabs.is_empty() {
+        if maps.is_empty() {
             self.close_now(ctx, action);
         } else {
-            self.pending_close = Some(PendingClose { action, tabs });
+            self.pending_close = Some(PendingClose { action, maps });
         }
     }
 
     fn close_now(&mut self, ctx: &egui::Context, action: CloseAction) {
         match action {
-            CloseAction::Tab(id) => {
-                if let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) {
-                    self.close_tab(index);
+            CloseAction::Tab(view) => {
+                if let Some(tab) = self.workspace.tab_mut(view) {
+                    tab.state.tools.end_stroke(tab.doc);
                 }
+                self.workspace.close(view);
             }
             CloseAction::All => self.close_all(),
             CloseAction::Env => self.close_env(),
@@ -439,10 +507,10 @@ impl SleepyApp {
             return;
         };
         let names: Vec<String> = self
-            .tabs
-            .iter()
-            .filter(|tab| pending.tabs.contains(&tab.id()))
-            .map(|tab| tab.title().trim_end_matches('*').to_owned())
+            .workspace
+            .docs()
+            .filter(|(id, _)| pending.maps.contains(id))
+            .map(|(_, doc)| doc_title(doc).trim_end_matches('*').to_owned())
             .collect();
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
@@ -468,11 +536,8 @@ impl SleepyApp {
         let Some(save) = choice else { return };
         let pending = self.pending_close.take().expect("checked above");
         if save {
-            for id in &pending.tabs {
-                let Some(index) = self.tabs.iter().position(|tab| tab.id() == *id) else {
-                    continue;
-                };
-                if !self.save_tab(index, false) {
+            for &map in &pending.maps {
+                if !self.save_map(map, false) {
                     // Cancelled or failed: close nothing.
                     return;
                 }
@@ -481,13 +546,13 @@ impl SleepyApp {
         self.close_now(ctx, pending.action);
     }
 
-    /// Saves a tab to its file, asking for one if it has none or `ask` is set. Returns false if
+    /// Saves a map to its file, asking for one if it has none or `ask` is set. Returns false if
     /// the user cancelled or saving failed.
-    fn save_tab(&mut self, index: usize, ask: bool) -> bool {
-        let Some(tab) = self.tabs.get_mut(index) else {
+    fn save_map(&mut self, map: DocId, ask: bool) -> bool {
+        let Some(doc) = self.workspace.doc(map) else {
             return false;
         };
-        let path = match tab.path() {
+        let path = match doc.path() {
             Some(path) if !ask => path.to_owned(),
             current => {
                 let mut dialog = rfd::FileDialog::new()
@@ -507,49 +572,57 @@ impl SleepyApp {
                 }
             }
         };
+        self.end_strokes(map);
+        let Some(&view) = self.workspace.views_of(map).first() else {
+            return false;
+        };
+        let Some(tab) = self.workspace.tab_mut(view) else {
+            return false;
+        };
         if self.sanitize
             && let Some(env) = &self.env
+            && let Some(error) = edit_error(sanitize_document(tab.doc, &env.env))
         {
-            tab.tools.end_stroke(&mut tab.doc);
-            let result = sanitize_document(&mut tab.doc, &env.env);
-            if let Some(error) = tab.changed(result) {
-                self.errors.push(error);
-                return false;
-            }
+            self.errors.push(error);
+            return false;
         }
-        match tab.save_as(&path) {
+        match tab.doc.save_as(&path) {
             Ok(()) => {
                 push_recent(&mut self.settings.recent_maps, &path);
                 true
             }
             Err(error) => {
-                self.errors.push(error);
+                self.errors
+                    .push(format!("Saving {}: {error}", path.display()));
                 false
             }
         }
     }
 
+    /// Saves the focused pane's map.
+    fn save_current(&mut self, ask: bool) {
+        if let Some((view, _)) = self.workspace.current() {
+            self.save_map(view.doc, ask);
+        }
+    }
+
     fn save_all(&mut self) {
-        for index in 0..self.tabs.len() {
-            if self.tabs[index].doc.is_modified() && !self.save_tab(index, false) {
+        let modified: Vec<DocId> = self
+            .workspace
+            .docs()
+            .filter(|(_, doc)| doc.is_modified())
+            .map(|(id, _)| id)
+            .collect();
+        for map in modified {
+            if !self.save_map(map, false) {
                 return;
             }
         }
     }
 
-    fn close_tab(&mut self, index: usize) {
-        if index < self.tabs.len() {
-            self.tabs.remove(index);
-            if self.active > index || self.active >= self.tabs.len() {
-                self.active = self.active.saturating_sub(1);
-            }
-        }
-    }
-
     fn close_all(&mut self) {
-        self.tabs.clear();
+        self.workspace.close_all();
         self.map_loading.clear();
-        self.active = 0;
     }
 
     /// Takes in what the loading threads finished.
@@ -571,8 +644,8 @@ impl SleepyApp {
                     let queued = std::mem::take(&mut self.queued_maps);
                     self.close_env();
                     self.env = Some(EnvState::new(env));
-                    for path in queued {
-                        self.open_map(ctx, &path);
+                    for (path, pane) in queued {
+                        self.open_map_in(ctx, &path, pane);
                     }
                 }
                 Err(error) => self.errors.push(error),
@@ -580,11 +653,11 @@ impl SleepyApp {
         }
         let mut index = 0;
         while index < self.map_loading.len() {
-            let Some(result) = self.map_loading[index].poll() else {
+            let Some(result) = self.map_loading[index].loading.poll() else {
                 index += 1;
                 continue;
             };
-            let loading = self.map_loading.remove(index);
+            let MapLoading { loading, panes } = self.map_loading.remove(index);
             match result {
                 Ok(doc) => {
                     println!(
@@ -594,10 +667,18 @@ impl SleepyApp {
                         loading.started.elapsed()
                     );
                     push_recent(&mut self.settings.recent_maps, &loading.path);
-                    self.tabs.push(MapTab::new(doc));
-                    self.active = self.tabs.len() - 1;
+                    self.end_focused_stroke();
+                    let first = panes.first().copied().unwrap_or(0);
+                    let map = self.workspace.open(first, doc, MapView::new);
+                    for &pane in panes.iter().skip(1) {
+                        self.workspace.show(pane, map, MapView::new);
+                    }
                 }
                 Err(error) => self.errors.push(error),
+            }
+            if self.map_loading.is_empty() {
+                // A pane of the last session whose maps all failed to load.
+                self.workspace.drop_empty_panes();
             }
         }
     }
@@ -625,25 +706,28 @@ impl SleepyApp {
             self.request_close(ctx, CloseAction::All);
         }
         if pressed(Modifiers::COMMAND, Key::W)
-            && let Some(tab) = self.tabs.get(self.active)
+            && let Some((view, _)) = self.workspace.current()
         {
-            self.request_close(ctx, CloseAction::Tab(tab.id()));
+            self.request_close(ctx, CloseAction::Tab(view.id));
+        }
+        if pressed(Modifiers::COMMAND, Key::Backslash) {
+            self.split();
         }
         if pressed(ctrl_shift, Key::S) {
             self.save_all();
         }
         if pressed(Modifiers::COMMAND, Key::S) {
-            self.save_tab(self.active, false);
+            self.save_current(false);
         }
         if (pressed(ctrl_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y))
-            && let Some(tab) = self.tabs.get_mut(self.active)
+            && let Some(tab) = self.workspace.focused_mut()
         {
-            tab.redo();
+            MapTab::from(tab).redo();
         }
         if pressed(Modifiers::COMMAND, Key::Z)
-            && let Some(tab) = self.tabs.get_mut(self.active)
+            && let Some(tab) = self.workspace.focused_mut()
         {
-            tab.undo();
+            MapTab::from(tab).undo();
         }
         for (tool, key, _) in TOOL_KEYS {
             if pressed(Modifiers::NONE, key) {
@@ -671,8 +755,16 @@ impl SleepyApp {
             (pressed(Modifiers::NONE, Key::Delete), TileAction::Delete),
             (pressed(Modifiers::COMMAND, Key::D), TileAction::Deselect),
         ];
+        // These act at the mouse, so on the pane under it, which takes the focus.
+        let under_mouse = self.workspace.panes().iter().position(|pane| {
+            pane.shown()
+                .is_some_and(|view| view.state.hovered.is_some())
+        });
         for (on, action) in actions {
             if on {
+                if let Some(pane) = under_mouse {
+                    self.focus_pane(pane);
+                }
                 self.tile_action(ctx, action);
             }
         }
@@ -692,17 +784,17 @@ impl SleepyApp {
         // Shifted first: F3 also matches Shift+F3.
         for (modifiers, step) in [(Modifiers::SHIFT, -1), (Modifiers::NONE, 1)] {
             if pressed(modifiers, Key::F3)
-                && let Some(tab) = self.tabs.get_mut(self.active)
+                && let Some(tab) = self.workspace.focused_mut()
                 && let Some(env) = &self.env
             {
-                self.search.step(tab, &env.env, step);
+                self.search.step(&mut tab.into(), &env.env, step);
             }
         }
     }
 
-    /// Copy, cut, paste, delete or deselect on the active map.
+    /// Copy, cut, paste, delete or deselect in the focused view.
     fn tile_action(&mut self, ctx: &egui::Context, action: TileAction) {
-        let (Some(tab), Some(env)) = (self.tabs.get_mut(self.active), &self.env) else {
+        let (Some(tab), Some(env)) = (self.workspace.focused_mut(), &self.env) else {
             return;
         };
         let edit = EditInput {
@@ -710,8 +802,9 @@ impl SleepyApp {
             multi_z: self.multi_z,
             prefab: self.inspector.selected_prefab.as_ref(),
             clipboard: self.clipboard.as_ref(),
+            focused: true,
         };
-        let output = tab.tile_action(action, None, &edit, env);
+        let output = MapTab::from(tab).tile_action(action, None, &edit, env);
         self.take_output(ctx, output);
     }
 
@@ -722,8 +815,8 @@ impl SleepyApp {
                 self.tree.reveal(env, &atom.prefab.path);
             }
             self.selected_type = Some(atom.prefab.path.clone());
-            if let Some(tab) = self.tabs.get(self.active) {
-                self.inspector.pick(tab.id(), atom);
+            if let Some((view, _)) = self.workspace.current() {
+                self.inspector.pick(view.doc, atom);
             }
         }
         if let Some(copied) = output.copied {
@@ -744,7 +837,7 @@ impl SleepyApp {
     }
 
     fn open_replace_base(&mut self, path: String) {
-        if self.tabs.is_empty() {
+        if self.workspace.current().is_none() {
             self.errors
                 .push("Open a map to replace types on it".to_owned());
         } else {
@@ -756,12 +849,12 @@ impl SleepyApp {
         let Some(dialog) = &mut self.replace_base else {
             return;
         };
-        let (Some(tab), Some(env)) = (self.tabs.get_mut(self.active), &mut self.env) else {
+        let (Some(tab), Some(env)) = (self.workspace.focused_mut(), &mut self.env) else {
             // The last map was closed.
             self.replace_base = None;
             return;
         };
-        let (open, error) = dialog.show(ctx, tab, env);
+        let (open, error) = dialog.show(ctx, &mut tab.into(), env);
         if !open {
             self.replace_base = None;
         }
@@ -800,18 +893,18 @@ impl SleepyApp {
                 }
                 self.recent_menus(ui);
                 ui.separator();
-                let has_tab = !self.tabs.is_empty();
+                let has_tab = self.workspace.current().is_some();
                 if ui
                     .add_enabled(has_tab, egui::Button::new("Save").shortcut_text("Ctrl+S"))
                     .clicked()
                 {
-                    self.save_tab(self.active, false);
+                    self.save_current(false);
                 }
                 if ui
                     .add_enabled(has_tab, egui::Button::new("Save As..."))
                     .clicked()
                 {
-                    self.save_tab(self.active, true);
+                    self.save_current(true);
                 }
                 if ui
                     .add_enabled(
@@ -835,9 +928,9 @@ impl SleepyApp {
                 if ui
                     .add_enabled(has_tab, egui::Button::new("Close").shortcut_text("Ctrl+W"))
                     .clicked()
+                    && let Some((view, _)) = self.workspace.current()
                 {
-                    let id = self.tabs[self.active].id();
-                    self.request_close(&ctx, CloseAction::Tab(id));
+                    self.request_close(&ctx, CloseAction::Tab(view.id));
                 }
                 if ui
                     .add_enabled(
@@ -863,11 +956,10 @@ impl SleepyApp {
                 }
             });
             ui.menu_button("Edit", |ui| {
-                let tab = self.tabs.get_mut(self.active);
-                let (undo, redo) = match &tab {
-                    Some(tab) => (
-                        tab.doc.undo_name().map(str::to_owned),
-                        tab.doc.redo_name().map(str::to_owned),
+                let (undo, redo) = match self.workspace.current() {
+                    Some((_, doc)) => (
+                        doc.undo_name().map(str::to_owned),
+                        doc.redo_name().map(str::to_owned),
                     ),
                     None => (None, None),
                 };
@@ -878,8 +970,9 @@ impl SleepyApp {
                 let undo_button = egui::Button::new(label("Undo", &undo)).shortcut_text("Ctrl+Z");
                 let redo_button =
                     egui::Button::new(label("Redo", &redo)).shortcut_text("Ctrl+Shift+Z");
-                let has_tab = tab.is_some();
-                if let Some(tab) = tab {
+                let has_tab = self.workspace.current().is_some();
+                if let Some(tab) = self.workspace.focused_mut() {
+                    let mut tab = MapTab::from(tab);
                     if ui.add_enabled(undo.is_some(), undo_button).clicked() {
                         tab.undo();
                     }
@@ -916,16 +1009,16 @@ impl SleepyApp {
                 }
             });
             ui.menu_button("Map", |ui| {
-                let tab = self.tabs.get(self.active);
+                let current = self.workspace.current();
                 if ui
-                    .add_enabled(tab.is_some(), egui::Button::new("Resize..."))
+                    .add_enabled(current.is_some(), egui::Button::new("Resize..."))
                     .on_hover_text("Change the map's size")
                     .clicked()
-                    && let Some(tab) = tab
+                    && let Some((view, doc)) = current
                 {
-                    let size = tab.doc.map().size();
+                    let size = doc.map().size();
                     self.size_dialog = Some(SizeDialog {
-                        resize: Some(tab.id()),
+                        resize: Some(view.doc),
                         size: [size.x, size.y, size.z],
                     });
                 }
@@ -943,14 +1036,21 @@ impl SleepyApp {
                     filters::show_all_buttons(ui, &mut self.visibility);
                 });
                 ui.separator();
-                match self.tabs.get_mut(self.active) {
-                    Some(tab) => tab.focus_buttons(ui),
+                match self.workspace.focused_mut() {
+                    Some(tab) => MapTab::from(tab).focus_buttons(ui),
                     None => {
                         ui.add_enabled(false, egui::Button::new("Focus on Selection"));
                         ui.add_enabled(false, egui::Button::new("Clear Focus"));
                     }
                 }
                 ui.separator();
+                let split = egui::Button::new("Split Editor Right").shortcut_text("Ctrl+\\");
+                if ui
+                    .add_enabled(self.workspace.current().is_some(), split)
+                    .clicked()
+                {
+                    self.split();
+                }
                 if ui
                     .add(check_item("Multi-Z Rendering", self.multi_z).shortcut_text("Ctrl+0"))
                     .on_hover_text("Draw the z-levels below the current one, darkened")
@@ -974,9 +1074,9 @@ impl SleepyApp {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(tab) = self.tabs.get(self.active) {
+                if let Some((view, _)) = self.workspace.current() {
                     ui.weak(format!("{:.1} ms", self.frame_ms))
-                        .on_hover_text(format!("{} quads drawn", tab.quads_drawn));
+                        .on_hover_text(format!("{} quads drawn", view.state.quads_drawn));
                 }
                 if let Some(loading) = &self.env_loading {
                     ui.spinner();
@@ -1110,41 +1210,189 @@ impl SleepyApp {
         self.inspector.reset_layout();
     }
 
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+    /// A pane's tabs, and the button that splits the view.
+    fn tab_bar(&mut self, ui: &mut egui::Ui, index: usize) {
+        let focused = index == self.workspace.focused();
+        let split = self.workspace.panes().len() > 1;
+        let mut activate = None;
         let mut close = None;
-        egui::ScrollArea::horizontal()
-            .id_salt("tabs")
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (index, tab) in self.tabs.iter().enumerate() {
-                        let mut label = ui.selectable_label(index == self.active, tab.title());
-                        if let Some(path) = tab.path() {
-                            label = label.on_hover_text(path.display().to_string());
-                        }
-                        if label.clicked() {
-                            self.active = index;
-                        }
-                        if label.middle_clicked()
-                            || ui
-                                .add(egui::Button::new("×").frame(false).small())
-                                .on_hover_text("Close (Ctrl+W)")
-                                .clicked()
-                        {
-                            close = Some(index);
-                        }
-                        ui.separator();
-                    }
-                    for loading in &self.map_loading {
-                        ui.spinner();
-                        ui.weak(file_name(&loading.path));
-                        ui.separator();
-                    }
+        let mut split_clicked = false;
+        let pane = &self.workspace.panes()[index];
+        let shown = pane.shown().map(|view| view.id);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let hover = if split {
+                    "Show this map in the other pane too (Ctrl+\\)"
+                } else {
+                    "Split Editor Right: show this map in a second pane (Ctrl+\\)"
+                };
+                split_clicked = ui
+                    .add_enabled(shown.is_some(), egui::Button::new("Split ⏵"))
+                    .on_hover_text(hover)
+                    .clicked();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("tabs")
+                        .show(ui, |ui| {
+                            for view in pane.views() {
+                                let Some(doc) = self.workspace.doc(view.doc) else {
+                                    continue;
+                                };
+                                let is_shown = Some(view.id) == shown;
+                                let mut text = egui::RichText::new(doc_title(doc));
+                                // With two panes, which one the keyboard goes to.
+                                if split && is_shown {
+                                    text = if focused { text.strong() } else { text.weak() };
+                                }
+                                let mut label = ui.selectable_label(is_shown, text);
+                                if let Some(path) = doc.path() {
+                                    label = label.on_hover_text(path.display().to_string());
+                                }
+                                if label.clicked() {
+                                    activate = Some(view.id);
+                                }
+                                if label.middle_clicked()
+                                    || ui
+                                        .add(egui::Button::new("×").frame(false).small())
+                                        .on_hover_text("Close (Ctrl+W)")
+                                        .clicked()
+                                {
+                                    close = Some(view.id);
+                                }
+                                ui.separator();
+                            }
+                            let last = self.workspace.panes().len() - 1;
+                            for map in &self.map_loading {
+                                if map.panes.iter().any(|&pane| pane.min(last) == index) {
+                                    ui.spinner();
+                                    ui.weak(file_name(&map.loading.path));
+                                    ui.separator();
+                                }
+                            }
+                        });
                 });
             });
-        if let Some(index) = close {
-            let id = self.tabs[index].id();
-            self.request_close(ui.ctx(), CloseAction::Tab(id));
+        });
+        if let Some(view) = activate {
+            self.end_focused_stroke();
+            self.workspace.activate(view);
         }
+        if split_clicked {
+            self.focus_pane(index);
+            self.split();
+        }
+        if let Some(view) = close {
+            self.request_close(ui.ctx(), CloseAction::Tab(view));
+        }
+    }
+
+    /// The toolbar and the panes of maps.
+    fn central(&mut self, ui: &mut egui::Ui) {
+        if self.workspace.is_empty() && self.map_loading.is_empty() {
+            if self.env.is_some() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        "Open a map: File > Open... (Ctrl+O) or Open Available Map (Ctrl+Shift+O).",
+                    );
+                });
+            }
+            return;
+        }
+        if !self.workspace.is_empty() {
+            self.toolbar(ui);
+            ui.separator();
+        }
+        self.prepare_views();
+        if self.workspace.panes().len() == 1 {
+            self.pane(ui, 0);
+            return;
+        }
+        let width = ui.available_width();
+        // The same frame for both, so their tab bars and maps line up.
+        let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 0));
+        egui::Panel::left(("left_pane", self.layout))
+            .frame(frame)
+            .resizable(true)
+            .default_size(width / 2.0)
+            .size_range(MIN_PANE..=(width - MIN_PANE).max(MIN_PANE))
+            .show(ui, |ui| fixed_panel_contents(ui, |ui| self.pane(ui, 0)));
+        egui::CentralPanel::no_frame()
+            .frame(frame)
+            .show(ui, |ui| self.pane(ui, 1));
+    }
+
+    /// Gives the views shown the current tool and the search's filter.
+    fn prepare_views(&mut self) {
+        let tool = self.tool.current();
+        let panes = self.workspace.panes().len();
+        for pane in 0..panes {
+            if let Some(tab) = self.workspace.shown_mut(pane) {
+                MapTab::from(tab).set_tool(tool);
+            }
+        }
+        // The search's filter applies to the map it searched, the focused one, in every view of
+        // it.
+        let mut searched = None;
+        let mut filter = &AtomFilter::Off;
+        if let Some(env) = &self.env
+            && let Some(tab) = self.workspace.focused_mut()
+        {
+            searched = Some(tab.doc_id);
+            filter = self.search.atom_filter(&tab.into(), &env.env);
+        }
+        for pane in 0..panes {
+            if let Some(tab) = self.workspace.shown_mut(pane) {
+                let mut tab = MapTab::from(tab);
+                let own = Some(tab.map) == searched;
+                tab.set_atom_filter(if own { filter } else { &AtomFilter::Off });
+            }
+        }
+    }
+
+    /// One pane: its tabs and the map shown.
+    fn pane(&mut self, ui: &mut egui::Ui, index: usize) {
+        // Closing a pane's last tab removes it, possibly earlier in this frame.
+        if index >= self.workspace.panes().len() {
+            return;
+        }
+        // Any click in a pane focuses it, and then does what it does there.
+        if index != self.workspace.focused()
+            && ui.input(|i| i.pointer.any_pressed())
+            && ui.rect_contains_pointer(ui.max_rect())
+        {
+            self.focus_pane(index);
+            ui.ctx().request_repaint();
+        }
+        ui.push_id(("pane", index), |ui| {
+            self.tab_bar(ui, index);
+            if index >= self.workspace.panes().len() {
+                return;
+            }
+            let focused = index == self.workspace.focused();
+            let line = ui.separator().rect;
+            if focused && self.workspace.panes().len() > 1 {
+                let stroke = egui::Stroke::new(2.0, ui.visuals().selection.bg_fill);
+                ui.painter().hline(line.x_range(), line.center().y, stroke);
+            }
+            let (Some(tab), Some(env)) = (self.workspace.shown_mut(index), &mut self.env) else {
+                ui.centered_and_justified(|ui| ui.label("Open a map to show it here."));
+                return;
+            };
+            let edit = EditInput {
+                visibility: &self.visibility,
+                multi_z: self.multi_z,
+                prefab: self.inspector.selected_prefab.as_ref(),
+                clipboard: self.clipboard.as_ref(),
+                focused,
+            };
+            let output = MapTab::from(tab).show(ui, env, &edit);
+            // A pick is about the map it was made in.
+            if output.picked.is_some() {
+                self.focus_pane(index);
+            }
+            let ctx = ui.ctx().clone();
+            self.take_output(&ctx, output);
+        });
     }
 
     /// The tool buttons and what they place.
@@ -1236,9 +1484,9 @@ impl SleepyApp {
         };
         let resizing = dialog
             .resize
-            .and_then(|id| self.tabs.iter().position(|tab| tab.id() == id));
+            .filter(|&map| self.workspace.doc(map).is_some());
         if dialog.resize.is_some() && resizing.is_none() {
-            // Its tab was closed.
+            // Its map was closed.
             self.size_dialog = None;
             return;
         }
@@ -1265,8 +1513,8 @@ impl SleepyApp {
                     }
                 });
                 let [x, y, z] = dialog.size;
-                if let Some(index) = resizing {
-                    let old = self.tabs[index].doc.map().size();
+                if let Some(doc) = resizing.and_then(|map| self.workspace.doc(map)) {
+                    let old = doc.map().size();
                     if x < old.x || y < old.y || z < old.z {
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
@@ -1300,17 +1548,21 @@ impl SleepyApp {
         let [x, y, z] = dialog.size;
         let size = Coord3::new(x, y, z);
         match resizing {
-            Some(index) => {
-                let tab = &mut self.tabs[index];
-                tab.tools.end_stroke(&mut tab.doc);
-                let result = tab.doc.apply("Resize Map", resize(size, &env.defaults));
-                self.errors.extend(tab.changed(result));
-                tab.set_z(tab.z);
+            Some(map) => {
+                let tx = resize(size, &env.defaults);
+                self.end_strokes(map);
+                if let Some(&view) = self.workspace.views_of(map).first()
+                    && let Some(tab) = self.workspace.tab_mut(view)
+                {
+                    self.errors
+                        .extend(edit_error(tab.doc.apply("Resize Map", tx)));
+                }
             }
             None => match new_map(size, &env.defaults) {
                 Ok(map) => {
-                    self.tabs.push(MapTab::new(Document::new(map)));
-                    self.active = self.tabs.len() - 1;
+                    self.end_focused_stroke();
+                    let pane = self.workspace.focused();
+                    self.workspace.open(pane, Document::new(map), MapView::new);
                 }
                 Err(error) => self.errors.push(format!("New map: {error}")),
             },
@@ -1341,8 +1593,8 @@ impl SleepyApp {
         if let Some(env) = &self.env {
             title = format!("{title} - {}", env.name());
         }
-        if let Some(tab) = self.tabs.get(self.active) {
-            title = format!("{title} - {}", tab.title());
+        if let Some((_, doc)) = self.workspace.current() {
+            title = format!("{title} - {}", doc_title(doc));
         }
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1353,10 +1605,11 @@ impl SleepyApp {
     fn run_bench(&mut self, ctx: &egui::Context, dt: Duration) {
         let Some(bench) = &mut self.bench else { return };
         ctx.request_repaint();
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        let Some(tab) = self.workspace.focused_mut() else {
             return;
         };
-        if tab.building {
+        let mut tab = MapTab::from(tab);
+        if tab.view.building {
             bench.phase_start = None;
             return;
         }
@@ -1375,7 +1628,7 @@ impl SleepyApp {
                 BENCH_PHASES[bench.phase],
                 frames.len(),
                 1000.0 / avg,
-                tab.quads_drawn,
+                tab.view.quads_drawn,
             );
             bench.phase += 1;
             bench.phase_start = None;
@@ -1444,11 +1697,15 @@ impl eframe::App for SleepyApp {
         self.poll_loading(&ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && !self.exit_confirmed
-            && self.tabs.iter().any(|tab| tab.doc.is_modified())
+            && self.workspace.docs().any(|(_, doc)| doc.is_modified())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request_close(&ctx, CloseAction::Exit);
         }
+        // Edits can come after other views of the map were drawn: draw those again.
+        let revisions =
+            |app: &SleepyApp| -> u64 { app.workspace.docs().map(|(_, doc)| doc.revision()).sum() };
+        let before = revisions(self);
         self.shortcuts(&ctx);
         if self.env_loading.is_some() || !self.map_loading.is_empty() {
             // Keep spinners turning.
@@ -1485,7 +1742,8 @@ impl eframe::App for SleepyApp {
                     let Some(env) = &mut self.env else {
                         return None;
                     };
-                    self.inspector.sync(self.tabs.get(self.active));
+                    let current = self.workspace.focused_mut().map(MapTab::from);
+                    self.inspector.sync(current.as_ref());
                     let half = ui.available_height() / 2.0;
                     let mut output = TabOutput::default();
                     egui::Panel::top(("prefabs", self.layout))
@@ -1511,8 +1769,7 @@ impl eframe::App for SleepyApp {
                                         let error = self.inspector.show_prefabs(
                                             ui,
                                             env,
-                                            &mut self.tabs,
-                                            self.active,
+                                            &mut self.workspace,
                                             self.selected_type.as_deref(),
                                             scale,
                                         );
@@ -1523,7 +1780,7 @@ impl eframe::App for SleepyApp {
                                     TopRight::Search => {
                                         output = self.search.show(
                                             ui,
-                                            self.tabs.get_mut(self.active),
+                                            self.workspace.focused_mut().map(MapTab::from).as_mut(),
                                             self.inspector.selected_prefab.as_ref(),
                                             &env.env,
                                             &env.defaults,
@@ -1534,8 +1791,8 @@ impl eframe::App for SleepyApp {
                         });
                     egui::CentralPanel::default_margins().show(ui, |ui| {
                         scaled_panel_contents(ui, &mut self.vars_text, |ui, _| {
-                            let tab = self.tabs.get_mut(self.active);
-                            if let Some(error) = self.inspector.show_vars(ui, env, tab) {
+                            let mut tab = self.workspace.focused_mut().map(MapTab::from);
+                            if let Some(error) = self.inspector.show_vars(ui, env, tab.as_mut()) {
                                 self.errors.push(error);
                             }
                             if let Some(query) = self.inspector.search.take() {
@@ -1550,47 +1807,7 @@ impl eframe::App for SleepyApp {
             self.take_output(&ctx, output);
         }
 
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            if !self.tabs.is_empty() || !self.map_loading.is_empty() {
-                self.tab_bar(ui);
-                ui.separator();
-            }
-            if !self.tabs.is_empty() {
-                self.toolbar(ui);
-                ui.separator();
-            }
-            let active = self.active;
-            let has_env = self.env.is_some();
-            // The search's filter applies to the map it searched: the current one.
-            for (index, tab) in self.tabs.iter_mut().enumerate() {
-                match &self.env {
-                    Some(env) if index == active => {
-                        let filter = self.search.atom_filter(tab, &env.env);
-                        tab.set_atom_filter(filter);
-                    }
-                    _ => tab.set_atom_filter(&AtomFilter::Off),
-                }
-            }
-            match (self.tabs.get_mut(active), &mut self.env) {
-                (Some(tab), Some(env)) => {
-                    tab.set_tool(self.tool.current());
-                    let edit = EditInput {
-                        visibility: &self.visibility,
-                        multi_z: self.multi_z,
-                        prefab: self.inspector.selected_prefab.as_ref(),
-                        clipboard: self.clipboard.as_ref(),
-                    };
-                    let output = tab.show(ui, env, &edit);
-                    self.take_output(&ctx, output);
-                }
-                _ if has_env => {
-                    ui.centered_and_justified(|ui| {
-                        ui.label("Open a map: File > Open... (Ctrl+O) or Open Available Map (Ctrl+Shift+O).");
-                    });
-                }
-                _ => {}
-            }
-        });
+        egui::CentralPanel::default_margins().show(ui, |ui| self.central(ui));
 
         self.available_maps_window(&ctx);
         self.size_window(&ctx);
@@ -1600,5 +1817,8 @@ impl eframe::App for SleepyApp {
         self.about_window(&ctx);
         self.update_title(&ctx);
         self.run_bench(&ctx, dt);
+        if revisions(self) != before {
+            ctx.request_repaint();
+        }
     }
 }
