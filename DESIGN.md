@@ -716,6 +716,8 @@ still no freely dockable views.
 - [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
 - [ ] an easy way to rearrange order of atoms in a tile (so X draws on top of Y)
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
+- [ ] view without any environment loaded (recent envs, recent maps in any env)
+- [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
