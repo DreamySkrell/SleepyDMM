@@ -319,6 +319,11 @@ impl MapTab {
         self.focus_tiles.is_some()
     }
 
+    /// The tiles in focus, if there is a focus.
+    pub fn focused_tiles(&self) -> Option<&Selection> {
+        self.focus_tiles.as_ref().map(|focus| &focus.tiles)
+    }
+
     /// Hides single atoms (the search panel's filter).
     pub fn set_atom_filter(&mut self, filter: &AtomFilter) {
         self.chunks.set_atom_filter(filter);

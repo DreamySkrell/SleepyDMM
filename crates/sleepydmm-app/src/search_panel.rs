@@ -1,6 +1,6 @@
 //! The search panel: finds atoms on the current map by exact type (typed) or by prefab (from the
 //! prefabs and tile menus), and jumps to, picks, deletes or replaces them, one at a time or all at
-//! once. Results can be limited to the selection, and grouped by area (most results first; each
+//! once. Results can be limited to the selection and to the focus, and grouped by area (most results first; each
 //! group can be collapsed). The map can show only what was found (among objs and mobs), or hide
 //! it.
 //!
@@ -20,8 +20,8 @@ use sleepydmm_core::view::AtomFilter;
 
 use crate::map_tab::{MapTab, TabOutput};
 
-/// What the results were found for: the tab and its map revision, and the selection they were
-/// limited to.
+/// What the results were found for: the tab and its map revision, and the tiles they were
+/// limited to (selection, focus, or the tiles in both).
 #[derive(Debug, Clone, PartialEq)]
 struct Found {
     tab: u64,
@@ -58,6 +58,8 @@ pub struct SearchPanel {
     query: Option<Query>,
     /// Only atoms on the selected tiles (when there is a selection).
     limit: bool,
+    /// Only atoms on the tiles in focus (when there is a focus).
+    in_focus: bool,
     found: Option<Found>,
     /// Group the results by area.
     pub by_area: bool,
@@ -119,11 +121,10 @@ impl SearchPanel {
         let Some(query) = &self.query else {
             return;
         };
-        let selection = tab.tools.selection();
         let found = Found {
             tab: tab.id(),
             revision: tab.doc.revision(),
-            within: (self.limit && !selection.is_empty()).then(|| selection.clone()),
+            within: self.within(tab),
             by_area: self.by_area,
         };
         if self.found.as_ref() != Some(&found) {
@@ -168,6 +169,18 @@ impl SearchPanel {
             };
         }
         &self.atom_filter
+    }
+
+    /// The tiles the results are limited to: the selection and/or the focus, as ticked and
+    /// where there is one; `None` for the whole map.
+    fn within(&self, tab: &MapTab) -> Option<Selection> {
+        let selection = tab.tools.selection();
+        let selection = (self.limit && !selection.is_empty()).then_some(selection);
+        let focus = tab.focused_tiles().filter(|_| self.in_focus);
+        match (selection, focus) {
+            (Some(a), Some(b)) => Some(a.intersection(b)),
+            (a, b) => a.or(b).cloned(),
+        }
     }
 
     /// Jumps to the next result (`step` 1) or the previous one (-1), wrapping around, as
@@ -245,6 +258,9 @@ impl SearchPanel {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.limit, "In selection")
                 .on_hover_text("Only atoms on the selected tiles (Select tool)");
+            ui.checkbox(&mut self.in_focus, "In focus").on_hover_text(
+                "Only atoms on the tiles in focus (View > Focus on Selection);                  with In selection, on tiles both selected and in focus",
+            );
             ui.checkbox(&mut self.by_area, "By area")
                 .on_hover_text("Group the results by area, the area with the most first");
             let before = self.found_filter;

@@ -83,6 +83,13 @@ impl Selection {
         self.tiles.extend(other.tiles());
     }
 
+    /// The tiles in both.
+    pub fn intersection(&self, other: &Selection) -> Selection {
+        Selection {
+            tiles: self.tiles.intersection(&other.tiles).copied().collect(),
+        }
+    }
+
     /// Takes `other`'s tiles out.
     pub fn remove(&mut self, other: &Selection) {
         self.tiles.retain(|c| !other.contains(*c));
@@ -358,6 +365,8 @@ mod tests {
         assert_eq!(s.len(), 3);
         s.remove(&Selection::rect(Coord3::new(1, 1, 1), Coord3::new(1, 1, 1)));
         assert_eq!(s.len(), 2);
+        let both = s.intersection(&Selection::rect(Coord3::new(3, 1, 1), Coord3::new(5, 1, 1)));
+        assert_eq!(both.tiles().collect::<Vec<_>>(), [Coord3::new(3, 1, 1)]);
         // Adding on another z-level starts over there.
         s.add(&Selection::rect(Coord3::new(1, 1, 2), Coord3::new(1, 1, 2)));
         assert_eq!(s.tiles().collect::<Vec<_>>(), [Coord3::new(1, 1, 2)]);

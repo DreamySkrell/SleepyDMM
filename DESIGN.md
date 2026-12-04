@@ -287,7 +287,8 @@ are added with the features that use them.
   map, tab or selection changes. Each can be jumped to (the tile flashes), selected (picked into
   instance mode), deleted or replaced with the selected prefab; Delete All and Replace All are one
   undo step (`delete_found`, `replace_found`, several atoms per tile at once). F3 / Shift+F3 step
-  through them. "In selection" limits them to the Select tool's tiles. "By area" groups them by
+  through them. "In selection" limits them to the Select tool's tiles, "In focus" to the tiles in
+  focus (both ticked: tiles both selected and in focus). "By area" groups them by
   the area on their tile (`group_by_area`), the area with the most results first; groups fold,
   and F3 follows the grouped order, unfolding the group it lands in.
 - New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
@@ -565,6 +566,7 @@ a search found. Selecting single atoms (rather than tiles) is left for later; so
 - [x] Filter searched atoms (search panel): show only what was found (other objs and mobs hidden;
   turfs and areas as the type filters say), or hide what was found. Follows the results as they
   are found again
+- [x] Search "In focus": results only on the tiles in focus, like "In selection"
 
 ### Stage X — Unorganized TODO
 - [ ] var edit inputs (combo box with arrows and dir names for dir var, something nice for color var) (right now all is just the same text input box)
