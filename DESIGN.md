@@ -66,7 +66,7 @@ crates/
                    .dmi loading, frame selection, the CPU side of the texture atlas,
                    and the "can every map atom be drawn" check. Loads codebase config.
   sleepydmm-core   Editor state without UI: open maps (Document) with undo/redo, the panes
-                   and views showing them (workspace), the scratchpad, bulk edits by type,
+                   and views showing them (workspace, layout), the scratchpad, bulk edits by type,
                    selection, tools (place/fill/pick/delete...), visibility filters, building
                    the per-tile draw list.
   sleepydmm-cli    Command-line front end for scripting (roundtrip, set-var, replace, diff...).
@@ -272,17 +272,27 @@ are added with the features that use them.
   `Document::changes_since` says what changed since a revision (it remembers the last 256, else
   everything counts as changed), so each view redraws its own copy of the map whichever view or
   panel made the edit; nothing has to tell the views.
-- Panes and views (`workspace`): up to two panes side by side, each with tabs. A tab is a view of
-  an open map; several views can show one map, sharing its `Document` (so its undo history) while
-  each has its own camera, z-level, chunk cache, tool stroke, selection and focus. A map closes
-  with its last view (only then is saving asked about), and a pane with its last tab. Split Editor
-  Right (pane menu, View menu, `Ctrl+\`) opens a new pane with the scratchpad; splitting the
-  scratchpad itself instead shows it twice, the new view starting where the old one looks (so it
-  does if the scratchpad can't be opened, with whatever map is shown). With two panes it shows the
-  current map in the other one. Opening a map puts it in the focused pane. The pane menu, a ⏷
-  after each pane's tabs, lists the maps open elsewhere to show here too, opens others in that pane
-  (Open Available Map, Open, New Map, Open Scratchpad) and splits; further per-pane actions go
-  there.
+- Panes and views (`workspace`, `layout`): panes are arranged by one of six fixed layouts
+  (`PaneLayout`): single, side by side, stacked, one left and two right, two left and one right,
+  and a 2×2 grid. Panes can't be split any further. Each pane has tabs. A tab is a view of an open
+  map; several panes can show one map, sharing its `Document` (so its undo history) while each
+  view has its own camera, z-level, chunk cache, tool stroke, selection and focus. A new view of a
+  map that is already open starts where another view of it looks. A map closes with its last view
+  (only then is saving asked about). The layout alone says how many panes there are: a pane
+  without tabs stays, and offers the same ways to open a map as its menu. Opening a map puts it in
+  the focused pane.
+- Layouts are picked from View > Layout or the pane menu (a ⏷ after each pane's tabs, which also
+  lists the maps open elsewhere to show here too, and opens others in that pane); Ctrl+\ goes
+  between a single pane and the last layout with several. A change closes no map: each pane's tabs
+  go to a new pane so that as few panes as possible merge, and then as near to where they were on
+  screen as possible (`PaneLayout::moves_to`). Merged panes keep one tab per map, the focused
+  pane's view before others. Going from a single pane to several, the scratchpad goes in the
+  first empty one (opened, or its tab moved there), unless it is the only tab; the focus stays.
+- Borders between panes (`Splits`) are one x and one y, as fractions of the space, shared by all
+  layouts. A grid's borders run all the way across, so its columns and rows line up; dragging
+  where they cross moves both. With two panes on one side, the horizontal border is only on that
+  side. Double-clicking a border centres it, as does Window > Reset Layout. Panes are kept at
+  least 200×150 points while there is room.
 - Scratchpad (`scratchpad`): one map per codebase, for common prefabs and trial edits, at
   `scratchpads/<name>.dmm` in the app's data folder (`%APPDATA%\SleepyDMM\data`). A codebase with
   a config is named by it, so all its checkouts share one; any other by its `.dme`'s name and a
@@ -398,7 +408,7 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles. Right click
   on a type: Find on Map (search by type), Find with Subtypes, Replace Base Type, Copy Type, Go to Definition
   (VS Code, `code.cmd -g file:line`, at the first place the code declares the type: `Environment::definition`).
-- **Centre:** a toolbar (tools) over one or two panes, each with its map tabs, the map view,
+- **Centre:** a toolbar (tools) over one to four panes, each with its map tabs, the map view,
   z-level controls, a status bar (hovered coordinates) and a right-click tile menu. Any click in
   a pane focuses it (marked by a line under its tabs) and then does what it does there. The
   focused pane is what the panels, menus and shortcuts act on; copy, cut, paste, delete and
@@ -440,7 +450,8 @@ maps (newest first: 10 environments and 30 maps). Those maps under the environme
 listed by File > Recent Maps (the newest 10) and, all of them, in a collapsible section of the Open
 Available Map window, above the list of all maps; typing a filter there searches all maps and hides
 the section. It also keeps whether to reopen the last session at startup (on by default: the last
-environment and the maps open at exit, pane by pane, when no `--dme` is given), sanitize, multi-z,
+environment and the maps open at exit, pane by pane, when no `--dme` is given), the pane
+layout and where its borders are, sanitize, multi-z,
 tree checkbox mode, search grouping, the variables panel's options, pins and divider, text sizes,
 and the layout salt.
 Every field has a default, so files from other builds still load. Visibility filters are not
@@ -673,10 +684,11 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
 - [x] It copes with types the loaded codebase lacks or has changed (mappers switch branches):
   such atoms are kept with their vars and drawn as placeholders, as on any map. A scratchpad file
   that can't be read at all is reported and never overwritten
-- [x] Split Editor Right opens it in the new pane, and the pane menu (and File menu) has Open
-  Scratchpad
+- [x] Split Editor Right opens it in the new pane (since 8d: leaving the single layout does), and
+  the pane menu (and File menu) has Open Scratchpad
 
 #### Stage 8c — edit in a temporary map
+Postponed (8d was done first): it isn't expected to be a common need.
 - [ ] Take the selected tiles (rectangle, room or area) into a temporary map, whole: hidden atoms
   and areas too
 - [ ] The originals stay on the main map, marked; "bring back" replaces them as one undo step, only
@@ -684,8 +696,12 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
   Cancelling costs nothing
 
 #### Stage 8d — layouts
-- [ ] Other arrangements: up to four panes, stacked and grid layouts, chosen in the pane menu
-- [ ] Maybe: mark and recall (mark spots with number keys, and pan the view back to them)
+Picking a layout replaces Split Editor Right. Panes can't be split any further, and there are
+still no freely dockable views.
+- [x] Six layouts, chosen in the View and pane menus: single, side by side, stacked, one left and
+  two right, two left and one right, 2×2 grid
+- [x] Borders between panes can be dragged
+- [x] Changing layout keeps every map open, moving tabs to the nearest pane
 
 ### Stage X — Unorganized TODO
 - [ ] variables panel visibility improvements (show pins and/or modified at the same time, show pinned vars last that the atom doesn't have)
@@ -703,6 +719,7 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
 - [ ] Map-aware merge conflict resolution on a local branch
 - [ ] Autopipe and autowire (start from Aurora's `rust/bapi/src/misc/autopipe.rs` and `autowire.rs`)
 - [ ] Room generation
+- [ ] Maybe: mark and recall (mark spots with number keys, and pan the view back to them)
 
 ## Open questions
 

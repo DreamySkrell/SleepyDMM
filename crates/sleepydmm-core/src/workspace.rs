@@ -1,16 +1,15 @@
 //! The open maps, and the panes that show them.
 //!
-//! Panes sit side by side, each with its own tabs, as VS Code's editor groups. A tab is a view of
-//! an open map: several views, in one pane or in different ones, can show the same map. They share
-//! its [`Document`], so also its undo history, and each has its own state `V` (camera, selection
-//! and whatever else the UI keeps per view). A map stays open as long as a view shows it.
+//! Panes are arranged by a [`PaneLayout`], each with its own tabs, as VS Code's editor groups. A
+//! tab is a view of an open map: several panes can show the same map. Its views share its
+//! [`Document`], so also its undo history, and each has its own state `V` (camera, selection and
+//! whatever else the UI keeps per view). A map stays open as long as a view shows it. The layout
+//! alone says how many panes there are: a pane without tabs stays.
 //!
 //! One pane is focused: the one the tools, menus and shortcuts act on.
 
 use crate::Document;
-
-/// How many panes there can be.
-pub const MAX_PANES: usize = 2;
+use crate::layout::PaneLayout;
 
 /// An open map; unique for the life of the workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,6 +60,15 @@ impl<V> Pane<V> {
         self.views.push(view);
         self.active = self.views.len() - 1;
     }
+
+    /// Takes a tab out. The same tab stays shown; if it was the one taken, its right neighbour.
+    fn remove(&mut self, index: usize) -> View<V> {
+        let view = self.views.remove(index);
+        if self.active > index || self.active >= self.views.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        view
+    }
 }
 
 /// A view together with the map it shows.
@@ -72,11 +80,12 @@ pub struct Tab<'a, V> {
     pub state: &'a mut V,
 }
 
-/// The open maps and their views. There is always at least one pane, possibly without tabs.
+/// The open maps and their views, in as many panes as the layout has.
 #[derive(Debug)]
 pub struct Workspace<V> {
     /// In the order they were opened.
     docs: Vec<(DocId, Document)>,
+    layout: PaneLayout,
     panes: Vec<Pane<V>>,
     focused: usize,
     next_id: u64,
@@ -92,6 +101,7 @@ impl<V> Workspace<V> {
     pub fn new() -> Workspace<V> {
         Workspace {
             docs: Vec::new(),
+            layout: PaneLayout::Single,
             panes: vec![Pane::new()],
             focused: 0,
             next_id: 0,
@@ -103,7 +113,11 @@ impl<V> Workspace<V> {
         self.docs.is_empty()
     }
 
-    /// The panes, left to right.
+    pub fn layout(&self) -> PaneLayout {
+        self.layout
+    }
+
+    /// The panes, as the layout numbers them.
     pub fn panes(&self) -> &[Pane<V>] {
         &self.panes
     }
@@ -190,8 +204,8 @@ impl<V> Workspace<V> {
         self.next_id
     }
 
-    /// Opens a map in a new tab of `pane`, and focuses it. A pane past the last one is added at
-    /// the right, as far as there may be more.
+    /// Opens a map in a new tab of `pane`, and focuses it. A pane past the last one means the
+    /// last one.
     pub fn open(
         &mut self,
         pane: usize,
@@ -200,32 +214,87 @@ impl<V> Workspace<V> {
     ) -> DocId {
         let id = DocId(self.new_id());
         self.docs.push((id, doc));
-        self.show(pane, id, state);
+        self.show(pane, id, |doc, _| state(doc));
         id
     }
 
     /// Shows an open map in `pane` and focuses it: its tab there if it has one, or else a new one
-    /// with the state `state` makes. `None` if the map isn't open.
+    /// with the state `state` makes, from that of another view of the map if there is one (the
+    /// focused pane's, or else one on show, before others). `None` if the map isn't open.
     pub fn show(
         &mut self,
         pane: usize,
         doc: DocId,
-        state: impl FnOnce(&Document) -> V,
+        state: impl FnOnce(&Document, Option<&V>) -> V,
     ) -> Option<ViewId> {
         self.doc(doc)?;
-        let pane = pane.min(MAX_PANES - 1);
-        while self.panes.len() <= pane {
-            self.panes.push(Pane::new());
-        }
-        self.focused = pane;
+        let pane = pane.min(self.panes.len() - 1);
         if let Some(index) = self.panes[pane].index_of(doc) {
+            self.focused = pane;
             self.panes[pane].active = index;
             return Some(self.panes[pane].views[index].id);
         }
-        let state = state(self.doc(doc)?);
+        let shows = |pane: &&Pane<V>| pane.shown().is_some_and(|view| view.doc == doc);
+        let focused = Some(&self.panes[self.focused]).filter(shows);
+        let from = focused
+            .or_else(|| self.panes.iter().find(shows))
+            .and_then(Pane::shown)
+            .or_else(|| self.views().find(|view| view.doc == doc));
+        let state = state(self.doc(doc)?, from.map(|view| &view.state));
         let id = ViewId(self.new_id());
+        self.focused = pane;
         self.panes[pane].push(View { id, doc, state });
         Some(id)
+    }
+
+    /// Rearranges the panes. Each pane's tabs go where [`PaneLayout::moves_to`] says; where panes
+    /// merge, a map keeps one tab, and the tab on show is the focused pane's if it is among them,
+    /// or else the first of their shown ones. The focus goes with the focused pane's tabs. Returns
+    /// where each old pane went.
+    pub fn set_layout(&mut self, layout: PaneLayout) -> Vec<usize> {
+        let moves = self.layout.moves_to(layout);
+        let old = std::mem::take(&mut self.panes);
+        // The tab to show in each new pane: the focused pane's goes first.
+        let mut shown: Vec<Option<ViewId>> = vec![None; layout.panes()];
+        for pane in std::iter::once(self.focused).chain(0..old.len()) {
+            if let Some(view) = old[pane].shown() {
+                shown[moves[pane]].get_or_insert(view.id);
+            }
+        }
+        self.panes = (0..layout.panes()).map(|_| Pane::new()).collect();
+        for (pane, tabs) in old.into_iter().enumerate() {
+            let target = moves[pane];
+            let into = &mut self.panes[target];
+            for view in tabs.views {
+                match into.index_of(view.doc) {
+                    None => into.views.push(view),
+                    // Of two tabs of a map, the one to be shown stays, or else the first.
+                    Some(index) if shown[target] == Some(view.id) => into.views[index] = view,
+                    Some(_) => {}
+                }
+            }
+        }
+        for (pane, shown) in self.panes.iter_mut().zip(shown) {
+            let index = shown.and_then(|id| pane.views.iter().position(|view| view.id == id));
+            pane.active = index.unwrap_or(0);
+        }
+        self.focused = moves[self.focused];
+        self.layout = layout;
+        moves
+    }
+
+    /// Moves a tab to another pane and shows it there; the focus stays. Does nothing if that pane
+    /// already has a tab of the map, or isn't there.
+    pub fn move_view(&mut self, id: ViewId, to: usize) {
+        let Some((pane, index)) = self.place(id) else {
+            return;
+        };
+        let doc = self.panes[pane].views[index].doc;
+        if to >= self.panes.len() || self.panes[to].index_of(doc).is_some() {
+            return;
+        }
+        let view = self.panes[pane].remove(index);
+        self.panes[to].push(view);
     }
 
     /// Shows a tab in its pane and focuses it.
@@ -236,32 +305,6 @@ impl<V> Workspace<V> {
         }
     }
 
-    /// Split Editor Right: shows the focused tab's map to the right of it, in a new pane, and
-    /// focuses that. With as many panes as there may be, the next pane (wrapping around) shows it
-    /// instead. `state` makes a new view's state from the one it comes from. `None` if the focused
-    /// pane has no tab.
-    pub fn split(&mut self, state: impl FnOnce(&Document, &V) -> V) -> Option<ViewId> {
-        let from = self.panes[self.focused].shown()?;
-        let (from, doc) = (from.id, from.doc);
-        let target = if self.panes.len() < MAX_PANES {
-            self.panes.insert(self.focused + 1, Pane::new());
-            self.focused + 1
-        } else {
-            (self.focused + 1) % self.panes.len()
-        };
-        if let Some(index) = self.panes[target].index_of(doc) {
-            self.panes[target].active = index;
-            self.focused = target;
-            return Some(self.panes[target].views[index].id);
-        }
-        let (pane, index) = self.place(from)?;
-        let state = state(self.doc(doc)?, &self.panes[pane].views[index].state);
-        let id = ViewId(self.new_id());
-        self.panes[target].push(View { id, doc, state });
-        self.focused = target;
-        Some(id)
-    }
-
     /// True if closing the view would close its map.
     pub fn is_last_view(&self, id: ViewId) -> bool {
         self.views()
@@ -269,43 +312,21 @@ impl<V> Workspace<V> {
             .is_some_and(|view| self.views_of(view.doc).len() == 1)
     }
 
-    /// Closes a tab, and its map if no other view shows it. A pane left without tabs goes too,
-    /// unless it is the only one.
+    /// Closes a tab, and its map if no other view shows it.
     pub fn close(&mut self, id: ViewId) {
         let Some((pane, index)) = self.place(id) else {
             return;
         };
-        let tabs = &mut self.panes[pane];
-        let doc = tabs.views.remove(index).doc;
-        // The same tab stays shown; if it was the one closed, its right neighbour.
-        if tabs.active > index || tabs.active >= tabs.views.len() {
-            tabs.active = tabs.active.saturating_sub(1);
-        }
+        let doc = self.panes[pane].remove(index).doc;
         if self.views_of(doc).is_empty() {
             self.docs.retain(|(own, _)| *own != doc);
         }
-        self.drop_empty_panes();
     }
 
-    /// Removes panes without tabs, keeping at least one.
-    pub fn drop_empty_panes(&mut self) {
-        let mut index = 0;
-        while index < self.panes.len() && self.panes.len() > 1 {
-            if self.panes[index].views.is_empty() {
-                self.panes.remove(index);
-                if self.focused > index || self.focused >= self.panes.len() {
-                    self.focused = self.focused.saturating_sub(1);
-                }
-            } else {
-                index += 1;
-            }
-        }
-    }
-
-    /// Closes every map, leaving one empty pane.
+    /// Closes every map, leaving the layout's panes empty.
     pub fn close_all(&mut self) {
         self.docs.clear();
-        self.panes = vec![Pane::new()];
+        self.panes = (0..self.layout.panes()).map(|_| Pane::new()).collect();
         self.focused = 0;
     }
 }
@@ -354,6 +375,27 @@ mod tests {
         workspace.views().find(|v| v.state == name).unwrap().id
     }
 
+    /// An empty workspace in a layout.
+    fn arranged(layout: PaneLayout) -> Workspace<&'static str> {
+        let mut ws = Workspace::new();
+        ws.set_layout(layout);
+        ws
+    }
+
+    /// Shows an open map in a pane under a new name, expecting its state to come from `from`.
+    fn show(
+        ws: &mut Workspace<&'static str>,
+        pane: usize,
+        doc: DocId,
+        name: &'static str,
+        from: &str,
+    ) {
+        ws.show(pane, doc, |_, other| {
+            assert_eq!(other.copied(), Some(from));
+            name
+        });
+    }
+
     #[test]
     fn opening_adds_tabs_to_a_pane() {
         let mut ws = Workspace::new();
@@ -363,14 +405,17 @@ mod tests {
         ws.open(0, doc(), named("b"));
         assert_eq!(layout(&ws), [">a b*"]);
         // Showing a map that has a tab there activates it, without a new state.
-        ws.show(0, a, named("unused"));
+        ws.show(0, a, |_, _| "unused");
         assert_eq!(layout(&ws), [">a* b"]);
         assert_eq!(ws.docs().count(), 2);
+        // A pane past the last one means the last one.
+        ws.open(7, doc(), named("c"));
+        assert_eq!(layout(&ws), [">a b c*"]);
     }
 
     #[test]
     fn a_pane_can_list_the_maps_it_lacks() {
-        let mut ws = Workspace::new();
+        let mut ws = arranged(PaneLayout::SideBySide);
         let a = ws.open(0, doc(), named("a"));
         let b = ws.open(0, doc(), named("b"));
         let c = ws.open(1, doc(), named("c"));
@@ -379,40 +424,34 @@ mod tests {
         };
         assert_eq!(lacks(&ws, 0), [c]);
         assert_eq!(lacks(&ws, 1), [a, b]);
-        ws.show(1, a, named("a2"));
+        show(&mut ws, 1, a, "a2", "a");
         assert_eq!(lacks(&ws, 1), [b]);
-        // A pane that isn't there yet has none of them.
+        // A pane that isn't there has none of them.
         assert_eq!(lacks(&ws, 5), [a, b, c]);
     }
 
     #[test]
-    fn split_shows_the_same_map_to_the_right() {
-        let mut ws = Workspace::new();
-        assert_eq!(ws.split(|_, _: &&str| "none"), None);
-        let a = ws.open(0, doc(), named("a"));
-        let copy = ws.split(|_, from| {
-            assert_eq!(*from, "a");
-            "a2"
-        });
-        assert_eq!(layout(&ws), ["a*", ">a2*"]);
-        assert_eq!(ws.views_of(a).len(), 2);
-        assert_eq!(ws.docs().count(), 1);
-        assert_eq!(ws.tab_mut(copy.unwrap()).unwrap().doc_id, a);
-        // No third pane: splitting from the right shows the map on the left.
-        ws.open(1, doc(), named("b"));
-        ws.split(|_, _| "b2");
-        assert_eq!(layout(&ws), [">a b2*", "a2 b*"]);
-        // A map already there is only activated.
-        ws.activate(view_named(&ws, "a2"));
-        ws.split(|_, _| "unused");
-        assert_eq!(layout(&ws), [">a* b2", "a2* b"]);
+    fn a_new_view_starts_from_the_one_most_in_sight() {
+        let mut ws = arranged(PaneLayout::Grid);
+        let a = ws.open(0, doc(), named("hidden"));
+        ws.open(0, doc(), named("b"));
+        show(&mut ws, 1, a, "right", "hidden");
+        show(&mut ws, 2, a, "low", "right");
+        // The focused pane's, over an earlier pane's.
+        ws.focus(2);
+        show(&mut ws, 3, a, "last", "low");
+        // One on show, over one behind another tab.
+        ws.focus(0);
+        ws.close(view_named(&ws, "right"));
+        ws.close(view_named(&ws, "low"));
+        show(&mut ws, 1, a, "again", "last");
     }
 
     #[test]
     fn views_of_a_map_share_its_document() {
-        let mut ws = Workspace::new();
-        ws.open(0, doc(), named("a"));
-        ws.split(|_, _| "a2");
+        let mut ws = arranged(PaneLayout::SideBySide);
+        let a = ws.open(0, doc(), named("a"));
+        show(&mut ws, 1, a, "a2", "a");
         let coord = Coord3::new(1, 1, 1);
         let mut tx = Transaction::new();
         tx.set_tile(coord, vec![Prefab::from_path("/turf/wall")]);
@@ -423,26 +462,26 @@ mod tests {
     }
 
     #[test]
-    fn a_map_closes_with_its_last_view() {
-        let mut ws = Workspace::new();
+    fn a_map_closes_with_its_last_view_and_panes_stay() {
+        let mut ws = arranged(PaneLayout::SideBySide);
         let a = ws.open(0, doc(), named("a"));
-        ws.split(|_, _| "a2");
+        show(&mut ws, 1, a, "a2", "a");
+        ws.focus(0);
         let first = view_named(&ws, "a");
         assert!(!ws.is_last_view(first));
         ws.close(first);
-        // The emptied pane is gone, the map isn't.
-        assert_eq!(layout(&ws), [">a2*"]);
+        assert_eq!(layout(&ws), [">", "a2*"]);
         assert!(ws.doc(a).is_some());
         let last = view_named(&ws, "a2");
         assert!(ws.is_last_view(last));
         ws.close(last);
-        assert_eq!(layout(&ws), [">"]);
+        assert_eq!(layout(&ws), [">", ""]);
         assert!(ws.is_empty());
     }
 
     #[test]
-    fn closing_keeps_the_shown_tab_and_focus() {
-        let mut ws = Workspace::new();
+    fn closing_keeps_the_shown_tab() {
+        let mut ws = arranged(PaneLayout::SideBySide);
         for name in ["a", "b", "c"] {
             ws.open(0, doc(), named(name));
         }
@@ -452,23 +491,63 @@ mod tests {
         assert_eq!(layout(&ws), [">b* c", "d*"]);
         ws.close(view_named(&ws, "b"));
         assert_eq!(layout(&ws), [">c*", "d*"]);
-        // Closing the other pane's only tab keeps the focus on the same pane.
         ws.focus(1);
-        ws.close(view_named(&ws, "c"));
-        assert_eq!(layout(&ws), [">d*"]);
         ws.close_all();
-        assert_eq!(layout(&ws), [">"]);
+        assert_eq!(layout(&ws), [">", ""]);
+        assert_eq!(ws.layout(), PaneLayout::SideBySide);
     }
 
     #[test]
-    fn a_later_pane_can_be_filled_first() {
-        let mut ws = Workspace::new();
-        ws.open(1, doc(), named("right"));
-        assert_eq!(layout(&ws), ["", ">right*"]);
-        // Panes past the maximum go in the last one.
-        ws.open(7, doc(), named("more"));
-        assert_eq!(layout(&ws), ["", ">right more*"]);
-        ws.drop_empty_panes();
-        assert_eq!(layout(&ws), [">right more*"]);
+    fn a_new_layout_keeps_every_map() {
+        let mut ws = arranged(PaneLayout::Grid);
+        for (pane, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            ws.open(pane, doc(), named(name));
+        }
+        ws.focus(2);
+        let moves = ws.set_layout(PaneLayout::SideBySide);
+        assert_eq!(moves, [0, 1, 0, 1]);
+        // The focused pane's tab stays on show, and focused.
+        assert_eq!(layout(&ws), [">a c*", "b* d"]);
+        ws.set_layout(PaneLayout::Single);
+        assert_eq!(layout(&ws), [">a c* b d"]);
+        ws.set_layout(PaneLayout::TwoAndOne);
+        assert_eq!(layout(&ws), ["", "", ">a c* b d"]);
+        assert_eq!(ws.docs().count(), 4);
+    }
+
+    #[test]
+    fn merged_panes_keep_one_tab_of_a_map() {
+        let two_tabs_and_a_copy = || {
+            let mut ws = arranged(PaneLayout::SideBySide);
+            let a = ws.open(0, doc(), named("a"));
+            ws.open(0, doc(), named("b"));
+            show(&mut ws, 1, a, "a2", "a");
+            (ws, a)
+        };
+        // The focused view of the map is the one kept.
+        let (mut ws, a) = two_tabs_and_a_copy();
+        ws.set_layout(PaneLayout::Single);
+        assert_eq!(layout(&ws), [">a2* b"]);
+        assert_eq!(ws.views_of(a).len(), 1);
+        // With another tab on show in the focused pane, the first view stays.
+        let (mut ws, _) = two_tabs_and_a_copy();
+        ws.activate(view_named(&ws, "b"));
+        ws.set_layout(PaneLayout::Single);
+        assert_eq!(layout(&ws), [">a b*"]);
+    }
+
+    #[test]
+    fn a_tab_can_move_to_another_pane() {
+        let mut ws = arranged(PaneLayout::SideBySide);
+        let a = ws.open(0, doc(), named("a"));
+        ws.open(0, doc(), named("b"));
+        ws.focus(0);
+        ws.move_view(view_named(&ws, "b"), 1);
+        assert_eq!(layout(&ws), [">a*", "b*"]);
+        // Not to a pane that isn't there, or one that has the map.
+        ws.move_view(view_named(&ws, "b"), 2);
+        show(&mut ws, 1, a, "a2", "a");
+        ws.move_view(view_named(&ws, "a"), 1);
+        assert_eq!(layout(&ws), ["a*", ">b a2*"]);
     }
 }

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sleepydmm_core::layout::PaneLayout;
 
 /// How many recent environments are kept.
 pub const RECENT_ENVS: usize = 10;
@@ -24,10 +25,14 @@ pub struct Settings {
     pub recent_maps: Vec<PathBuf>,
     /// At startup (without `--dme`), load the last environment and the maps open at exit.
     pub reopen: bool,
-    /// Maps open at exit in the first (left) pane, in tab order.
+    /// Maps open at exit in the first pane, in tab order.
     pub open_maps: Vec<PathBuf>,
     /// Those of each further pane.
     pub more_panes: Vec<Vec<PathBuf>>,
+    /// How the panes are arranged (`PaneLayout::id`); empty in files from before layouts.
+    pub pane_layout: String,
+    /// Where the borders between panes are, as fractions of the width and the height.
+    pub pane_split: (f32, f32),
     pub sanitize: bool,
     pub multi_z: bool,
     /// The environment tree shows visibility checkboxes.
@@ -52,6 +57,8 @@ impl Default for Settings {
             reopen: true,
             open_maps: Vec::new(),
             more_panes: Vec::new(),
+            pane_layout: String::new(),
+            pane_split: (0.5, 0.5),
             sanitize: true,
             multi_z: true,
             tree_checkboxes: false,
@@ -68,6 +75,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The saved arrangement of panes. Files from before there was a choice had two side by side
+    /// if they had maps in a second pane.
+    pub fn saved_layout(&self) -> PaneLayout {
+        PaneLayout::from_id(&self.pane_layout).unwrap_or_else(|| {
+            if self.more_panes.iter().any(|maps| !maps.is_empty()) {
+                PaneLayout::SideBySide
+            } else {
+                PaneLayout::Single
+            }
+        })
+    }
+
     /// The recent maps under an environment's folder, newest first.
     pub fn recent_maps_under<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
         self.recent_maps
@@ -143,6 +162,18 @@ mod tests {
         assert_eq!(
             found,
             [Path::new("D:/one/b.dmm"), Path::new("D:/one/maps/a.dmm")]
+        );
+    }
+
+    #[test]
+    fn a_saved_layout_comes_back() {
+        let layout = |text: &str| ron::from_str::<Settings>(text).unwrap().saved_layout();
+        assert_eq!(layout("()"), PaneLayout::Single);
+        assert_eq!(layout(r#"(pane_layout: "grid")"#), PaneLayout::Grid);
+        // From before layouts: two panes were side by side.
+        assert_eq!(
+            layout(r#"(more_panes: [["a.dmm"]])"#),
+            PaneLayout::SideBySide
         );
     }
 

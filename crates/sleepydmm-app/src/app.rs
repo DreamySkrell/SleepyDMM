@@ -12,6 +12,7 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::Environment;
+use sleepydmm_core::layout::{Axis, PaneLayout, Splits};
 use sleepydmm_core::map::{Coord3, MapError, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
 use sleepydmm_core::scratchpad::{self, Autosave, Due};
@@ -143,7 +144,7 @@ enum PaneAction {
     Open,
     New,
     Scratchpad,
-    Split,
+    Layout(PaneLayout),
     /// A map open in another pane.
     Show(DocId),
 }
@@ -162,8 +163,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
     canonical(a) == canonical(b)
 }
 
-/// The narrowest a pane of a split view gets, in points.
-const MIN_PANE: f32 = 200.0;
+/// The smallest a pane gets when there are several, in points.
+const MIN_PANE: egui::Vec2 = egui::vec2(200.0, 150.0);
+/// The space between panes, where their border is dragged.
+const PANE_GAP: f32 = 8.0;
 
 /// The map size window: for a new map, or for resizing this one.
 struct SizeDialog {
@@ -220,6 +223,10 @@ pub struct SleepyApp {
     queued_maps: Vec<(PathBuf, usize)>,
     /// The open maps, in panes of tabs.
     workspace: Workspace<MapView>,
+    /// Where the borders between panes are.
+    splits: Splits,
+    /// The layout Ctrl+\ goes to from a single pane: the last one with several.
+    several: PaneLayout,
     /// The user's app data folder, if there is one.
     data_dir: Option<PathBuf>,
     /// The environment's scratchpad file. An open map with this path is the scratchpad: it saves
@@ -286,6 +293,11 @@ impl SleepyApp {
             map_loading: Vec::new(),
             queued_maps: Vec::new(),
             workspace: Workspace::new(),
+            splits: Splits {
+                x: settings.pane_split.0,
+                y: settings.pane_split.1,
+            },
+            several: PaneLayout::SideBySide,
             data_dir: eframe::storage_dir(crate::APP_NAME),
             scratchpad: None,
             autosave: Autosave::default(),
@@ -325,6 +337,8 @@ impl SleepyApp {
         app.filters_text.scale = app.settings.filters_text;
         app.prefabs_text.scale = app.settings.prefabs_text;
         app.vars_text.scale = app.settings.vars_text;
+        // No maps are open yet, so there is nothing to move.
+        app.set_layout(app.settings.saved_layout());
 
         let mut maps: Vec<(PathBuf, usize)> = maps.into_iter().map(|map| (map, 0)).collect();
         match dme {
@@ -362,6 +376,8 @@ impl SleepyApp {
         });
         settings.open_maps = panes.next().unwrap_or_default();
         settings.more_panes = panes.collect();
+        settings.pane_layout = self.workspace.layout().id().to_owned();
+        settings.pane_split = (self.splits.x, self.splits.y);
         settings.sanitize = self.sanitize;
         settings.multi_z = self.multi_z;
         settings.tree_checkboxes = self.tree.visibility_mode;
@@ -419,8 +435,7 @@ impl SleepyApp {
             .find(|(_, doc)| is_same_file(doc, path))
             .map(|(id, _)| id);
         if let Some(id) = open {
-            self.end_focused_stroke();
-            self.workspace.show(pane, id, MapView::new);
+            self.show_map(pane, id);
             return;
         }
         if let Some(map) = self.map_loading.iter_mut().find(|m| m.loading.path == path) {
@@ -472,19 +487,73 @@ impl SleepyApp {
         }
     }
 
-    /// Split Editor Right: a new pane opens with the scratchpad. When the scratchpad is what's
-    /// split (or can't be opened), or there are two panes already, the current map is shown in the
-    /// other pane instead.
-    fn split(&mut self) {
+    /// Shows an open map in `pane`. A new view of it starts where another one is looking.
+    fn show_map(&mut self, pane: usize, map: DocId) {
         self.end_focused_stroke();
-        if self.workspace.panes().len() == 1
-            && let Some((view, _)) = self.workspace.current()
-            && Some(view.doc) != self.scratchpad_map()
-            && self.open_scratchpad_in(1)
-        {
+        self.workspace.show(pane, map, |doc, from| match from {
+            Some(from) => MapView::beside(doc, from),
+            None => MapView::new(doc),
+        });
+    }
+
+    /// Rearranges the panes. Going from one pane to several, the scratchpad goes in the first of
+    /// the new ones, unless it is all there is to see.
+    fn set_layout(&mut self, layout: PaneLayout) {
+        let old = self.workspace.layout();
+        if layout == old {
             return;
         }
-        self.workspace.split(MapView::beside);
+        self.end_focused_stroke();
+        let moves = self.workspace.set_layout(layout);
+        // Maps on their way go where their panes went.
+        let moved = |pane: &mut usize| *pane = moves[(*pane).min(moves.len() - 1)];
+        for map in &mut self.map_loading {
+            map.panes.iter_mut().for_each(moved);
+            map.panes.sort_unstable();
+            map.panes.dedup();
+        }
+        for (_, pane) in &mut self.queued_maps {
+            moved(pane);
+        }
+        if layout != PaneLayout::Single {
+            self.several = layout;
+        }
+        if old == PaneLayout::Single && !self.workspace.is_empty() {
+            self.scratchpad_to_new_pane();
+        }
+    }
+
+    /// Between a single pane and the last layout with several.
+    fn toggle_layout(&mut self) {
+        let single = self.workspace.layout() == PaneLayout::Single;
+        self.set_layout(if single {
+            self.several
+        } else {
+            PaneLayout::Single
+        });
+    }
+
+    /// Opens the scratchpad in the first empty pane, or moves its tab there, if that leaves the
+    /// pane it is in with something to show. The focus stays.
+    fn scratchpad_to_new_pane(&mut self) {
+        let mut panes = self.workspace.panes().iter();
+        let Some(empty) = panes.position(|pane| pane.views().is_empty()) else {
+            return;
+        };
+        let focused = self.workspace.focused();
+        let Some(map) = self.scratchpad_map() else {
+            self.open_scratchpad_in(empty);
+            self.focus_pane(focused);
+            return;
+        };
+        let tab = self.workspace.panes().iter().find_map(|pane| {
+            let tab = pane.views().iter().find(|view| view.doc == map)?;
+            (pane.views().len() > 1).then_some(tab.id)
+        });
+        if let Some(tab) = tab {
+            self.end_focused_stroke();
+            self.workspace.move_view(tab, empty);
+        }
     }
 
     /// The scratchpad, if it is open.
@@ -512,8 +581,7 @@ impl SleepyApp {
             return false;
         };
         if let Some(map) = self.scratchpad_map() {
-            self.end_focused_stroke();
-            self.workspace.show(pane, map, MapView::new);
+            self.show_map(pane, map);
         } else if let Some(map) = self.map_loading.iter_mut().find(|m| m.loading.path == path) {
             if !map.panes.contains(&pane) {
                 map.panes.push(pane);
@@ -850,14 +918,10 @@ impl SleepyApp {
                     let first = panes.first().copied().unwrap_or(0);
                     let map = self.workspace.open(first, doc, MapView::new);
                     for &pane in panes.iter().skip(1) {
-                        self.workspace.show(pane, map, MapView::new);
+                        self.show_map(pane, map);
                     }
                 }
                 Err(error) => self.errors.push(error),
-            }
-            if self.map_loading.is_empty() {
-                // A pane of the last session whose maps all failed to load.
-                self.workspace.drop_empty_panes();
             }
         }
     }
@@ -890,7 +954,7 @@ impl SleepyApp {
             self.request_close(ctx, CloseAction::Tab(view.id));
         }
         if pressed(Modifiers::COMMAND, Key::Backslash) {
-            self.split();
+            self.toggle_layout();
         }
         if pressed(ctrl_shift, Key::S) {
             self.save_all();
@@ -1227,12 +1291,8 @@ impl SleepyApp {
                     }
                 }
                 ui.separator();
-                let split = egui::Button::new("Split Editor Right").shortcut_text("Ctrl+\\");
-                if ui
-                    .add_enabled(self.workspace.current().is_some(), split)
-                    .clicked()
-                {
-                    self.split();
+                if let Some(layout) = layout_menu(ui, self.workspace.layout()) {
+                    self.set_layout(layout);
                 }
                 if ui
                     .add(check_item("Multi-Z Rendering", self.multi_z).shortcut_text("Ctrl+0"))
@@ -1390,13 +1450,14 @@ impl SleepyApp {
         self.prefabs_text.reset();
         self.vars_text.reset();
         self.inspector.reset_layout();
+        self.splits = Splits::default();
     }
 
     /// A pane's tabs, and the menu beside them.
     fn tab_bar(&mut self, ui: &mut egui::Ui, index: usize) {
         let focused = index == self.workspace.focused();
         let split = self.workspace.panes().len() > 1;
-        let has_env = self.env.is_some();
+        let layout = self.workspace.layout();
         let mut activate = None;
         let mut close = None;
         let mut chosen = None;
@@ -1417,7 +1478,7 @@ impl SleepyApp {
                             };
                             let is_shown = Some(view.id) == shown;
                             let mut text = egui::RichText::new(self.map_title(doc));
-                            // With two panes, which one the keyboard goes to.
+                            // With several panes, which one the keyboard goes to.
                             if split && is_shown {
                                 text = if focused { text.strong() } else { text.weak() };
                             }
@@ -1442,9 +1503,8 @@ impl SleepyApp {
                             }
                             ui.separator();
                         }
-                        let last = self.workspace.panes().len() - 1;
                         for map in &self.map_loading {
-                            if map.panes.iter().any(|&pane| pane.min(last) == index) {
+                            if map.panes.contains(&index) {
                                 ui.spinner();
                                 if self.scratchpad.as_ref() == Some(&map.loading.path) {
                                     ui.weak("Scratchpad");
@@ -1457,82 +1517,82 @@ impl SleepyApp {
                     });
                 });
             ui.menu_button("⏷", |ui| {
-                // The maps open elsewhere, to have here too. The scratchpad has its own item.
-                let others: Vec<(DocId, &Document)> = self
-                    .workspace
-                    .docs_not_in(index)
-                    .filter(|(_, doc)| !self.is_scratchpad(doc))
-                    .collect();
-                if !others.is_empty() {
-                    ui.weak("Open maps");
-                    for (map, doc) in others {
-                        let mut item = ui.button(self.map_title(doc));
-                        if let Some(path) = doc.path() {
-                            item = item.on_hover_text(path.display().to_string());
-                        }
-                        if item.clicked() {
-                            chosen = Some(PaneAction::Show(map));
-                        }
-                    }
-                    ui.separator();
-                }
-                let items = [
-                    (
-                        "Open Available Map...",
-                        "Ctrl+Shift+O",
-                        PaneAction::Available,
-                        has_env,
-                    ),
-                    ("Open...", "Ctrl+O", PaneAction::Open, true),
-                    ("New Map...", "", PaneAction::New, has_env),
-                    ("Open Scratchpad", "", PaneAction::Scratchpad, has_env),
-                    (
-                        if split {
-                            "Show in Other Pane"
-                        } else {
-                            "Split Editor Right"
-                        },
-                        "Ctrl+\\",
-                        PaneAction::Split,
-                        shown.is_some(),
-                    ),
-                ];
-                for (label, shortcut, action, enabled) in items {
-                    if matches!(action, PaneAction::Split) {
-                        ui.separator();
-                    }
-                    let item = egui::Button::new(label).shortcut_text(shortcut);
-                    if ui.add_enabled(enabled, item).clicked() {
-                        chosen = Some(action);
-                    }
+                chosen = self.pane_items(ui, index);
+                ui.separator();
+                if let Some(layout) = layout_menu(ui, layout) {
+                    chosen = Some(PaneAction::Layout(layout));
                 }
             })
             .response
-            .on_hover_text("Open a map in this pane, or split the view");
+            .on_hover_text("Open a map in this pane, or change the layout");
         });
         if let Some(view) = activate {
             self.end_focused_stroke();
             self.workspace.activate(view);
         }
         if let Some(action) = chosen {
-            // The menu belongs to this pane.
-            self.focus_pane(index);
-            match action {
-                PaneAction::Available => self.available = Some(String::new()),
-                PaneAction::Open => self.open_dialog(ui.ctx()),
-                PaneAction::New => self.new_map_dialog(),
-                PaneAction::Scratchpad => {
-                    self.open_scratchpad_in(index);
-                }
-                PaneAction::Split => self.split(),
-                PaneAction::Show(map) => {
-                    self.end_focused_stroke();
-                    self.workspace.show(index, map, MapView::new);
-                }
-            }
+            self.pane_action(ui.ctx(), index, action);
         }
         if let Some(view) = close {
             self.request_close(ui.ctx(), CloseAction::Tab(view));
+        }
+    }
+
+    /// What can be opened in a pane: the maps open elsewhere, and ways to open others.
+    fn pane_items(&self, ui: &mut egui::Ui, index: usize) -> Option<PaneAction> {
+        let has_env = self.env.is_some();
+        let mut chosen = None;
+        // The scratchpad has its own item.
+        let others: Vec<(DocId, &Document)> = self
+            .workspace
+            .docs_not_in(index)
+            .filter(|(_, doc)| !self.is_scratchpad(doc))
+            .collect();
+        if !others.is_empty() {
+            ui.weak("Open maps");
+            for (map, doc) in others {
+                let mut item = ui.button(self.map_title(doc));
+                if let Some(path) = doc.path() {
+                    item = item.on_hover_text(path.display().to_string());
+                }
+                if item.clicked() {
+                    chosen = Some(PaneAction::Show(map));
+                }
+            }
+            ui.separator();
+        }
+        let items = [
+            (
+                "Open Available Map...",
+                "Ctrl+Shift+O",
+                PaneAction::Available,
+                has_env,
+            ),
+            ("Open...", "Ctrl+O", PaneAction::Open, true),
+            ("New Map...", "", PaneAction::New, has_env),
+            ("Open Scratchpad", "", PaneAction::Scratchpad, has_env),
+        ];
+        for (label, shortcut, action, enabled) in items {
+            let item = egui::Button::new(label).shortcut_text(shortcut);
+            if ui.add_enabled(enabled, item).clicked() {
+                chosen = Some(action);
+            }
+        }
+        chosen
+    }
+
+    /// Does what was chosen for a pane, which takes the focus.
+    fn pane_action(&mut self, ctx: &egui::Context, index: usize, action: PaneAction) {
+        self.focus_pane(index);
+        match action {
+            PaneAction::Available => self.available = Some(String::new()),
+            PaneAction::Open => self.open_dialog(ctx),
+            PaneAction::New => self.new_map_dialog(),
+            PaneAction::Scratchpad => {
+                self.open_scratchpad_in(index);
+            }
+            PaneAction::Layout(layout) => self.set_layout(layout),
+            PaneAction::Show(map) => self.show_map(index, map),
         }
     }
 
@@ -1546,37 +1606,137 @@ impl SleepyApp {
 
     /// The toolbar and the panes of maps.
     fn central(&mut self, ui: &mut egui::Ui) {
-        if self.workspace.is_empty() && self.map_loading.is_empty() {
-            if self.env.is_some() {
-                ui.centered_and_justified(|ui| {
-                    ui.label(
-                        "Open a map: File > Open... (Ctrl+O), Open Available Map (Ctrl+Shift+O) or Open Scratchpad.",
-                    );
-                });
-            }
+        if self.env.is_none() && self.workspace.is_empty() {
             return;
         }
-        if !self.workspace.is_empty() {
-            self.toolbar(ui);
-            ui.separator();
-        }
+        self.toolbar(ui);
+        ui.separator();
         self.prepare_views();
-        if self.workspace.panes().len() == 1 {
-            self.pane(ui, 0);
-            return;
+        self.panes(ui);
+    }
+
+    /// The panes, as the layout arranges them, and the borders between them.
+    fn panes(&mut self, ui: &mut egui::Ui) {
+        let space = ui.available_rect_before_wrap();
+        let layout = self.workspace.layout();
+        let size = space.size().max(egui::Vec2::splat(1.0));
+        let min = Splits {
+            x: (MIN_PANE.x + PANE_GAP / 2.0) / size.x,
+            y: (MIN_PANE.y + PANE_GAP / 2.0) / size.y,
+        };
+        // Shown within bounds; the borders themselves only move when dragged, so shrinking the
+        // window and growing it again leaves them where they were.
+        let splits = self.splits.clamped(min);
+        let x = |at: f32| space.left() + at * space.width();
+        let y = |at: f32| space.top() + at * space.height();
+        // Half the gap is taken from each side of a border, none from the edges of the space.
+        let inset = |at: f32| {
+            if at > 0.0 && at < 1.0 {
+                PANE_GAP / 2.0
+            } else {
+                0.0
+            }
+        };
+        for (index, area) in layout.areas(splits).into_iter().enumerate() {
+            // A pane's menu may have changed the layout; the rest is drawn next frame.
+            if self.workspace.layout() != layout {
+                ui.ctx().request_repaint();
+                break;
+            }
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(
+                    x(area.left) + inset(area.left),
+                    y(area.top) + inset(area.top),
+                ),
+                egui::pos2(
+                    x(area.right) - inset(area.right),
+                    y(area.bottom) - inset(area.bottom),
+                ),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("pane", index))
+                    .max_rect(rect),
+            );
+            child.shrink_clip_rect(rect);
+            self.pane(&mut child, index);
         }
-        let width = ui.available_width();
-        // The same frame for both, so their tab bars and maps line up.
-        let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 0));
-        egui::Panel::left(("left_pane", self.layout))
-            .frame(frame)
-            .resizable(true)
-            .default_size(width / 2.0)
-            .size_range(MIN_PANE..=(width - MIN_PANE).max(MIN_PANE))
-            .show(ui, |ui| fixed_panel_contents(ui, |ui| self.pane(ui, 0)));
-        egui::CentralPanel::no_frame()
-            .frame(frame)
-            .show(ui, |ui| self.pane(ui, 1));
+        let half = PANE_GAP / 2.0;
+        // Each border's handle, and which of the splits dragging it moves.
+        let mut handles: Vec<(egui::Rect, bool, bool)> = layout
+            .borders(splits)
+            .into_iter()
+            .map(|border| match border.axis {
+                Axis::Vertical => {
+                    let across = x(border.at) - half..=x(border.at) + half;
+                    let along = y(border.from)..=y(border.to);
+                    (egui::Rect::from_x_y_ranges(across, along), true, false)
+                }
+                Axis::Horizontal => {
+                    let across = y(border.at) - half..=y(border.at) + half;
+                    let along = x(border.from)..=x(border.to);
+                    (egui::Rect::from_x_y_ranges(along, across), false, true)
+                }
+            })
+            .collect();
+        // Where the borders of a grid cross, both are dragged at once. Last, so it is on top.
+        if layout == PaneLayout::Grid {
+            let center = egui::pos2(x(splits.x), y(splits.y));
+            let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(PANE_GAP * 1.5));
+            handles.push((rect, true, true));
+        }
+        for (index, (rect, moves_x, moves_y)) in handles.into_iter().enumerate() {
+            let id = ui.scope_id().with(("border", index));
+            let cursor = match (moves_x, moves_y) {
+                (true, true) => egui::CursorIcon::Move,
+                (true, false) => egui::CursorIcon::ResizeHorizontal,
+                _ => egui::CursorIcon::ResizeVertical,
+            };
+            let response = ui
+                .interact(rect, id, egui::Sense::click_and_drag())
+                .on_hover_and_drag_cursor(cursor);
+            if response.dragged()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let to = Splits {
+                    x: (pointer.x - space.left()) / size.x,
+                    y: (pointer.y - space.top()) / size.y,
+                }
+                .clamped(min);
+                if moves_x {
+                    self.splits.x = to.x;
+                }
+                if moves_y {
+                    self.splits.y = to.y;
+                }
+                ui.ctx().request_repaint();
+            }
+            if response.double_clicked() {
+                let middle = Splits::default();
+                if moves_x {
+                    self.splits.x = middle.x;
+                }
+                if moves_y {
+                    self.splits.y = middle.y;
+                }
+                ui.ctx().request_repaint();
+            }
+            // The crossing has no line of its own.
+            if moves_x && moves_y {
+                continue;
+            }
+            let stroke = if response.hovered() || response.dragged() {
+                egui::Stroke::new(2.0, ui.visuals().widgets.active.fg_stroke.color)
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke
+            };
+            if moves_x {
+                ui.painter().vline(rect.center().x, rect.y_range(), stroke);
+            } else {
+                ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+            }
+        }
+        ui.advance_cursor_after_rect(space);
     }
 
     /// Gives the views shown the current tool and the search's filter.
@@ -1609,7 +1769,6 @@ impl SleepyApp {
 
     /// One pane: its tabs and the map shown.
     fn pane(&mut self, ui: &mut egui::Ui, index: usize) {
-        // Closing a pane's last tab removes it, possibly earlier in this frame.
         if index >= self.workspace.panes().len() {
             return;
         }
@@ -1632,8 +1791,11 @@ impl SleepyApp {
                 let stroke = egui::Stroke::new(2.0, ui.visuals().selection.bg_fill);
                 ui.painter().hline(line.x_range(), line.center().y, stroke);
             }
+            if self.workspace.panes()[index].shown().is_none() {
+                self.empty_pane(ui, index);
+                return;
+            }
             let (Some(tab), Some(env)) = (self.workspace.shown_mut(index), &mut self.env) else {
-                ui.centered_and_justified(|ui| ui.label("Open a map to show it here."));
                 return;
             };
             let edit = EditInput {
@@ -1651,6 +1813,25 @@ impl SleepyApp {
             let ctx = ui.ctx().clone();
             self.take_output(&ctx, output);
         });
+    }
+
+    /// What a pane without tabs offers.
+    fn empty_pane(&mut self, ui: &mut egui::Ui, index: usize) {
+        let mut chosen = None;
+        egui::ScrollArea::vertical()
+            .id_salt("empty")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 4.0);
+                    ui.label("Open a map to show it here.");
+                    ui.add_space(8.0);
+                    chosen = self.pane_items(ui, index);
+                });
+            });
+        if let Some(action) = chosen {
+            self.pane_action(ui.ctx(), index, action);
+        }
     }
 
     /// The tool buttons and what they place.
@@ -1927,6 +2108,24 @@ impl SleepyApp {
             }
         }
     }
+}
+
+/// The submenu of pane layouts, with `current` checked. Returns the one chosen.
+fn layout_menu(ui: &mut egui::Ui, current: PaneLayout) -> Option<PaneLayout> {
+    let mut chosen = None;
+    ui.menu_button("Layout", |ui| {
+        for layout in PaneLayout::ALL {
+            let mut item = check_item(layout.name(), layout == current);
+            // Ctrl+\ goes between a single pane and the others.
+            if layout == PaneLayout::Single && current != PaneLayout::Single {
+                item = item.shortcut_text("Ctrl+\\");
+            }
+            if ui.add(item).clicked() {
+                chosen = Some(layout);
+            }
+        }
+    });
+    chosen
 }
 
 /// A menu item with a check mark when `on`.
