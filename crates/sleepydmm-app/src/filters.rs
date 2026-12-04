@@ -1,6 +1,7 @@
 //! The filters panel, below the environment tree: preset filters that hide or show groups of
 //! types with one click. First Areas, Turfs, Objects and Mobs, then the codebase config's
-//! (`[[filters]]`), listed as plain clickable text, lit while their types show.
+//! (`[[filters]]`), listed as plain clickable text: an eye and normal text while their types
+//! show, greyed out while they are hidden.
 //!
 //! Right click: show only this (among everything, or among objs and mobs), Show All (areas stay
 //! hidden: they are usually placed last) or Show All (incl. Areas).
@@ -51,7 +52,44 @@ fn row(ui: &mut egui::Ui, preset: &Preset, visibility: &mut Visibility) {
         hover.push_str(&format!(" ({shortcut})"));
     }
     hover.push_str("\nRight click: show only these");
-    let label = ui.selectable_label(on, &preset.name).on_hover_text(hover);
+    // One clickable line of plain text, with a background only under the mouse: an eye in a
+    // slot of its own (so names line up), then the name, greyed out while hidden.
+    let height = ui.spacing().interact_size.y;
+    let (rect, label) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    let label = label.on_hover_text(hover);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&label);
+        if label.hovered() {
+            ui.painter()
+                .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+        }
+        let color = if on {
+            visuals.text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let left = rect.left() + ui.spacing().button_padding.x;
+        if on {
+            ui.painter().text(
+                egui::pos2(left, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "👁",
+                font.clone(),
+                color,
+            );
+        }
+        ui.painter().text(
+            egui::pos2(left + font.size * 1.5, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &preset.name,
+            font,
+            color,
+        );
+    }
     if label.clicked() {
         visibility.toggle_all(&preset.paths);
     }

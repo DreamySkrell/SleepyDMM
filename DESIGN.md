@@ -340,8 +340,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   switches to Pick for good.
 - **Bottom left:** the filters panel (resizable, scrolls; `filters.rs`): Areas, Turfs, Objects,
   Mobs, a line, then the codebase config's `[[filters]]` (Aurora: Pipes, Wires, Map Effects,
-  Floor Decals), as clickable text like the tree's rows. A click hides or shows all their types
-  (lit while not all hidden; `Visibility::toggle_all`); right click: Show Only This, Show Only
+  Floor Decals), as plain clickable text (no button look: an eye and normal text while shown,
+  greyed out while hidden). A click hides or shows all their types (`Visibility::toggle_all`); right click: Show Only This, Show Only
   This Among Objects (other objs and mobs hidden, turfs and areas untouched;
   `Visibility::show_only`), Show All (all but areas: `Visibility::show_all_except`) and Show All
   (incl. Areas). Areas start hidden: they are usually placed last, and most mapping is objects,
