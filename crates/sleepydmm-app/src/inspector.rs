@@ -1,5 +1,5 @@
-//! The right-hand panels, read-only for now: the prefabs of the selected type found in the open
-//! maps, and the variables of the selected prefab.
+//! The right-hand panels: the prefabs of the selected type found in the open
+//! maps (the selected one is what tools place), and the variables of the selected prefab.
 
 use eframe::egui::{self, Rect, RichText, pos2, vec2};
 use sleepydmm_core::inspect::{VarRow, prefab_vars, type_prefabs};
@@ -13,8 +13,9 @@ const ICON: f32 = 16.0;
 /// Share of the variables list's width the name column starts with.
 const NAME_FRACTION: f32 = 0.5;
 
-/// Prefabs of a type with their use counts, for that type and those open tabs.
-type PrefabList = (String, Vec<u64>, Vec<(Prefab, usize)>);
+/// Prefabs of a type with their use counts, for that type and those open tabs (id and map
+/// revision).
+type PrefabList = (String, Vec<(u64, u64)>, Vec<(Prefab, usize)>);
 
 pub struct Inspector {
     /// Prefabs of the selected type, for that type and set of open tabs.
@@ -75,12 +76,18 @@ impl Inspector {
         {
             self.selected_prefab = Some(Prefab::from_path(path));
         }
-        let tab_ids: Vec<u64> = tabs.iter().map(MapTab::id).collect();
+        let tab_ids: Vec<(u64, u64)> = tabs
+            .iter()
+            .map(|tab| (tab.id(), tab.doc.revision()))
+            .collect();
         let stale = self
             .prefabs
             .as_ref()
             .is_none_or(|(ty, ids, _)| ty != path || *ids != tab_ids);
-        if stale {
+        // Counting goes through every tile, so not on every frame of a stroke.
+        let stroke = tabs.iter().any(|tab| tab.tools.is_active());
+        let type_changed = self.prefabs.as_ref().is_none_or(|(ty, _, _)| ty != path);
+        if stale && (!stroke || type_changed) {
             let found = type_prefabs(tabs.iter().map(|tab| tab.doc.map()), path);
             self.prefabs = Some((path.to_owned(), tab_ids, found));
         }

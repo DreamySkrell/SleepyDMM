@@ -34,9 +34,24 @@ pub struct EnvTree {
     all: Option<Vec<TypeId>>,
     /// The filter text the `filtered` rows are for.
     filtered: Option<(String, Vec<TypeId>)>,
+    /// A type to scroll to on the next frame.
+    scroll_to: Option<TypeId>,
 }
 
 impl EnvTree {
+    /// Expands the tree down to `path` and scrolls to it (after Pick selects a type).
+    pub fn reveal(&mut self, env: &EnvState, path: &str) {
+        let Some(id) = env.env.find(path) else { return };
+        let mut parent = env.env.parent(id);
+        while let Some(ancestor) = parent {
+            self.expanded.insert(ancestor);
+            parent = env.env.parent(ancestor);
+        }
+        self.rows = None;
+        self.filter.clear();
+        self.scroll_to = Some(id);
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -76,16 +91,19 @@ impl EnvTree {
                 rows
             });
             let rows = rows.clone();
-            egui::ScrollArea::both().auto_shrink(false).show_rows(
-                ui,
-                row_height,
-                rows.len(),
-                |ui, range| {
-                    for &(id, depth) in &rows[range] {
-                        self.row(ui, env, visibility, selected, scale, id, depth, false);
-                    }
-                },
-            );
+            let mut scroll = egui::ScrollArea::both().auto_shrink(false);
+            if let Some(target) = self.scroll_to.take()
+                && let Some(index) = rows.iter().position(|&(id, _)| id == target)
+            {
+                let spaced = row_height + ui.spacing().item_spacing.y;
+                let offset = index as f32 * spaced - ui.available_height() / 2.0;
+                scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+            }
+            scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+                for &(id, depth) in &rows[range] {
+                    self.row(ui, env, visibility, selected, scale, id, depth, false);
+                }
+            });
         } else {
             if self
                 .filtered

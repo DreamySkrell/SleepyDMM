@@ -2,7 +2,8 @@
 //!
 //! Input follows StrongDMM (`canvas/control.go`, `canvas_camera.go`): the middle mouse button, or
 //! Space with the left button, pans; each wheel notch zooms by √2 around the mouse; Ctrl+Up/Down
-//! change the z-level. The left button is left for tools.
+//! change the z-level. The left button is for tools: pressing, dragging and releasing it drives
+//! the selected tool (`sleepydmm_core::tools`), with Alt and Ctrl read as it goes.
 //!
 //! The map is drawn on its own egui layer with a pan/zoom transform, so the cached meshes are
 //! added as they are each frame instead of being copied and transformed.
@@ -18,6 +19,8 @@ use eframe::egui::{
     Sense, Shape, Stroke, StrokeKind, Vec2, emath::TSTransform,
 };
 use sleepydmm_core::Document;
+use sleepydmm_core::map::{Coord3, Prefab};
+use sleepydmm_core::tools::{AtomRef, Mark, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
     self, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
 };
@@ -30,6 +33,26 @@ const BUILD_BUDGET: Duration = Duration::from_millis(12);
 /// Darkens the z-levels drawn below the current one, as StrongDMM's multi-Z rendering.
 const MULTI_Z_SHADOW: Color32 = Color32::from_black_alpha(89);
 const BACKGROUND: Color32 = Color32::from_rgb(24, 24, 30);
+/// StrongDMM's overlay colours (`overlay/color.go`).
+const OVERLAY_FILL: Color32 = Color32::from_rgba_premultiplied(64, 64, 64, 64);
+const GOLD: Color32 = Color32::from_rgb(255, 215, 0);
+const ERASE_FILL: Color32 = Color32::from_rgba_premultiplied(64, 0, 0, 64);
+
+/// What the map view needs from the rest of the editor to run tools.
+pub struct EditInput<'a> {
+    pub visibility: &'a Visibility,
+    pub multi_z: bool,
+    /// The prefab Add, Fill and Replace place.
+    pub prefab: Option<&'a Prefab>,
+}
+
+/// What happened in the map view this frame that the rest of the editor acts on.
+#[derive(Default)]
+pub struct TabOutput {
+    /// The atom Pick picked.
+    pub picked: Option<AtomRef>,
+    pub error: Option<String>,
+}
 
 static NEXT_TAB: AtomicU64 = AtomicU64::new(0);
 
@@ -46,6 +69,11 @@ pub struct MapTab {
     wheel: f32,
     /// The tile under the mouse.
     pub hovered: Option<(i32, i32)>,
+    /// The mouse position in world pixels, when over the map view.
+    hover_world: Option<Point>,
+    /// The topmost visible atom under the mouse, and where it is drawn.
+    pub hovered_atom: Option<(AtomRef, view::Rect)>,
+    pub tools: ToolState,
     /// Chunks in view are still being built.
     pub building: bool,
     /// Quads drawn in the last frame.
@@ -67,6 +95,9 @@ impl MapTab {
             needs_fit: true,
             wheel: 0.0,
             hovered: None,
+            hover_world: None,
+            hovered_atom: None,
+            tools: ToolState::default(),
             building: true,
             quads_drawn: 0,
             view_rect: Rect::NOTHING,
@@ -108,21 +139,43 @@ impl MapTab {
         self.z = z.clamp(1, self.z_levels());
     }
 
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tools.set_tool(&mut self.doc, tool);
+    }
+
+    pub fn undo(&mut self) {
+        self.tools.end_stroke(&mut self.doc);
+        if let Some(changes) = self.doc.undo() {
+            self.chunks.invalidate(self.doc.map(), &changes);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        self.tools.end_stroke(&mut self.doc);
+        if let Some(changes) = self.doc.redo() {
+            self.chunks.invalidate(self.doc.map(), &changes);
+        }
+    }
+
+    /// Saves the map to `path`, which becomes its file.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
+        self.tools.end_stroke(&mut self.doc);
+        self.doc
+            .save_as(path)
+            .map_err(|e| format!("Saving {}: {e}", path.display()))
+    }
+
     pub fn zoom_to(&mut self, step: i32) {
         let center = to_point(self.view_rect.size() / 2.0);
         self.camera.zoom_at(center, step - self.camera.step());
     }
 
     /// Shows the map view and its status bar in the rest of `ui`.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        env: &mut EnvState,
-        visibility: &Visibility,
-        multi_z: bool,
-    ) {
+    pub fn show(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
         egui::Panel::bottom(("status", self.id)).show(ui, |ui| self.status_bar(ui));
-        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, env, visibility, multi_z));
+        egui::CentralPanel::no_frame()
+            .show(ui, |ui| self.canvas(ui, env, edit))
+            .inner
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -133,6 +186,11 @@ impl MapTab {
             };
             ui.monospace(text)
                 .on_hover_text("Tile coordinates of the mouse");
+            if let Some((atom, _)) = &self.hovered_atom {
+                ui.separator();
+                ui.monospace(&atom.prefab.path)
+                    .on_hover_text("The atom under the mouse");
+            }
             ui.separator();
             ui.monospace(format!("{:.0}%", self.camera.zoom() * 100.0))
                 .on_hover_text("Zoom (mouse wheel)");
@@ -162,13 +220,8 @@ impl MapTab {
         });
     }
 
-    fn canvas(
-        &mut self,
-        ui: &mut egui::Ui,
-        env: &mut EnvState,
-        visibility: &Visibility,
-        multi_z: bool,
-    ) {
+    fn canvas(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
+        let (visibility, multi_z) = (edit.visibility, edit.multi_z);
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         self.view_rect = rect;
@@ -178,6 +231,15 @@ impl MapTab {
             self.needs_fit = false;
         }
         self.handle_input(ui, &response, rect);
+        // The atom under the mouse, from the chunks as last drawn, so it is the one on screen.
+        self.hovered_atom = self.hover_world.and_then(|world| {
+            let hit = self
+                .chunks
+                .atom_at(self.z, world, env.looks.sprites().atlas())?;
+            let atom = AtomRef::at(self.doc.map(), hit.coord, hit.index)?;
+            Some((atom, hit.rect))
+        });
+        let output = self.run_tool(ui, &response, env, edit);
 
         let ctx = ui.ctx().clone();
         let view_size = to_point(rect.size());
@@ -243,13 +305,116 @@ impl MapTab {
             Stroke::new(pixel, Color32::from_gray(90)),
             StrokeKind::Outside,
         );
-        if let Some((x, y)) = self.hovered {
-            let tile = to_rect(view::tile_rect(x, y, self.doc.map().size()));
-            painter.rect_filled(tile, 0.0, Color32::from_white_alpha(24));
+        self.paint_preview(&painter, env, edit, ui.input(read_mods), pixel);
+        output
+    }
+
+    fn tool_input<'a>(
+        &'a self,
+        env: &'a EnvState,
+        edit: &EditInput<'a>,
+        mods: ToolMods,
+    ) -> ToolInput<'a> {
+        ToolInput {
+            tile: self.hovered.map(|(x, y)| Coord3::new(x, y, self.z)),
+            atom: self.hovered_atom.as_ref().map(|(atom, _)| atom),
+            prefab: edit.prefab,
+            mods,
+            visibility: edit.visibility,
+            defaults: &env.defaults,
+        }
+    }
+
+    /// Turns the left mouse button into tool presses, drags and releases.
+    fn run_tool(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        env: &EnvState,
+        edit: &EditInput,
+    ) -> TabOutput {
+        let (pressed, down, space, mods) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.key_down(Key::Space),
+                read_mods(i),
+            )
+        });
+        let input = ToolInput {
+            tile: self.hovered.map(|(x, y)| Coord3::new(x, y, self.z)),
+            atom: self.hovered_atom.as_ref().map(|(atom, _)| atom),
+            prefab: edit.prefab,
+            mods,
+            visibility: edit.visibility,
+            defaults: &env.defaults,
+        };
+        let result = if pressed && response.hovered() && !space {
+            self.tools.press(&mut self.doc, input)
+        } else if self.tools.is_active() && down {
+            self.tools.drag(&mut self.doc, input)
+        } else if self.tools.is_active() {
+            self.tools.release(&mut self.doc, input)
+        } else {
+            return TabOutput::default();
+        };
+        match result {
+            Ok(result) => {
+                self.chunks.invalidate(self.doc.map(), &result.changes);
+                TabOutput {
+                    picked: result.picked,
+                    error: None,
+                }
+            }
+            Err(error) => TabOutput {
+                picked: None,
+                error: Some(format!("Edit failed: {error}")),
+            },
+        }
+    }
+
+    /// Highlights what the tool will change, as StrongDMM's tool overlays.
+    fn paint_preview(
+        &self,
+        painter: &egui::Painter,
+        env: &EnvState,
+        edit: &EditInput,
+        mods: ToolMods,
+        pixel: f32,
+    ) {
+        let preview = self.tools.preview(self.tool_input(env, edit, mods));
+        let size = self.doc.map().size();
+        let tile_rect = |c: Coord3| to_rect(view::tile_rect(c.x, c.y, size));
+        for (coord, mark) in preview.tiles {
+            if coord.z != self.z {
+                continue;
+            }
+            let (fill, border) = match mark {
+                Mark::Normal => (OVERLAY_FILL, Color32::WHITE),
+                Mark::Alt => (OVERLAY_FILL, GOLD),
+                Mark::Erase => (ERASE_FILL, GOLD),
+                Mark::Pick => (Color32::TRANSPARENT, Color32::GREEN),
+            };
+            let rect = tile_rect(coord);
+            painter.rect_filled(rect, 0.0, fill);
+            painter.rect_stroke(rect, 0.0, Stroke::new(pixel, border), StrokeKind::Inside);
+        }
+        if let Some((a, b, mark)) = preview.area {
+            let fill = match mark {
+                Mark::Alt => GOLD.gamma_multiply(0.25),
+                _ => OVERLAY_FILL,
+            };
+            painter.rect_filled(tile_rect(a).union(tile_rect(b)), 0.0, fill);
+        }
+        if let (Some(mark), Some((_, rect))) = (preview.atom, &self.hovered_atom) {
+            let color = match mark {
+                Mark::Erase => Color32::RED,
+                _ => Color32::GREEN,
+            };
             painter.rect_stroke(
-                tile,
+                to_rect(*rect),
                 0.0,
-                Stroke::new(pixel, Color32::WHITE),
+                Stroke::new(2.0 * pixel, color),
                 StrokeKind::Inside,
             );
         }
@@ -283,6 +448,7 @@ impl MapTab {
         }
 
         self.hovered = None;
+        self.hover_world = None;
         if let Some(pointer) = response.hover_pos() {
             let local = to_point(pointer - rect.min);
             let wheel = wheel_points(ui);
@@ -293,6 +459,7 @@ impl MapTab {
                 self.camera.zoom_at(local, steps as i32);
             }
             let world = self.camera.screen_to_world(local);
+            self.hover_world = Some(world);
             self.hovered = tile_at(world, self.doc.map().size());
         } else {
             self.wheel = 0.0;
@@ -330,6 +497,13 @@ fn chunk_meshes(env: &EnvState, quads: &[view::Quad]) -> Vec<Arc<Mesh>> {
         );
     }
     meshes.into_iter().map(Arc::new).collect()
+}
+
+fn read_mods(input: &egui::InputState) -> ToolMods {
+    ToolMods {
+        alt: input.modifiers.alt,
+        ctrl: input.modifiers.command,
+    }
 }
 
 fn to_point(v: Vec2) -> Point {

@@ -271,3 +271,64 @@ fn filter_and_resize_rebuild_everything() {
     assert_eq!(cache.ids(1).count(), 3 * 2);
     assert!(cache.ids(1).all(|id| cache.get(id).is_none()));
 }
+
+#[test]
+fn atom_at_finds_the_topmost_opaque_pixel() {
+    let mut atlas = sleepydmm_env::Atlas::new(256);
+    let opaque = atlas.insert(32, 32, |_, row| row.fill(255)).unwrap();
+    // Only the right half is opaque.
+    let right_half = atlas
+        .insert(32, 32, |_, row| {
+            for (i, pixel) in row.chunks_exact_mut(4).enumerate() {
+                pixel.fill(if i >= 16 { 255 } else { 0 });
+            }
+        })
+        .unwrap();
+    let mut look = |prefab: &Prefab| {
+        let slot = if prefab.path == "/obj/half" {
+            right_half
+        } else {
+            opaque
+        };
+        Look {
+            slot: Some(slot),
+            uv: slot.uv(atlas.page_size()),
+            ..fake_look(prefab)
+        }
+    };
+    let mut map = floor_map(Coord3::new(2, 1, 1));
+    let mut tx = Transaction::new();
+    tx.set_tile(
+        Coord3::new(1, 1, 1),
+        vec![
+            Prefab::from_path("/obj/half"),
+            Prefab::from_path("/turf/floor"),
+            Prefab::from_path("/area/a"),
+        ],
+    );
+    map.apply(tx).unwrap();
+
+    let atom_at = |visibility: &Visibility, look: &mut dyn FnMut(&Prefab) -> Look, x, y| {
+        let mut cache = ChunkCache::new(map.size());
+        cache.update(&map, 1, everywhere(), visibility, Duration::MAX, look);
+        cache
+            .atom_at(1, Point::new(x, y), &atlas)
+            .map(|hit| (hit.coord, hit.index))
+    };
+    let tile = Coord3::new(1, 1, 1);
+    let mut visibility = Visibility::new();
+    // The obj's opaque half, then through its transparent half to the turf above the area.
+    assert_eq!(atom_at(&visibility, &mut look, 20.0, 10.0), Some((tile, 0)));
+    assert_eq!(atom_at(&visibility, &mut look, 5.0, 10.0), Some((tile, 1)));
+    assert_eq!(
+        atom_at(&visibility, &mut look, 40.0, 10.0),
+        Some((Coord3::new(2, 1, 1), 0))
+    );
+    // Hidden atoms aren't drawn, so they can't be hit.
+    visibility.set_hidden("/turf", true);
+    assert_eq!(atom_at(&visibility, &mut look, 5.0, 10.0), Some((tile, 2)));
+    visibility.set_hidden("/area", true);
+    assert_eq!(atom_at(&visibility, &mut look, 5.0, 10.0), None);
+    // Outside the map.
+    assert_eq!(atom_at(&visibility, &mut look, -5.0, 10.0), None);
+}

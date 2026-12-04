@@ -11,7 +11,9 @@ mod visibility;
 pub use camera::{
     Camera, MAX_ZOOM_STEP, MIN_ZOOM_STEP, TILE_SIZE, map_world_size, tile_at, tile_rect,
 };
-pub use chunks::{CHUNK_TILES, Chunk, ChunkCache, ChunkId, Quad, UpdateResult, build_chunk};
+pub use chunks::{
+    AtomHit, CHUNK_TILES, Chunk, ChunkCache, ChunkId, Quad, UpdateResult, build_chunk,
+};
 pub use geom::{Point, Rect};
 pub use looks::{Look, LookCache};
 pub use visibility::Visibility;

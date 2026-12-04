@@ -1,7 +1,8 @@
 //! The editor window: menus, panels, map tabs, and loading on background threads.
 //!
 //! As in StrongDMM, an environment (`.dme`) is opened first and maps are opened in it; opening
-//! another environment closes the maps.
+//! another environment closes the maps. Closing a modified map (or the environment, or the app)
+//! asks whether to save it first.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -10,11 +11,13 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use sleepydmm_core::Document;
 use sleepydmm_core::env::Environment;
+use sleepydmm_core::map::format_prefab;
+use sleepydmm_core::tools::Tool;
 use sleepydmm_core::view::Visibility;
 
 use crate::env_state::{EnvState, file_name};
 use crate::inspector::Inspector;
-use crate::map_tab::MapTab;
+use crate::map_tab::{EditInput, MapTab};
 use crate::panel_text::PanelText;
 use crate::tree::EnvTree;
 
@@ -64,6 +67,35 @@ const LAYERS: [(&str, &str, Key, &str); 4] = [
     ("Show Mob", "/mob", Key::Num4, "Ctrl+4"),
 ];
 
+/// Tool hotkeys: StrongDMM's 1 Add, 2 Fill (3 Select and 4 Move come in stage 4b), and ours for
+/// the tools it has none for.
+const TOOL_KEYS: [(Tool, Key, &str); 5] = [
+    (Tool::Add, Key::Num1, "1"),
+    (Tool::Fill, Key::Num2, "2"),
+    (Tool::Pick, Key::Num5, "5"),
+    (Tool::Delete, Key::Num6, "6"),
+    (Tool::Replace, Key::Num7, "7"),
+];
+
+/// Something that closes maps, waiting for the unsaved-changes dialog.
+#[derive(Debug, Clone, PartialEq)]
+enum CloseAction {
+    /// The tab with this id.
+    Tab(u64),
+    All,
+    Env,
+    /// Load another environment, which closes the maps.
+    LoadEnv(PathBuf),
+    Exit,
+}
+
+/// A close waiting for the user to save or drop the modified maps it would close.
+struct PendingClose {
+    action: CloseAction,
+    /// Ids of the modified tabs.
+    tabs: Vec<u64>,
+}
+
 /// Benchmark phases: zoomed to fit the whole map, then 1:1.
 pub struct Bench {
     secs: f32,
@@ -99,6 +131,10 @@ pub struct SleepyApp {
     tree: EnvTree,
     inspector: Inspector,
     selected_type: Option<String>,
+    tool: Tool,
+    pending_close: Option<PendingClose>,
+    /// The user chose to exit without saving: don't ask again.
+    exit_confirmed: bool,
     errors: Vec<String>,
     /// The "Open Available Map" window, with its filter text, when open.
     available: Option<String>,
@@ -134,6 +170,9 @@ impl SleepyApp {
             tree: EnvTree::default(),
             inspector: Inspector::default(),
             selected_type: None,
+            tool: Tool::Add,
+            pending_close: None,
+            exit_confirmed: false,
             errors: Vec::new(),
             available: None,
             title: String::new(),
@@ -202,7 +241,7 @@ impl SleepyApp {
                 .is_some_and(|e| e.eq_ignore_ascii_case(ext))
         };
         if is("dme") {
-            self.load_env(ctx, path);
+            self.request_close(ctx, CloseAction::LoadEnv(path.to_owned()));
         } else if is("dmm") {
             self.open_map(ctx, path);
         } else {
@@ -220,6 +259,133 @@ impl SleepyApp {
         }
         if let Some(path) = dialog.pick_file() {
             self.open_path(ctx, &path);
+        }
+    }
+
+    /// Does `action`, first asking whether to save the modified maps it would close.
+    fn request_close(&mut self, ctx: &egui::Context, action: CloseAction) {
+        let tabs: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| match &action {
+                CloseAction::Tab(id) => tab.id() == *id,
+                _ => true,
+            })
+            .filter(|tab| tab.doc.is_modified())
+            .map(MapTab::id)
+            .collect();
+        if tabs.is_empty() {
+            self.close_now(ctx, action);
+        } else {
+            self.pending_close = Some(PendingClose { action, tabs });
+        }
+    }
+
+    fn close_now(&mut self, ctx: &egui::Context, action: CloseAction) {
+        match action {
+            CloseAction::Tab(id) => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) {
+                    self.close_tab(index);
+                }
+            }
+            CloseAction::All => self.close_all(),
+            CloseAction::Env => self.close_env(),
+            CloseAction::LoadEnv(path) => self.load_env(ctx, &path),
+            CloseAction::Exit => {
+                self.exit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// The "save changes?" dialog for a pending close.
+    fn unsaved_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.pending_close else {
+            return;
+        };
+        let names: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| pending.tabs.contains(&tab.id()))
+            .map(|tab| tab.title().trim_end_matches('*').to_owned())
+            .collect();
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
+            ui.set_max_width(500.0);
+            ui.heading("Unsaved changes");
+            ui.label("Save the changes to these maps?");
+            for name in &names {
+                ui.monospace(name);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Don't Save").clicked() {
+                    choice = Some(false);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.pending_close = None;
+                }
+            });
+        });
+        let Some(save) = choice else { return };
+        let pending = self.pending_close.take().expect("checked above");
+        if save {
+            for id in &pending.tabs {
+                let Some(index) = self.tabs.iter().position(|tab| tab.id() == *id) else {
+                    continue;
+                };
+                if !self.save_tab(index, false) {
+                    // Cancelled or failed: close nothing.
+                    return;
+                }
+            }
+        }
+        self.close_now(ctx, pending.action);
+    }
+
+    /// Saves a tab to its file, asking for one if it has none or `ask` is set. Returns false if
+    /// the user cancelled or saving failed.
+    fn save_tab(&mut self, index: usize, ask: bool) -> bool {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return false;
+        };
+        let path = match tab.path() {
+            Some(path) if !ask => path.to_owned(),
+            current => {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save map")
+                    .add_filter("Map", &["dmm"]);
+                if let Some(dir) = current.and_then(Path::parent) {
+                    dialog = dialog.set_directory(dir);
+                } else if let Some(env) = &self.env {
+                    dialog = dialog.set_directory(env.env.root_dir());
+                }
+                if let Some(name) = current.and_then(Path::file_name) {
+                    dialog = dialog.set_file_name(name.to_string_lossy());
+                }
+                match dialog.save_file() {
+                    Some(path) => path,
+                    None => return false,
+                }
+            }
+        };
+        match tab.save_as(&path) {
+            Ok(()) => true,
+            Err(error) => {
+                self.errors.push(error);
+                false
+            }
+        }
+    }
+
+    fn save_all(&mut self) {
+        for index in 0..self.tabs.len() {
+            if self.tabs[index].doc.is_modified() && !self.save_tab(index, false) {
+                return;
+            }
         }
     }
 
@@ -302,10 +468,33 @@ impl SleepyApp {
             self.open_dialog(ctx);
         }
         if pressed(ctrl_shift, Key::W) {
-            self.close_all();
+            self.request_close(ctx, CloseAction::All);
         }
-        if pressed(Modifiers::COMMAND, Key::W) {
-            self.close_tab(self.active);
+        if pressed(Modifiers::COMMAND, Key::W)
+            && let Some(tab) = self.tabs.get(self.active)
+        {
+            self.request_close(ctx, CloseAction::Tab(tab.id()));
+        }
+        if pressed(ctrl_shift, Key::S) {
+            self.save_all();
+        }
+        if pressed(Modifiers::COMMAND, Key::S) {
+            self.save_tab(self.active, false);
+        }
+        if (pressed(ctrl_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y))
+            && let Some(tab) = self.tabs.get_mut(self.active)
+        {
+            tab.redo();
+        }
+        if pressed(Modifiers::COMMAND, Key::Z)
+            && let Some(tab) = self.tabs.get_mut(self.active)
+        {
+            tab.undo();
+        }
+        for (tool, key, _) in TOOL_KEYS {
+            if pressed(Modifiers::NONE, key) {
+                self.tool = tool;
+            }
         }
         if pressed(Modifiers::COMMAND, Key::Q) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -343,29 +532,50 @@ impl SleepyApp {
                     self.available = Some(String::new());
                 }
                 ui.separator();
+                let has_tab = !self.tabs.is_empty();
                 if ui
-                    .add_enabled(
-                        !self.tabs.is_empty(),
-                        egui::Button::new("Close").shortcut_text("Ctrl+W"),
-                    )
+                    .add_enabled(has_tab, egui::Button::new("Save").shortcut_text("Ctrl+S"))
                     .clicked()
                 {
-                    self.close_tab(self.active);
+                    self.save_tab(self.active, false);
+                }
+                if ui
+                    .add_enabled(has_tab, egui::Button::new("Save As..."))
+                    .clicked()
+                {
+                    self.save_tab(self.active, true);
                 }
                 if ui
                     .add_enabled(
-                        !self.tabs.is_empty(),
+                        has_tab,
+                        egui::Button::new("Save All").shortcut_text("Ctrl+Shift+S"),
+                    )
+                    .clicked()
+                {
+                    self.save_all();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(has_tab, egui::Button::new("Close").shortcut_text("Ctrl+W"))
+                    .clicked()
+                {
+                    let id = self.tabs[self.active].id();
+                    self.request_close(&ctx, CloseAction::Tab(id));
+                }
+                if ui
+                    .add_enabled(
+                        has_tab,
                         egui::Button::new("Close All").shortcut_text("Ctrl+Shift+W"),
                     )
                     .clicked()
                 {
-                    self.close_all();
+                    self.request_close(&ctx, CloseAction::All);
                 }
                 if ui
                     .add_enabled(self.env.is_some(), egui::Button::new("Close Environment"))
                     .clicked()
                 {
-                    self.close_env();
+                    self.request_close(&ctx, CloseAction::Env);
                 }
                 ui.separator();
                 if ui
@@ -373,6 +583,34 @@ impl SleepyApp {
                     .clicked()
                 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let tab = self.tabs.get_mut(self.active);
+                let (undo, redo) = match &tab {
+                    Some(tab) => (
+                        tab.doc.undo_name().map(str::to_owned),
+                        tab.doc.redo_name().map(str::to_owned),
+                    ),
+                    None => (None, None),
+                };
+                let label = |action: &str, name: &Option<String>| match name {
+                    Some(name) => format!("{action} {name}"),
+                    None => action.to_owned(),
+                };
+                let undo_button = egui::Button::new(label("Undo", &undo)).shortcut_text("Ctrl+Z");
+                let redo_button =
+                    egui::Button::new(label("Redo", &redo)).shortcut_text("Ctrl+Shift+Z");
+                if let Some(tab) = tab {
+                    if ui.add_enabled(undo.is_some(), undo_button).clicked() {
+                        tab.undo();
+                    }
+                    if ui.add_enabled(redo.is_some(), redo_button).clicked() {
+                        tab.redo();
+                    }
+                } else {
+                    ui.add_enabled(false, undo_button);
+                    ui.add_enabled(false, redo_button);
                 }
             });
             ui.menu_button("View", |ui| {
@@ -466,8 +704,34 @@ impl SleepyApp {
                 });
             });
         if let Some(index) = close {
-            self.close_tab(index);
+            let id = self.tabs[index].id();
+            self.request_close(ui.ctx(), CloseAction::Tab(id));
         }
+    }
+
+    /// The tool buttons and what they place.
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (tool, _, key) in TOOL_KEYS {
+                if ui
+                    .selectable_label(self.tool == tool, format!("{key} {}", tool.name()))
+                    .on_hover_text(format!("{} ({key})\n{}", tool.name(), tool.help()))
+                    .clicked()
+                {
+                    self.tool = tool;
+                }
+            }
+            ui.separator();
+            match &self.inspector.selected_prefab {
+                Some(prefab) => {
+                    ui.weak("Placing:");
+                    ui.monospace(format_prefab(prefab));
+                }
+                None => {
+                    ui.weak("Select a type or prefab to place.");
+                }
+            }
+        });
     }
 
     fn available_maps_window(&mut self, ctx: &egui::Context) {
@@ -639,6 +903,13 @@ impl eframe::App for SleepyApp {
         self.frame_ms = self.frame_ms * 0.9 + dt.as_secs_f32() * 1000.0 * 0.1;
 
         self.poll_loading(&ctx);
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.exit_confirmed
+            && self.tabs.iter().any(|tab| tab.doc.is_modified())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request_close(&ctx, CloseAction::Exit);
+        }
         self.shortcuts(&ctx);
         if self.env_loading.is_some() || !self.map_loading.is_empty() {
             // Keep spinners turning.
@@ -708,10 +979,28 @@ impl eframe::App for SleepyApp {
                 self.tab_bar(ui);
                 ui.separator();
             }
+            if !self.tabs.is_empty() {
+                self.toolbar(ui);
+                ui.separator();
+            }
             let active = self.active;
             let has_env = self.env.is_some();
             match (self.tabs.get_mut(active), &mut self.env) {
-                (Some(tab), Some(env)) => tab.show(ui, env, &self.visibility, self.multi_z),
+                (Some(tab), Some(env)) => {
+                    tab.set_tool(self.tool);
+                    let edit = EditInput {
+                        visibility: &self.visibility,
+                        multi_z: self.multi_z,
+                        prefab: self.inspector.selected_prefab.as_ref(),
+                    };
+                    let output = tab.show(ui, env, &edit);
+                    if let Some(atom) = output.picked {
+                        self.tree.reveal(env, &atom.prefab.path);
+                        self.selected_type = Some(atom.prefab.path.clone());
+                        self.inspector.selected_prefab = Some(atom.prefab);
+                    }
+                    self.errors.extend(output.error);
+                }
                 _ if has_env => {
                     ui.centered_and_justified(|ui| {
                         ui.label("Open a map: File > Open... (Ctrl+O) or Open Available Map (Ctrl+Shift+O).");
@@ -722,6 +1011,7 @@ impl eframe::App for SleepyApp {
         });
 
         self.available_maps_window(&ctx);
+        self.unsaved_dialog(&ctx);
         self.errors_window(&ctx);
         self.update_title(&ctx);
         self.run_bench(&ctx, dt);

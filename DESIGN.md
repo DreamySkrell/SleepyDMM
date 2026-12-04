@@ -206,10 +206,24 @@ that use them.
 - Tools (place, fill, delete, move selection, paste...) are functions from (state, input) to a
   `Transaction`. The UI, CLI and tests all go through the same `apply`. Bulk edits by type
   (`sleepydmm_core::bulk`: set/remove var, replace type, delete type) are the first such tools.
+- Map tools (`sleepydmm_core::tools`) follow StrongDMM's `wsmap/tools/`. The app reports a press,
+  drags and a release with a `ToolInput` (hovered tile, hovered atom, selected prefab, Alt/Ctrl,
+  visibility, tile defaults); `ToolState` edits the `Document` and returns what changed and what
+  Pick picked. A stroke is one undo step. Add and Alt+Delete edit as the mouse moves
+  (`begin`/`edit`/`commit`), each tile once per stroke; Fill edits on release. If something else
+  commits the document mid-stroke (undo, save), the stroke ends. `preview` says what to
+  highlight, in StrongDMM's overlay colours.
+- Tile edits (`tile_edit`) are pure functions on a tile's prefab list: `add_prefab` (StrongDMM's
+  `basicPrefabAdd`), `remove_atom`, `replace_atom` and `clear_visible` (hidden atoms stay).
+- An atom is referred to as `AtomRef` (tile, index in the tile, prefab); it is checked against the
+  map before use, since any edit can make it stale.
 - Type filters (`TypeFilter`) match a path exactly or with subtypes, comparing whole segments
   (StrongDMM's plain prefix match lets `/obj/item` match `/obj/itemx`).
-- Deleting a turf or area needs a replacement (`--with` in the CLI). StrongDMM puts the codebase's
-  default turf and area there, which needs the loaded environment.
+- Deleting a turf or area needs a replacement (`--with` in the CLI). In the editor, as StrongDMM,
+  a tile that loses its last turf or area gets `/world`'s `turf`/`area` (`TileDefaults`, DM's
+  `/turf` and `/area` if unset). Tiles that had none to begin with don't get one, so an edit
+  changes no more than it must.
+- `Document::revision` counts map changes, so views (the prefab counts) know when to refresh.
 
 ### Map diff
 
@@ -234,6 +248,10 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   looks like a bug; we always apply it.
 - `sleepydmm-app` turns chunk quads into egui meshes using the texture atlas, cached per chunk
   version, and adds them to a map layer transformed by `set_transform_layer`.
+- Each quad remembers its atom (tile and index). The atom under the mouse (`ChunkCache::atom_at`)
+  is found as StrongDMM does: the last quad in draw order, in the chunks as last drawn, whose
+  sprite pixel under the mouse isn't transparent (read from the CPU copy of the atlas). Hidden
+  atoms aren't drawn, so they can't be hit. Only the current z-level is hit.
 - Visibility filters hide by type path, e.g. all `/area`. They are a view setting and never change the
   map.
   One filter for the whole app, as StrongDMM's `PathsFilter`; hiding a type hides its subtypes.
@@ -334,14 +352,39 @@ Core in `sleepydmm_core::view` and `inspect`, tested; checked by hand in the run
   variables divider
 
 ### Stage 4 — editing at StrongDMM parity
-- [ ] Tools: add, fill, select, pick, delete, replace
-- [ ] Right-click tile menu (per-atom actions, turf/area passthrough)
-- [ ] Variables panel: instance vs prefab editing, variable visibility options (Show modified only, Show types, Show pins, Show tmp, const, and static)
-- [ ] StrongDMM's "sanitize variables" on save (optional; drops vars equal to the type default)
-- [ ] Prefabs panel, search (and search-and-replace)
-- [ ] Copy/cut/paste/delete, move selection
-- [ ] New map, resize map, save
-- [ ] Space to pan the view
+Split in three; each ends with something usable. StrongDMM has 7 tools (Add, Fill, Select, Move,
+Pick, Delete, Replace); we follow them, Alt and Ctrl behaviour included.
+Space to pan the view was done in stage 3.
+
+#### Stage 4a — place and save
+- [ ] Tool framework in core (press, drag, release on tiles; Alt/Ctrl; one undo step per stroke;
+  highlight of affected tiles)
+- [ ] Atom under the mouse: pixel hit test on the drawn sprites, topmost visible first
+- [ ] Add (Alt: an obj replaces every obj, a turf/area stacks), Fill (Ctrl: border only), Pick,
+  Delete (Alt: drag to clear tiles of visible atoms), Replace
+- [ ] Deleting the last turf or area puts back `/world`'s default
+- [ ] Selected prefab from the prefabs panel is what tools place
+- [ ] Undo/redo, save, save as, save all; warn about unsaved maps on close
+- [ ] Toolbar, tool hotkeys (1 Add, 2 Fill, 3 Select, 4 Move as StrongDMM; 5–7 Pick, Delete, Replace)
+
+#### Stage 4b — selection and tile menu
+- [ ] Select tool: a rectangle (stored as a set of tiles), drag inside it to move its contents
+- [ ] Copy/cut/paste/delete (visible paths only; app clipboard shared by tabs; paste at hovered
+  tile, bottom-left anchor, then selected)
+- [ ] Move tool (drag one atom; Shift-drag nudges `pixel_x/y`)
+- [ ] Right-click tile menu: coordinates, undo/redo, clipboard; per atom: quick edit (nudge, dir),
+  move to top/bottom (objs and mobs), select, delete, replace, reset to default, search
+
+#### Stage 4c — variables, prefabs, search, map settings
+- [ ] Variables panel editing: instance mode (Pick) vs prefab mode (prefabs panel; replaces every
+  copy), value parsing, reset per var, setting the type default removes the var; Show modified
+  only, Show types, Show pins, Show tmp/const/static
+- [ ] Prefabs panel menu: new, delete, generate icon states, generate directions, copy type, search
+- [ ] Search by type or prefab (no typed prefab IDs): jump, select, delete, replace, delete/replace
+  all, limit to selection
+- [ ] StrongDMM's "sanitize variables" (preference, off by default): its own undo step before
+  writing, dropping vars equal to the type default
+- [ ] New map, resize map
 
 ### Stage 5 — polish
 - [ ] Hotkeys, preferences, recent environments and maps

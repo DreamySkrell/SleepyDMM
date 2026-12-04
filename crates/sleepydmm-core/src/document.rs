@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sleepydmm_map::{Changes, EditError, GridMap, MapError, Transaction};
+use sleepydmm_map::{Applied, Changes, EditError, GridMap, MapError, Transaction};
 
 /// One undo (or redo) step: the transaction that reverses it, and a name for menus.
 #[derive(Clone, Debug)]
@@ -31,6 +31,8 @@ pub struct Document {
     /// The state id of the map when it was last loaded or saved. `None` if that state can no
     /// longer be reached by undo/redo.
     saved_state: Option<u64>,
+    /// Counts changes to the map, for views that cache what they show of it.
+    revision: u64,
 }
 
 impl Document {
@@ -44,6 +46,7 @@ impl Document {
             pending: None,
             next_id: 1,
             saved_state: Some(0),
+            revision: 0,
         }
     }
 
@@ -59,6 +62,12 @@ impl Document {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// Changes whenever the map does (edits, undo, redo, cancel), so a view can tell whether
+    /// what it cached is out of date.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Saves to the document's file. Panics if it has none; use [`save_as`](Document::save_as).
@@ -89,7 +98,7 @@ impl Document {
     /// adds no step. Commits an edit in progress first.
     pub fn apply(&mut self, name: &str, transaction: Transaction) -> Result<Changes, EditError> {
         self.commit();
-        let applied = self.map.apply(transaction)?;
+        let applied = self.apply_map(transaction)?;
         if !applied.inverse.is_empty() {
             let id = self.new_id();
             self.push_undo(Step {
@@ -120,7 +129,7 @@ impl Document {
     /// Applies a transaction now, as part of the edit in progress. Panics if there is none.
     pub fn edit(&mut self, transaction: Transaction) -> Result<Changes, EditError> {
         assert!(self.pending.is_some(), "edit() without begin()");
-        let applied = self.map.apply(transaction)?;
+        let applied = self.apply_map(transaction)?;
         let pending = self.pending.as_mut().expect("checked above");
         // Later changes are undone first.
         pending.inverse = applied.inverse.then(std::mem::take(&mut pending.inverse));
@@ -174,8 +183,7 @@ impl Document {
         self.commit();
         let step = self.undo.pop()?;
         let applied = self
-            .map
-            .apply(step.inverse)
+            .apply_map(step.inverse)
             .expect("an undo step applies to the state it was made from");
         self.redo.push(Step {
             id: step.id,
@@ -190,8 +198,7 @@ impl Document {
         self.commit();
         let step = self.redo.pop()?;
         let applied = self
-            .map
-            .apply(step.inverse)
+            .apply_map(step.inverse)
             .expect("a redo step applies to the state it was undone from");
         self.undo.push(Step {
             id: step.id,
@@ -226,10 +233,18 @@ impl Document {
     }
 
     fn revert(&mut self, inverse: Transaction) -> Changes {
-        self.map
-            .apply(inverse)
+        self.apply_map(inverse)
             .expect("an inverse applies to the state it was made from")
             .changes
+    }
+
+    /// Applies a transaction to the map, counting the change in [`revision`](Document::revision).
+    fn apply_map(&mut self, transaction: Transaction) -> Result<Applied, EditError> {
+        let applied = self.map.apply(transaction)?;
+        if !applied.changes.is_empty() {
+            self.revision += 1;
+        }
+        Ok(applied)
     }
 }
 
@@ -261,6 +276,24 @@ mod tests {
 
     const A: Coord3 = Coord3 { x: 1, y: 1, z: 1 };
     const B: Coord3 = Coord3 { x: 2, y: 1, z: 1 };
+
+    #[test]
+    fn revision_counts_every_change() {
+        let mut doc = doc();
+        assert_eq!(doc.revision(), 0);
+        doc.apply("set", set(A, "/turf/wall")).unwrap();
+        assert_eq!(doc.revision(), 1);
+        // No change, no new revision.
+        doc.apply("same", set(A, "/turf/wall")).unwrap();
+        assert_eq!(doc.revision(), 1);
+        doc.undo();
+        doc.redo();
+        assert_eq!(doc.revision(), 3);
+        doc.begin("drag");
+        doc.edit(set(B, "/turf/wall")).unwrap();
+        doc.cancel();
+        assert_eq!(doc.revision(), 5);
+    }
 
     #[test]
     fn undo_and_redo_restore_states() {

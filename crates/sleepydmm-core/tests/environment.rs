@@ -3,6 +3,7 @@
 use sleepydmm_core::env::{Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
 use sleepydmm_core::map::{Constant, Prefab};
+use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::view::LookCache;
 
 const CODE: &str = r#"
@@ -130,4 +131,36 @@ fn look_cache() {
     let moved = looks.look(env, &moved);
     assert_eq!(moved.offset, [6, 0]);
     assert_eq!(looks.len(), 3);
+}
+
+#[test]
+fn tile_defaults_come_from_world() {
+    let load = |code: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("test.dme"),
+            "#include \"code.dm\"
+",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("code.dm"), code).unwrap();
+        TileDefaults::from_env(&Environment::load(&dir.path().join("test.dme")).unwrap())
+    };
+    let set = load(
+        "/turf/space
+/area/space
+/world
+	turf = /turf/space
+	area = /area/space
+",
+    );
+    assert_eq!(set.turf, Prefab::from_path("/turf/space"));
+    assert_eq!(set.area, Prefab::from_path("/area/space"));
+    // DM's own defaults when the codebase doesn't set them.
+    let unset = load(
+        "/obj/thing
+",
+    );
+    assert_eq!(unset.turf, Prefab::from_path("/turf"));
+    assert_eq!(unset.area, Prefab::from_path("/area"));
 }

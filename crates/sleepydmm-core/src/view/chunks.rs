@@ -15,7 +15,7 @@ use super::camera::{TILE_SIZE, tile_rect};
 use super::geom::{Point, Rect};
 use super::looks::Look;
 use super::visibility::Visibility;
-use sleepydmm_env::DrawOrder;
+use sleepydmm_env::{Atlas, DrawOrder};
 
 /// Chunk size in tiles.
 pub const CHUNK_TILES: i32 = 16;
@@ -35,6 +35,9 @@ pub struct Quad {
     pub uv: [f32; 4],
     /// Unpremultiplied RGBA tint.
     pub color: [u8; 4],
+    /// The atom drawn: its tile (x, y; the chunk has the z) and index in the tile's prefabs.
+    pub tile: [i32; 2],
+    pub index: usize,
 }
 
 /// The quads of one chunk, in draw order.
@@ -222,6 +225,51 @@ impl ChunkCache {
     }
 }
 
+/// An atom drawn at a point, as [`ChunkCache::atom_at`] finds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AtomHit {
+    pub coord: Coord3,
+    /// Index in the tile's prefabs.
+    pub index: usize,
+    /// Where its sprite is drawn, in world pixels.
+    pub rect: Rect,
+}
+
+impl ChunkCache {
+    /// The topmost atom drawn at `world` (world pixels) on z-level `z`, as StrongDMM finds the
+    /// hovered instance: the last quad in draw order whose sprite pixel there isn't transparent.
+    /// Uses the chunks as last built, so it matches what is on screen.
+    pub fn atom_at(&self, z: i32, world: Point, atlas: &Atlas) -> Option<AtomHit> {
+        let page_size = atlas.page_size() as f32;
+        // Chunks are painted in `ids` order, so later ones are on top.
+        let ids: Vec<ChunkId> = self.ids(z).collect();
+        for id in ids.into_iter().rev() {
+            let Some(chunk) = self.get(id) else { continue };
+            if !chunk.bounds.contains(world) {
+                continue;
+            }
+            for quad in chunk.quads.iter().rev() {
+                if quad.color[3] == 0 || !quad.rect.contains(world) {
+                    continue;
+                }
+                // A quad is its sprite at 1 world pixel per sprite pixel.
+                let x = (quad.uv[0] * page_size + (world.x - quad.rect.min.x)).floor() as u32;
+                let y = (quad.uv[1] * page_size + (world.y - quad.rect.min.y)).floor() as u32;
+                let pixels = atlas.pages()[quad.page].pixels();
+                let alpha = pixels[(y as usize * atlas.page_size() as usize + x as usize) * 4 + 3];
+                if alpha != 0 {
+                    return Some(AtomHit {
+                        coord: Coord3::new(quad.tile[0], quad.tile[1], z),
+                        index: quad.index,
+                        rect: quad.rect,
+                    });
+                }
+            }
+        }
+        None
+    }
+}
+
 /// One quad before sorting.
 struct Unsorted {
     order: DrawOrder,
@@ -247,7 +295,7 @@ pub fn build_chunk(
                 continue;
             };
             let bottom = tile_rect(x, y, size).max.y;
-            for prefab in &tile.prefabs {
+            for (index, prefab) in tile.prefabs.iter().enumerate() {
                 if visibility.is_hidden(&prefab.path) {
                     continue;
                 }
@@ -265,6 +313,8 @@ pub fn build_chunk(
                         rect: Rect::from_min_size(min, Point::new(width, height)),
                         uv: look.uv,
                         color: look.color,
+                        tile: [x, y],
+                        index,
                     },
                 });
             }

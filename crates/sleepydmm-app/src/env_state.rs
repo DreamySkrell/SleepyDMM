@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions,
 };
 use sleepydmm_core::env::{CodebaseConfig, Environment};
+use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::view::{Look, LookCache};
 
 /// Atlas page size in pixels; 4096 is safe on any GPU egui runs on.
@@ -15,6 +16,8 @@ pub struct EnvState {
     pub env: Environment,
     pub config: Option<CodebaseConfig>,
     pub looks: LookCache,
+    /// The turf and area a tile gets when its own are deleted.
+    pub defaults: TileDefaults,
     /// One texture per atlas page.
     textures: Vec<TextureHandle>,
     /// `.dmm` files under the environment's folder, found when first asked for.
@@ -25,10 +28,12 @@ impl EnvState {
     pub fn new(env: Environment) -> EnvState {
         let config = CodebaseConfig::for_dme(env.dme());
         let looks = LookCache::new(&env, ATLAS_PAGE);
+        let defaults = TileDefaults::from_env(&env);
         EnvState {
             env,
             config,
             looks,
+            defaults,
             textures: Vec::new(),
             available_maps: None,
         }
