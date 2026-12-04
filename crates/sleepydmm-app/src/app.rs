@@ -105,6 +105,9 @@ pub struct SleepyApp {
     bench: Option<Bench>,
     last_frame: Instant,
     frame_ms: f32,
+    /// Salts the panel ids; Window > Reset Layout bumps it so panels start over at their default
+    /// sizes.
+    layout: u32,
 }
 
 impl SleepyApp {
@@ -132,6 +135,7 @@ impl SleepyApp {
             bench,
             last_frame: Instant::now(),
             frame_ms: 0.0,
+            layout: 0,
         };
         if let Some(dme) = dme {
             app.load_env(ctx, &dme);
@@ -389,6 +393,15 @@ impl SleepyApp {
                     self.multi_z = !self.multi_z;
                 }
             });
+            ui.menu_button("Window", |ui| {
+                if ui
+                    .button("Reset Layout")
+                    .on_hover_text("Put the panels back at their default sizes")
+                    .clicked()
+                {
+                    self.layout += 1;
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(tab) = self.tabs.get(self.active) {
                     ui.weak(format!("{:.1} ms", self.frame_ms))
@@ -605,7 +618,7 @@ impl eframe::App for SleepyApp {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
 
-        egui::Panel::left("environment")
+        egui::Panel::left(("environment", self.layout))
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| {
@@ -627,7 +640,7 @@ impl eframe::App for SleepyApp {
                 })
             });
 
-        egui::Panel::right("inspector")
+        egui::Panel::right(("inspector", self.layout))
             .resizable(true)
             .default_size(340.0)
             .show(ui, |ui| {
@@ -636,7 +649,7 @@ impl eframe::App for SleepyApp {
                         return;
                     };
                     let half = ui.available_height() / 2.0;
-                    egui::Panel::top("prefabs")
+                    egui::Panel::top(("prefabs", self.layout))
                         .resizable(true)
                         .default_size(half)
                         .show(ui, |ui| {

@@ -3648,6 +3648,7 @@ name = "sleepydmm-app"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "egui",
  "eyre",
  "rfd",
  "sleepydmm-core",

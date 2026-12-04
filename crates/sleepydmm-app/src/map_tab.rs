@@ -220,9 +220,10 @@ impl MapTab {
         ctx.set_sublayer(ui.layer_id(), layer);
         ctx.set_transform_layer(layer, transform);
         ui.painter().rect_filled(rect, 0.0, BACKGROUND);
-        let painter = ctx
-            .layer_painter(layer)
-            .with_clip_rect(transform.inverse() * rect);
+        // Set, not intersected: the layer painter's own clip rect is the screen in untransformed
+        // coordinates, which would cut the map off at one screen's worth of world pixels.
+        let mut painter = ctx.layer_painter(layer);
+        painter.set_clip_rect(transform.inverse() * rect);
         let visible_rect = to_rect(visible);
 
         self.quads_drawn = 0;
