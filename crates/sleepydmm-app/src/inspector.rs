@@ -7,7 +7,9 @@
 //! the new prefab and selects it. Either way it is one undo step, and the new prefab is selected.
 
 use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
-use sleepydmm_core::inspect::{PrefabUse, TypePrefabs, VarRow, prefab_vars, type_prefabs};
+use sleepydmm_core::inspect::{
+    PrefabUse, TypePrefabs, VarLine, VarListing, VarRow, prefab_vars, type_prefabs, var_lines,
+};
 use sleepydmm_core::map::{GridMap, Prefab, format_prefab};
 use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
 use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery};
@@ -43,14 +45,6 @@ struct PrefabsKey {
     maps: Vec<(DocId, u64)>,
     current: Option<DocId>,
     extras: usize,
-}
-
-/// A line of the variables list.
-enum Line {
-    /// A group's title.
-    Header(String),
-    /// The var row at this index.
-    Row(usize),
 }
 
 /// A line of the prefabs list.
@@ -567,7 +561,17 @@ impl Inspector {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        let lines = self.lines(&rows);
+        let lines = var_lines(
+            &rows,
+            &VarListing {
+                modified_only: self.modified_only,
+                show_tmp: self.show_tmp,
+                by_type: self.by_type,
+                pins: &self.pins,
+                name_filter: &self.name_filter,
+                type_filter: &self.type_filter,
+            },
+        );
 
         // Two columns split at a fixed share of the width, so filtering doesn't move them; the
         // divider between them can be dragged.
@@ -591,35 +595,51 @@ impl Inspector {
                         vec2(ui.available_width(), row_height),
                         egui::Sense::hover(),
                     );
-                    let row = match line {
-                        Line::Header(title) => {
-                            cell(
-                                ui,
-                                rect.shrink2(vec2(pad, 0.0)),
-                                RichText::new(title).color(Color32::GOLD),
-                            );
-                            continue;
-                        }
-                        Line::Row(index) => &rows[*index],
-                    };
+                    if let VarLine::Header(title) = line {
+                        cell(
+                            ui,
+                            rect.shrink2(vec2(pad, 0.0)),
+                            RichText::new(title).color(Color32::GOLD),
+                        );
+                        continue;
+                    }
                     if (first + i) % 2 == 1 {
                         ui.painter().rect_filled(rect, 0.0, stripe);
                     }
+                    // `None` for a pinned var the prefab lacks.
+                    let (var, row) = match line {
+                        VarLine::Header(_) => continue,
+                        VarLine::Row(index) => (&rows[*index].name, Some(&rows[*index])),
+                        VarLine::Missing(name) => (name, None),
+                    };
                     let mut name_left = rect.left() + pad;
                     if self.show_pins {
                         let size = row_height;
                         let pin_rect =
                             Rect::from_min_size(pos2(name_left, rect.top()), vec2(size, size));
-                        let pinned = self.pins.contains(&row.name);
+                        let pinned = self.pins.contains(var);
                         if ui
                             .put(pin_rect, egui::RadioButton::new(pinned, ""))
                             .on_hover_text(if pinned { "Unpin" } else { "Pin to the top" })
                             .clicked()
                         {
-                            toggle_pin = Some(row.name.clone());
+                            toggle_pin = Some(var.clone());
                         }
                         name_left += size;
                     }
+                    let name_rect = Rect::from_min_max(
+                        pos2(name_left, rect.top()),
+                        pos2(split - pad, rect.bottom()),
+                    );
+                    let Some(row) = row else {
+                        cell(ui, name_rect, RichText::new(var).weak());
+                        let value_rect = Rect::from_min_max(
+                            pos2(split + pad, rect.top()),
+                            pos2(rect.right() - pad, rect.bottom()),
+                        );
+                        cell(ui, value_rect, RichText::new("not on this type").weak());
+                        continue;
+                    };
                     let mut name = RichText::new(&row.name);
                     if row.modified {
                         name = name.color(MODIFIED);
@@ -629,10 +649,6 @@ impl Inspector {
                     if row.instance {
                         name = name.strong();
                     }
-                    let name_rect = Rect::from_min_max(
-                        pos2(name_left, rect.top()),
-                        pos2(split - pad, rect.bottom()),
-                    );
                     cell(ui, name_rect, name);
                     // Over the label, which would otherwise take the click to select its text.
                     ui.interact(
@@ -755,62 +771,6 @@ impl Inspector {
         let (name, change) = change?;
         self.error = None;
         self.apply(env, tab, &prefab, &name, change)
-    }
-
-    /// The lines of the variables list for these rows, filtered and grouped as the toggles say.
-    fn lines(&self, rows: &[VarRow]) -> Vec<Line> {
-        let name_filter = self.name_filter.to_lowercase();
-        let shown = |row: &VarRow| {
-            (!self.modified_only || row.instance)
-                && (self.show_tmp || !row.tmp_const_static || row.instance)
-                && row.name.to_lowercase().contains(&name_filter)
-        };
-        let mut lines = Vec::new();
-        if self.by_type {
-            // The type's own vars first, then its parents' (as StrongDMM), then instance-only.
-            let mut groups: Vec<Option<&str>> = Vec::new();
-            for row in rows {
-                let group = row.declared_by.as_deref();
-                if !groups.contains(&group) {
-                    groups.push(group);
-                }
-            }
-            groups.sort_by_key(|group| group.is_none());
-            let declared = groups.iter().filter(|g| g.is_some()).count();
-            groups[..declared].reverse();
-            let type_filter = self.type_filter.to_lowercase();
-            for group in groups {
-                let title = group.unwrap_or("Instance only");
-                if !title.to_lowercase().contains(&type_filter) {
-                    continue;
-                }
-                let indexes: Vec<usize> = (0..rows.len())
-                    .filter(|&i| rows[i].declared_by.as_deref() == group && shown(&rows[i]))
-                    .collect();
-                if !indexes.is_empty() {
-                    lines.push(Line::Header(format!("{title} ({})", indexes.len())));
-                    lines.extend(indexes.into_iter().map(Line::Row));
-                }
-            }
-            return lines;
-        }
-        let pinned: Vec<usize> = self
-            .pins
-            .iter()
-            .filter_map(|pin| rows.iter().position(|row| row.name == *pin))
-            .filter(|&i| shown(&rows[i]))
-            .collect();
-        if !pinned.is_empty() {
-            lines.push(Line::Header("Pinned".to_owned()));
-            lines.extend(pinned.iter().copied().map(Line::Row));
-            lines.push(Line::Header("Other".to_owned()));
-        }
-        lines.extend(
-            (0..rows.len())
-                .filter(|i| !pinned.contains(i) && shown(&rows[*i]))
-                .map(Line::Row),
-        );
-        lines
     }
 
     /// Makes `change` to the var `name` of `prefab` (the one shown), in the current mode.

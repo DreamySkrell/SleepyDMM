@@ -69,6 +69,101 @@ pub fn prefab_vars(env: &Environment, prefab: &Prefab) -> Vec<VarRow> {
         .collect()
 }
 
+/// What the variables panel lists, and how.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VarListing<'a> {
+    /// Only vars set on the instance or prefab (pinned ones are listed anyway).
+    pub modified_only: bool,
+    /// Also `tmp`, `const` and `static` vars (pinned or set ones are listed anyway).
+    pub show_tmp: bool,
+    /// Group vars by the type that declares them.
+    pub by_type: bool,
+    /// Vars listed first, in this order.
+    pub pins: &'a [String],
+    /// Only var names containing this, case ignored.
+    pub name_filter: &'a str,
+    /// When grouping by type, only types containing this, case ignored.
+    pub type_filter: &'a str,
+}
+
+/// A line of the variables list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VarLine {
+    /// A group's title.
+    Header(String),
+    /// The var row at this index.
+    Row(usize),
+    /// A pinned var the prefab doesn't have.
+    Missing(String),
+}
+
+/// The lines of the variables list for these rows. Pinned vars come first, whatever the toggles
+/// and the type filter say, and those the prefab lacks come last among them. The rest follow,
+/// grouped by declaring type if asked: the type's own vars first, then its parents', then
+/// instance-only ones.
+pub fn var_lines(rows: &[VarRow], listing: &VarListing) -> Vec<VarLine> {
+    let name_filter = listing.name_filter.to_lowercase();
+    let named = |name: &str| name.to_lowercase().contains(&name_filter);
+    let mut pinned = Vec::new();
+    let mut missing = Vec::new();
+    for pin in listing.pins.iter().filter(|pin| named(pin)) {
+        match rows.iter().position(|row| row.name == *pin) {
+            Some(index) => pinned.push(index),
+            None => missing.push(pin.clone()),
+        }
+    }
+    let rest: Vec<usize> = (0..rows.len())
+        .filter(|&i| {
+            let row = &rows[i];
+            !pinned.contains(&i)
+                && (!listing.modified_only || row.instance)
+                && (listing.show_tmp || !row.tmp_const_static || row.instance)
+                && named(&row.name)
+        })
+        .collect();
+
+    let mut lines = Vec::new();
+    if !pinned.is_empty() || !missing.is_empty() {
+        lines.push(VarLine::Header("Pinned".to_owned()));
+        lines.extend(pinned.into_iter().map(VarLine::Row));
+        lines.extend(missing.into_iter().map(VarLine::Missing));
+    }
+    if !listing.by_type {
+        if !lines.is_empty() && !rest.is_empty() {
+            lines.push(VarLine::Header("Other".to_owned()));
+        }
+        lines.extend(rest.into_iter().map(VarLine::Row));
+        return lines;
+    }
+    let mut groups: Vec<Option<&str>> = Vec::new();
+    for row in rows {
+        let group = row.declared_by.as_deref();
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    groups.sort_by_key(|group| group.is_none());
+    let declared = groups.iter().filter(|g| g.is_some()).count();
+    groups[..declared].reverse();
+    let type_filter = listing.type_filter.to_lowercase();
+    for group in groups {
+        let title = group.unwrap_or("Instance only");
+        if !title.to_lowercase().contains(&type_filter) {
+            continue;
+        }
+        let indexes: Vec<usize> = rest
+            .iter()
+            .copied()
+            .filter(|&i| rows[i].declared_by.as_deref() == group)
+            .collect();
+        if !indexes.is_empty() {
+            lines.push(VarLine::Header(format!("{title} ({})", indexes.len())));
+            lines.extend(indexes.into_iter().map(VarLine::Row));
+        }
+    }
+    lines
+}
+
 /// A prefab in the prefabs panel, with how many times it is placed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrefabUse {
@@ -152,6 +247,125 @@ mod tests {
         let mut prefab = Prefab::from_path(path);
         prefab.vars.insert(name.to_owned(), value);
         prefab
+    }
+
+    fn row(name: &str, declared_by: Option<&str>) -> VarRow {
+        VarRow {
+            name: name.to_owned(),
+            value: "null".to_owned(),
+            default: "null".to_owned(),
+            instance: false,
+            modified: false,
+            type_sets: false,
+            tmp_const_static: false,
+            read_only: false,
+            declared_by: declared_by.map(str::to_owned),
+        }
+    }
+
+    /// Rows `color`, `dir` (set on the instance), `name`, `secret` (tmp) and `extra` (instance
+    /// only).
+    fn rows() -> Vec<VarRow> {
+        let mut rows = vec![
+            row("color", Some("/atom")),
+            row("dir", Some("/atom")),
+            row("name", Some("/obj")),
+            row("secret", Some("/obj")),
+            row("extra", None),
+        ];
+        rows[1].instance = true;
+        rows[3].tmp_const_static = true;
+        rows[4].instance = true;
+        rows
+    }
+
+    /// The lines as text: `# title`, a var's name, or `name?` for a missing pin.
+    fn listed(listing: VarListing) -> Vec<String> {
+        let rows = rows();
+        var_lines(&rows, &listing)
+            .into_iter()
+            .map(|line| match line {
+                VarLine::Header(title) => format!("# {title}"),
+                VarLine::Row(i) => rows[i].name.clone(),
+                VarLine::Missing(name) => format!("{name}?"),
+            })
+            .collect()
+    }
+
+    fn pins(names: &[&str]) -> Vec<String> {
+        names.iter().map(|&n| n.to_owned()).collect()
+    }
+
+    #[test]
+    fn vars_without_pins() {
+        let all = listed(VarListing::default());
+        assert_eq!(all, ["color", "dir", "name", "extra"]);
+        let modified = listed(VarListing {
+            modified_only: true,
+            ..Default::default()
+        });
+        assert_eq!(modified, ["dir", "extra"]);
+    }
+
+    #[test]
+    fn pins_are_listed_whatever_the_toggles_say() {
+        let pins = pins(&["absent", "color", "dir", "secret"]);
+        let lines = listed(VarListing {
+            modified_only: true,
+            pins: &pins,
+            ..Default::default()
+        });
+        assert_eq!(
+            lines,
+            [
+                "# Pinned", "color", "dir", "secret", "absent?", "# Other", "extra"
+            ]
+        );
+        // The name filter still applies to them.
+        let lines = listed(VarListing {
+            pins: &pins,
+            name_filter: "SE",
+            ..Default::default()
+        });
+        assert_eq!(lines, ["# Pinned", "secret", "absent?"]);
+    }
+
+    #[test]
+    fn pins_lead_the_groups_by_type() {
+        let pins = pins(&["name", "absent"]);
+        let listing = VarListing {
+            by_type: true,
+            pins: &pins,
+            ..Default::default()
+        };
+        assert_eq!(
+            listed(listing),
+            [
+                "# Pinned",
+                "name",
+                "absent?",
+                "# /atom (2)",
+                "color",
+                "dir",
+                "# Instance only (1)",
+                "extra"
+            ]
+        );
+        // The type filter leaves the pins alone.
+        let filtered = listed(VarListing {
+            type_filter: "instance",
+            ..listing
+        });
+        assert_eq!(
+            filtered,
+            [
+                "# Pinned",
+                "name",
+                "absent?",
+                "# Instance only (1)",
+                "extra"
+            ]
+        );
     }
 
     #[test]

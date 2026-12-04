@@ -436,7 +436,9 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   they are used: the plain type, then those on the current map (most used first),
   a line, then those only on other open maps or on none.
 - **Bottom right:** variables of the selected instance or prefab. Its toggles (modified only,
-  types, pins, tmp/const/static) have no hotkeys (Ctrl+1..4 are the visibility filters).
+  types, pins, tmp/const/static) have no hotkeys (Ctrl+1..4 are the visibility filters). Pinned
+  vars are listed first whatever the toggles and the type filter say (the name filter applies),
+  and those the type and instance lack come last among them, greyed out.
 
 ### Mapmanip
 
@@ -714,10 +716,11 @@ still no freely dockable views.
 ### Stage 9 — editing atoms
 Finer control over single atoms and their vars.
 
-#### Stage 9a — variables panel
-- [ ] With "Modified only", the pinned section still shows every pinned var, modified or not
-- [ ] Pinned vars the atom lacks are listed last in the pinned section, greyed out and read-only
-- [ ] The pinned section is on top also when grouping by type
+#### Stage 9a — variables panel (done)
+Which lines are listed is worked out in core (`inspect::var_lines`), and tested.
+- [x] With "Modified only", the pinned section still shows every pinned var, modified or not
+- [x] Pinned vars the atom lacks are listed last in the pinned section, greyed out and read-only
+- [x] The pinned section is on top also when grouping by type
 
 #### Stage 9b — var inputs
 The text box stays for every var, and a value changes only when it is edited, so spellings in the
