@@ -3711,6 +3711,8 @@ name = "sleepydmm-core"
 version = "0.1.0"
 dependencies = [
  "eyre",
+ "lodepng",
+ "png",
  "sleepydmm-env",
  "sleepydmm-map",
  "tempfile",

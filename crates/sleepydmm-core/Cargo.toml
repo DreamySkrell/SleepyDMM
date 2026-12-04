@@ -7,11 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+png.workspace = true
 sleepydmm-map.workspace = true
 sleepydmm-env.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+lodepng.workspace = true
 eyre.workspace = true
 tempfile.workspace = true
 walkdir.workspace = true

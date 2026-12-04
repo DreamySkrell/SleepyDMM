@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, PopupCloseBehavior};
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::Environment;
@@ -138,7 +139,7 @@ struct MapLoading {
 }
 
 /// What was chosen in the menu beside a pane's tabs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum PaneAction {
     Available,
     Open,
@@ -148,6 +149,26 @@ enum PaneAction {
     Close,
     /// A map open in another pane.
     Show(DocId),
+    /// A recently used map.
+    Recent(PathBuf),
+    Resize(DocId, Coord3),
+    Screenshot(ShotTarget),
+}
+
+/// Where a screenshot goes.
+#[derive(Debug, Clone, Copy)]
+enum ShotTarget {
+    File,
+    Clipboard,
+}
+
+/// The map size being typed into a pane's menu.
+struct MenuSize {
+    pane: usize,
+    map: DocId,
+    /// The map's size when typing started; if it is resized otherwise, typing starts over.
+    from: Coord3,
+    size: [i32; 3],
 }
 
 const SCRATCHPAD_HINT: &str =
@@ -255,6 +276,10 @@ pub struct SleepyApp {
     /// The New Map or Resize window, when open.
     size_dialog: Option<SizeDialog>,
     replace_base: Option<ReplaceBaseDialog>,
+    /// The map size in the open pane menu.
+    menu_size: Option<MenuSize>,
+    /// Screenshots are of the selection.
+    screenshot_selection: bool,
     /// Remove vars equal to their type's value before saving (StrongDMM's "sanitize variables").
     sanitize: bool,
     title: String,
@@ -320,6 +345,8 @@ impl SleepyApp {
             available: None,
             size_dialog: None,
             replace_base: None,
+            menu_size: None,
+            screenshot_selection: settings.screenshot_selection,
             sanitize: settings.sanitize,
             title: String::new(),
             bench,
@@ -385,6 +412,7 @@ impl SleepyApp {
         settings.sanitize = self.sanitize;
         settings.multi_z = self.multi_z;
         settings.aim_dir = self.aim_dir;
+        settings.screenshot_selection = self.screenshot_selection;
         settings.tree_checkboxes = self.tree.visibility_mode;
         settings.search_by_area = self.search.by_area;
         settings.search_by_type = self.search.by_type;
@@ -423,6 +451,7 @@ impl SleepyApp {
         self.available = None;
         self.size_dialog = None;
         self.replace_base = None;
+        self.menu_size = None;
     }
 
     /// Opens a map in the focused pane.
@@ -1487,8 +1516,7 @@ impl SleepyApp {
         let mut activate = None;
         let mut close = None;
         let mut chosen = None;
-        let pane = &self.workspace.panes()[index];
-        let shown = pane.shown().map(|view| view.id);
+        let shown = self.workspace.panes()[index].shown().map(|view| view.id);
         let row = ui.horizontal(|ui| {
             // Room for the menu button after the tabs, however many there are.
             let button = ui.spacing().interact_size.x;
@@ -1498,7 +1526,7 @@ impl SleepyApp {
                 .max_width(width)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for view in pane.views() {
+                        for view in self.workspace.panes()[index].views() {
                             let Some(doc) = self.workspace.doc(view.doc) else {
                                 continue;
                             };
@@ -1546,9 +1574,17 @@ impl SleepyApp {
             if closable {
                 hint += "\nMiddle-click here or right of here to close this view";
             }
-            ui.menu_button("⏷", |ui| {
-                chosen = self.pane_items(ui, index);
+            // Stays open while sizes are typed and boxes ticked; choosing something closes it.
+            let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+            let (button, menu) = MenuButton::new("⏷").config(config).ui(ui, |ui| {
+                let others = self.open_map_items(ui, index);
+                chosen = others.or(self.open_items(ui));
                 ui.separator();
+                if self.workspace.panes()[index].shown().is_some() {
+                    let of_map = self.map_items(ui, index);
+                    chosen = of_map.or(chosen.take());
+                    ui.separator();
+                }
                 if closable {
                     let item = egui::Button::new("Close View").shortcut_text("Middle Click");
                     if ui
@@ -1562,9 +1598,14 @@ impl SleepyApp {
                 if let Some(layout) = layout_menu(ui, layout) {
                     chosen = Some(PaneAction::Layout(layout));
                 }
-            })
-            .response
-            .on_hover_text(hint)
+                if chosen.is_some() {
+                    ui.close();
+                }
+            });
+            if menu.is_none() && self.menu_size.as_ref().is_some_and(|s| s.pane == index) {
+                self.menu_size = None;
+            }
+            button.on_hover_text(hint)
         });
         // The menu button and the empty rest of the tab bar close the view on a middle click.
         if closable {
@@ -1588,29 +1629,36 @@ impl SleepyApp {
         }
     }
 
-    /// What can be opened in a pane: the maps open elsewhere, and ways to open others.
-    fn pane_items(&self, ui: &mut egui::Ui, index: usize) -> Option<PaneAction> {
-        let has_env = self.env.is_some();
-        let mut chosen = None;
+    /// The maps open in other panes, to show in this one too, followed by a separator.
+    fn open_map_items(&self, ui: &mut egui::Ui, index: usize) -> Option<PaneAction> {
         // The scratchpad has its own item.
         let others: Vec<(DocId, &Document)> = self
             .workspace
             .docs_not_in(index)
             .filter(|(_, doc)| !self.is_scratchpad(doc))
             .collect();
-        if !others.is_empty() {
-            ui.weak("Open maps");
-            for (map, doc) in others {
-                let mut item = ui.button(self.map_title(doc));
-                if let Some(path) = doc.path() {
-                    item = item.on_hover_text(path.display().to_string());
-                }
-                if item.clicked() {
-                    chosen = Some(PaneAction::Show(map));
-                }
-            }
-            ui.separator();
+        if others.is_empty() {
+            return None;
         }
+        let mut chosen = None;
+        ui.weak("Open maps");
+        for (map, doc) in others {
+            let mut item = ui.button(self.map_title(doc));
+            if let Some(path) = doc.path() {
+                item = item.on_hover_text(path.display().to_string());
+            }
+            if item.clicked() {
+                chosen = Some(PaneAction::Show(map));
+            }
+        }
+        ui.separator();
+        chosen
+    }
+
+    /// The ways to open a map in a pane.
+    fn open_items(&self, ui: &mut egui::Ui) -> Option<PaneAction> {
+        let has_env = self.env.is_some();
+        let mut chosen = None;
         let items = [
             (
                 "Open Available Map...",
@@ -1631,6 +1679,227 @@ impl SleepyApp {
         chosen
     }
 
+    /// The maps of this environment used lately that aren't open, after a separator.
+    fn recent_items(&self, ui: &mut egui::Ui) -> Option<PaneAction> {
+        let root = self.env.as_ref()?.env.root_dir();
+        let closed = |path: &&PathBuf| {
+            !self
+                .workspace
+                .docs()
+                .any(|(_, doc)| is_same_file(doc, path))
+        };
+        let recent: Vec<&PathBuf> = self
+            .settings
+            .recent_maps_under(root)
+            .filter(closed)
+            .take(MENU_MAPS)
+            .collect();
+        if recent.is_empty() {
+            return None;
+        }
+        let mut chosen = None;
+        ui.separator();
+        ui.weak("Recent maps");
+        for path in recent {
+            let name = path.strip_prefix(root).unwrap_or(path);
+            if ui.button(name.display().to_string()).clicked() {
+                chosen = Some(PaneAction::Recent(path.clone()));
+            }
+        }
+        chosen
+    }
+
+    /// The pane menu's part about the map shown: its size, and screenshots of it.
+    fn map_items(&mut self, ui: &mut egui::Ui, index: usize) -> Option<PaneAction> {
+        let selected = MapTab::from(self.workspace.shown_mut(index)?).selected();
+        let map = self.workspace.panes()[index].shown()?.doc;
+        let old = self.workspace.doc(map)?.map().size();
+        let kept = self
+            .menu_size
+            .take()
+            .filter(|s| s.pane == index && s.map == map && s.from == old);
+        let state = self.menu_size.insert(kept.unwrap_or(MenuSize {
+            pane: index,
+            map,
+            from: old,
+            size: [old.x, old.y, old.z],
+        }));
+        let mut chosen = None;
+        ui.weak("Map size");
+        ui.horizontal(|ui| {
+            for (label, value) in ["X", "Y", "Z"].into_iter().zip(&mut state.size) {
+                ui.label(label);
+                ui.add(egui::DragValue::new(value).range(1..=4096));
+            }
+            let [x, y, z] = state.size;
+            let size = Coord3::new(x, y, z);
+            if ui
+                .add_enabled(size != old, egui::Button::new("Apply"))
+                .on_hover_text(
+                    "The map grows or shrinks at the top, the right and the last z-levels",
+                )
+                .clicked()
+            {
+                chosen = Some(PaneAction::Resize(map, size));
+            }
+        });
+        let [x, y, z] = state.size;
+        if x < old.x || y < old.y || z < old.z {
+            ui.colored_label(ui.visuals().warn_fg_color, "Tiles will be removed.");
+        }
+        ui.separator();
+        ui.checkbox(&mut self.screenshot_selection, "Screenshot Selection Only")
+            .on_hover_text("Only the selected tiles; otherwise the whole z-level");
+        let enabled = !self.screenshot_selection || selected > 0;
+        for (label, target) in [
+            ("Screenshot to File...", ShotTarget::File),
+            ("Screenshot to Clipboard", ShotTarget::Clipboard),
+        ] {
+            if ui
+                .add_enabled(enabled, egui::Button::new(label))
+                .on_hover_text("What the filters show, on black, 32 pixels a tile")
+                .on_disabled_hover_text("Select tiles first, or untick Screenshot Selection Only")
+                .clicked()
+            {
+                chosen = Some(PaneAction::Screenshot(target));
+            }
+        }
+        chosen
+    }
+
+    /// Pictures the map shown in a pane and puts the picture where `target` says.
+    fn screenshot(&mut self, ctx: &egui::Context, pane: usize, target: ShotTarget) {
+        let (Some(tab), Some(env)) = (self.workspace.shown_mut(pane), &mut self.env) else {
+            return;
+        };
+        let tab = MapTab::from(tab);
+        let path = match target {
+            ShotTarget::File => {
+                let name = tab.doc.path().and_then(Path::file_stem);
+                let name = name.map_or_else(|| "untitled".into(), |name| name.to_string_lossy());
+                let dialog = rfd::FileDialog::new()
+                    .set_title("Save screenshot")
+                    .add_filter("PNG image", &["png"])
+                    .set_file_name(format!("{name}.png"));
+                match dialog.save_file() {
+                    Some(path) => Some(path),
+                    None => return,
+                }
+            }
+            ShotTarget::Clipboard => None,
+        };
+        let selection = self.screenshot_selection;
+        let picture = match tab.screenshot(env, &self.visibility, self.multi_z, selection) {
+            Ok(picture) => picture,
+            Err(error) => {
+                self.errors.push(error);
+                return;
+            }
+        };
+        match path {
+            Some(path) => {
+                if let Err(error) = picture.save_png(&path) {
+                    self.errors
+                        .push(format!("Saving {}: {error}", path.display()));
+                }
+            }
+            None => {
+                let size = [picture.width as usize, picture.height as usize];
+                ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied(
+                    size,
+                    &picture.rgba,
+                ));
+            }
+        }
+    }
+
+    /// Resizes an open map, as one undo step.
+    fn resize_map(&mut self, map: DocId, size: Coord3) {
+        let Some(env) = &self.env else {
+            return;
+        };
+        let tx = resize(size, &env.defaults);
+        self.end_strokes(map);
+        if let Some(&view) = self.workspace.views_of(map).first()
+            && let Some(tab) = self.workspace.tab_mut(view)
+        {
+            self.errors
+                .extend(edit_error(tab.doc.apply("Resize Map", tx)));
+        }
+    }
+
+    /// What the window shows without an environment: the ones used lately, and their maps.
+    fn start_screen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if let Some(loading) = &self.env_loading {
+            ui.centered_and_justified(|ui| {
+                ui.label(format!("Loading {}...", file_name(&loading.path)));
+            });
+            return;
+        }
+        let mut open = false;
+        let mut env = None;
+        let mut map = None;
+        egui::ScrollArea::vertical()
+            .id_salt("start")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 8.0);
+                    ui.label("Open an environment (.dme) to begin.");
+                    ui.add_space(8.0);
+                    open = ui
+                        .add(egui::Button::new("Open...").shortcut_text("Ctrl+O"))
+                        .clicked();
+                    if !self.settings.recent_envs.is_empty() {
+                        ui.separator();
+                        ui.strong("Recent environments");
+                        for dme in &self.settings.recent_envs {
+                            if ui.button(dme.display().to_string()).clicked() {
+                                env = Some(dme.clone());
+                            }
+                        }
+                    }
+                    // Those whose environment is among the recent ones.
+                    let maps: Vec<(&PathBuf, &PathBuf)> = self
+                        .settings
+                        .recent_maps
+                        .iter()
+                        .filter_map(|map| Some((map, self.settings.env_of(map)?)))
+                        .collect();
+                    if !maps.is_empty() {
+                        ui.separator();
+                        ui.strong("Recent maps");
+                        for (path, dme) in maps {
+                            if ui
+                                .button(path.display().to_string())
+                                .on_hover_text(format!("In {}", dme.display()))
+                                .clicked()
+                            {
+                                map = Some((path.clone(), dme.clone()));
+                            }
+                        }
+                    }
+                });
+            });
+        if open {
+            self.open_dialog(&ctx);
+        }
+        if let Some(dme) = env {
+            self.load_env(&ctx, &dme);
+        }
+        if let Some((path, dme)) = map {
+            if path.is_file() {
+                self.load_env(&ctx, &dme);
+                // Queued until the environment is there.
+                self.open_map(&ctx, &path);
+            } else {
+                self.errors
+                    .push(format!("There is no file {}", path.display()));
+            }
+        }
+    }
+
     /// Does what was chosen for a pane, which takes the focus.
     fn pane_action(&mut self, ctx: &egui::Context, index: usize, action: PaneAction) {
         self.focus_pane(index);
@@ -1644,6 +1913,9 @@ impl SleepyApp {
             PaneAction::Layout(layout) => self.set_layout(layout),
             PaneAction::Close => self.close_pane(index),
             PaneAction::Show(map) => self.show_map(index, map),
+            PaneAction::Recent(path) => self.open_map_in(ctx, &path, index),
+            PaneAction::Resize(map, size) => self.resize_map(map, size),
+            PaneAction::Screenshot(target) => self.screenshot(ctx, index, target),
         }
     }
 
@@ -1658,6 +1930,7 @@ impl SleepyApp {
     /// The toolbar and the panes of maps.
     fn central(&mut self, ui: &mut egui::Ui) {
         if self.env.is_none() && self.workspace.is_empty() {
+            self.start_screen(ui);
             return;
         }
         self.toolbar(ui);
@@ -1880,7 +2153,9 @@ impl SleepyApp {
                     ui.add_space(ui.available_height() / 4.0);
                     ui.label("Open a map to show it here.");
                     ui.add_space(8.0);
-                    chosen = self.pane_items(ui, index);
+                    let others = self.open_map_items(ui, index);
+                    let open = self.open_items(ui);
+                    chosen = others.or(open).or(self.recent_items(ui));
                 });
             });
         if let Some(action) = chosen {
@@ -2081,16 +2356,7 @@ impl SleepyApp {
         let [x, y, z] = dialog.size;
         let size = Coord3::new(x, y, z);
         match resizing {
-            Some(map) => {
-                let tx = resize(size, &env.defaults);
-                self.end_strokes(map);
-                if let Some(&view) = self.workspace.views_of(map).first()
-                    && let Some(tab) = self.workspace.tab_mut(view)
-                {
-                    self.errors
-                        .extend(edit_error(tab.doc.apply("Resize Map", tx)));
-                }
-            }
+            Some(map) => self.resize_map(map, size),
             None => match new_map(size, &env.defaults) {
                 Ok(map) => {
                     self.end_focused_stroke();

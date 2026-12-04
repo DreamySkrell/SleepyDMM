@@ -4,7 +4,8 @@
 //! nothing outside that crate can change a map's tiles any other way. This crate adds the
 //! [`Document`] (an open map with undo/redo), edits built from ops ([`bulk`], [`tile_edit`]) and
 //! the map tools ([`tools`]) with their [`selection`] and [`clipboard`], the [`workspace`] of open
-//! maps and the panes that show them (arranged by a [`layout`]), and the [`scratchpad`].
+//! maps and the panes that show them (arranged by a [`layout`]), the [`scratchpad`], and pictures
+//! of maps ([`screenshot`]).
 
 pub mod bulk;
 pub mod clipboard;
@@ -15,6 +16,7 @@ pub mod map_size;
 pub mod prefabs;
 pub mod rebase;
 pub mod scratchpad;
+pub mod screenshot;
 pub mod search;
 pub mod selection;
 pub mod tile_edit;

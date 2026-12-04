@@ -25,6 +25,7 @@ use eframe::egui::{
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::map::{Coord3, EditError, Prefab};
+use sleepydmm_core::screenshot::{self, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tools::{AtomRef, Mark, Preview, Tool, ToolInput, ToolMods, ToolState};
@@ -39,7 +40,7 @@ use crate::panel_text::{POINTS_PER_NOTCH, wheel_points};
 /// Time per frame spent building chunks; the rest is built over the next frames.
 const BUILD_BUDGET: Duration = Duration::from_millis(12);
 /// Darkens the z-levels drawn below the current one, as StrongDMM's multi-Z rendering.
-const MULTI_Z_SHADOW: Color32 = Color32::from_black_alpha(89);
+const MULTI_Z_SHADOW: Color32 = Color32::from_black_alpha(MULTI_Z_SHADOW_ALPHA);
 const BACKGROUND: Color32 = Color32::from_rgb(24, 24, 30);
 /// StrongDMM's overlay colours (`overlay/color.go`).
 const OVERLAY_FILL: Color32 = Color32::from_rgba_premultiplied(64, 64, 64, 64);
@@ -351,6 +352,30 @@ impl MapTab<'_> {
         self.view
             .camera
             .zoom_at(center, step - self.view.camera.step());
+    }
+
+    /// A picture of what the view shows of its z-level, or of the selected tiles (on theirs).
+    pub fn screenshot(
+        &self,
+        env: &mut EnvState,
+        visibility: &Visibility,
+        multi_z: bool,
+        selection: bool,
+    ) -> Result<Picture, String> {
+        let shot = Shot {
+            z: self.view.z,
+            multi_z,
+            visibility,
+            atom_filter: self.view.chunks.atom_filter(),
+            tiles: selection.then(|| self.view.tools.selection()),
+        };
+        screenshot::render(self.doc.map(), &shot, &env.env, &mut env.looks)
+            .map_err(|error| format!("Screenshot: {error}"))
+    }
+
+    /// The number of selected tiles.
+    pub fn selected(&self) -> usize {
+        self.view.tools.selection().len()
     }
 
     /// Shows the map view and its status bar in the rest of `ui`.

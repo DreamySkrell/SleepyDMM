@@ -6,6 +6,7 @@
 //! rebuilt within a time budget per frame, visible ones only, so opening a large map or toggling a
 //! filter never stalls the UI.
 
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -358,9 +359,7 @@ struct Unsorted {
     quad: Quad,
 }
 
-/// Builds a chunk's quads: every visible prefab with a sprite (not hidden by type or by
-/// `atom_filter`), sorted by draw order. Ties keep
-/// tile order (rows from the top, so southern atoms cover northern ones) and map order.
+/// Builds a chunk: the quads of its tiles.
 pub fn build_chunk(
     map: &GridMap,
     id: ChunkId,
@@ -370,16 +369,60 @@ pub fn build_chunk(
     look: &mut dyn FnMut(&Prefab) -> Look,
 ) -> Chunk {
     let size = map.size();
-    let mut unsorted = Vec::new();
     let x_range = (id.cx * CHUNK_TILES + 1)..=((id.cx + 1) * CHUNK_TILES).min(size.x);
     let y_range = (id.cy * CHUNK_TILES + 1)..=((id.cy + 1) * CHUNK_TILES).min(size.y);
+    let quads = area_quads(map, id.z, x_range, y_range, visibility, atom_filter, look);
+    let bounds = quads
+        .iter()
+        .fold(Rect::NOTHING, |bounds, quad| bounds.union(&quad.rect));
+    Chunk {
+        quads,
+        bounds,
+        version,
+    }
+}
+
+/// The quads of a whole z-level, sorted over all of it (the map view sorts chunk by chunk).
+pub fn level_quads(
+    map: &GridMap,
+    z: i32,
+    visibility: &Visibility,
+    atom_filter: &AtomFilter,
+    look: &mut dyn FnMut(&Prefab) -> Look,
+) -> Vec<Quad> {
+    let size = map.size();
+    area_quads(
+        map,
+        z,
+        1..=size.x,
+        1..=size.y,
+        visibility,
+        atom_filter,
+        look,
+    )
+}
+
+/// The quads of a rectangle of tiles: every visible prefab with a sprite (not hidden by type or
+/// by `atom_filter`), sorted by draw order. Ties keep tile order (rows from the top, so southern
+/// atoms cover northern ones) and map order.
+fn area_quads(
+    map: &GridMap,
+    z: i32,
+    x_range: RangeInclusive<i32>,
+    y_range: RangeInclusive<i32>,
+    visibility: &Visibility,
+    atom_filter: &AtomFilter,
+    look: &mut dyn FnMut(&Prefab) -> Look,
+) -> Vec<Quad> {
+    let size = map.size();
+    let mut unsorted = Vec::new();
     for y in y_range.rev() {
         for x in x_range.clone() {
-            let Some(tile) = map.grid().get(Coord3::new(x, y, id.z)) else {
+            let Some(tile) = map.grid().get(Coord3::new(x, y, z)) else {
                 continue;
             };
             for (index, prefab) in tile.prefabs.iter().enumerate() {
-                let coord = Coord3::new(x, y, id.z);
+                let coord = Coord3::new(x, y, z);
                 if visibility.is_hidden(&prefab.path)
                     || atom_filter.hides(coord, index, &prefab.path)
                 {
@@ -397,13 +440,5 @@ pub fn build_chunk(
     }
     // Stable, so equal orders keep tile and map order.
     unsorted.sort_by_key(|quad| quad.order);
-    let quads: Vec<Quad> = unsorted.into_iter().map(|quad| quad.quad).collect();
-    let bounds = quads
-        .iter()
-        .fold(Rect::NOTHING, |bounds, quad| bounds.union(&quad.rect));
-    Chunk {
-        quads,
-        bounds,
-        version,
-    }
+    unsorted.into_iter().map(|quad| quad.quad).collect()
 }

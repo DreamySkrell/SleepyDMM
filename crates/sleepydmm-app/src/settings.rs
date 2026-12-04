@@ -37,6 +37,8 @@ pub struct Settings {
     pub multi_z: bool,
     /// Add picks the dir by the mouse's place in the tile.
     pub aim_dir: bool,
+    /// Screenshots are of the selection, not the whole z-level.
+    pub screenshot_selection: bool,
     /// The environment tree shows visibility checkboxes.
     pub tree_checkboxes: bool,
     pub search_by_area: bool,
@@ -64,6 +66,7 @@ impl Default for Settings {
             sanitize: true,
             multi_z: true,
             aim_dir: false,
+            screenshot_selection: false,
             tree_checkboxes: false,
             search_by_area: false,
             search_by_type: false,
@@ -88,6 +91,22 @@ impl Settings {
                 PaneLayout::Single
             }
         })
+    }
+
+    /// The recent environment a map belongs to: one in whose folder it is, the innermost if there
+    /// are several, then the most recently used.
+    pub fn env_of(&self, map: &Path) -> Option<&PathBuf> {
+        let containing = self.recent_envs.iter().filter_map(|dme| {
+            let folder = dme.parent().filter(|folder| map.starts_with(folder))?;
+            Some((folder.components().count(), dme))
+        });
+        // `max_by_key` takes the last of equals, so look from the oldest.
+        let mut found: Vec<_> = containing.collect();
+        found.reverse();
+        found
+            .into_iter()
+            .max_by_key(|&(depth, _)| depth)
+            .map(|(_, dme)| dme)
     }
 
     /// The recent maps under an environment's folder, newest first.
@@ -166,6 +185,26 @@ mod tests {
             found,
             [Path::new("D:/one/b.dmm"), Path::new("D:/one/maps/a.dmm")]
         );
+    }
+
+    #[test]
+    fn a_recent_map_belongs_to_the_innermost_latest_environment() {
+        let settings = Settings {
+            recent_envs: [
+                "D:/one/new.dme",
+                "D:/two/b.dme",
+                "D:/one/old.dme",
+                "D:/one/inner/c.dme",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+            ..Settings::default()
+        };
+        let env = |map: &str| settings.env_of(Path::new(map)).cloned();
+        assert_eq!(env("D:/one/maps/a.dmm"), Some("D:/one/new.dme".into()));
+        assert_eq!(env("D:/one/inner/a.dmm"), Some("D:/one/inner/c.dme".into()));
+        assert_eq!(env("D:/two/a.dmm"), Some("D:/two/b.dme".into()));
+        assert_eq!(env("D:/three/a.dmm"), None);
     }
 
     #[test]

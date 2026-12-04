@@ -15,7 +15,7 @@ pub use camera::{
 };
 pub use chunks::{
     AtomHit, CHUNK_TILES, Chunk, ChunkCache, ChunkId, Quad, UpdateResult, build_chunk, ghost_quads,
-    place_quad,
+    level_quads, place_quad,
 };
 pub use geom::{Point, Rect};
 pub use looks::{Look, LookCache};

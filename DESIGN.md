@@ -373,7 +373,8 @@ are added with the features that use them.
   path it was opened from. It follows the current map and selection while open, but keeps its
   scope: with "Selection" and nothing selected, it replaces nothing.
 - New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
-  Map > Resize is one undo step (`Op::Resize`). New tiles get `/world`'s turf and area.
+  Map > Resize, or the size fields in a pane's ⏷ menu, is one undo step (`Op::Resize`). New tiles
+  get `/world`'s turf and area.
 
 ### Map diff
 
@@ -422,6 +423,13 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   areas as the type filters say), "Hide found" hides what it found. It is set on the current tab
   only and follows the results as they are found again; `ChunkCache::set_atom_filter` rebuilds
   only the chunks of atoms whose hiding changed (all of them when "only found" goes on or off).
+- Screenshots (`screenshot`, from a pane's ⏷ menu) are composited on the CPU from the atlas, at
+  32 pixels a tile whatever the zoom, on black: the view's z-level (and those below with multi-Z)
+  as the type filters and the atom filter show it, without overlays or the focus's dimming. Draw
+  order is sorted over the whole level (the view sorts chunk by chunk). With "Screenshot Selection
+  Only" (saved between runs) the picture is the map cut along the selected tiles: their bounding
+  rectangle on their z-level, black outside them, so a sprite reaching in from a neighbour shows
+  and one reaching out is cut. Pictures over 2^28 pixels (512×512 tiles) are refused.
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
@@ -440,6 +448,13 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   button does, without a click. Holding S switches to Pick until it is released
   (`tools::ToolChoice`), so a mapper can pick an atom and go straight back to Add or Fill; 5
   switches to Pick for good.
+- **Pane menu** (the ⏷ after its tabs): maps open elsewhere, ways to open others, the shown map's
+  size and screenshots, Close View and the layouts. It stays open until something is chosen or
+  clicked outside it, so sizes can be typed. A pane without a map shows the maps open elsewhere,
+  the ways to open others and the environment's recent maps that aren't open.
+- **Without an environment** the centre offers Open, the recent environments, and the recent maps
+  whose environment is among them (`Settings::env_of`: the innermost folder holding the map, else
+  the most recently used).
 - **Bottom left:** the filters panel (resizable, scrolls; `filters.rs`): Areas, Turfs, Objects,
   Mobs, a line, then the codebase config's `[[filters]]` (Aurora: Pipes, Wires, Map Effects,
   Floor Decals), as plain clickable text (no button look: an eye and normal text while shown,
@@ -769,11 +784,15 @@ The toggle is in the toolbar only while Add is the tool.
   with Shift (pixel offset) and Alt
 - [x] Only `dir` is set (a type's default removes the var); no pixel offsets for wall-mounted things
 
-#### Stage 9e — code (done)
-- [x] Go to Definition on an atom in the tile menu, as in the environment tree
+### Stage 10 — pane menu and empty screens (done)
+- [x] Map size (X, Y, Z, Apply) in the ⏷ menu after a pane's tabs, for the map shown there
+- [x] Screenshots from the same menu: to a PNG file or the clipboard, of the z-level or only the
+  selected tiles, as the filters show it, on black
+- [x] Without an environment the window offers recent environments, and recent maps of any of them
+  (picking one loads its environment too)
+- [x] A pane without a map lists the maps open in other panes and recent maps
 
 ### Stage X — Unorganized TODO
-- [ ] view without any environment loaded (recent envs, recent maps in any env)
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
@@ -785,6 +804,7 @@ The toggle is in the toolbar only while Add is the tool.
 - [ ] Map-aware merge conflict resolution on a local branch
 - [ ] Autopipe and autowire (start from Aurora's `rust/bapi/src/misc/autopipe.rs` and `autowire.rs`)
 - [ ] Room generation
+- [ ] Airlock generation
 - [ ] Maybe: mark and recall (mark spots with number keys, and pan the view back to them)
 
 ## Open questions
