@@ -17,7 +17,7 @@ use sleepydmm_core::map_size::{new_map, resize};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::tools::{Tool, ToolChoice};
 use sleepydmm_core::var_edit::sanitize_document;
-use sleepydmm_core::view::Visibility;
+use sleepydmm_core::view::{AtomFilter, Visibility};
 
 use crate::env_state::{EnvState, file_name};
 use crate::filters::{self, Preset};
@@ -906,6 +906,14 @@ impl SleepyApp {
                     filters::show_all_buttons(ui, &mut self.visibility);
                 });
                 ui.separator();
+                match self.tabs.get_mut(self.active) {
+                    Some(tab) => tab.focus_buttons(ui),
+                    None => {
+                        ui.add_enabled(false, egui::Button::new("Focus on Selection"));
+                        ui.add_enabled(false, egui::Button::new("Clear Focus"));
+                    }
+                }
+                ui.separator();
                 if ui
                     .add(check_item("Multi-Z Rendering", self.multi_z).shortcut_text("Ctrl+0"))
                     .on_hover_text("Draw the z-levels below the current one, darkened")
@@ -1502,6 +1510,15 @@ impl eframe::App for SleepyApp {
             }
             let active = self.active;
             let has_env = self.env.is_some();
+            // The search's filter applies to the map it searched: the current one.
+            for (index, tab) in self.tabs.iter_mut().enumerate() {
+                if index == active {
+                    let filter = self.search.atom_filter(tab);
+                    tab.set_atom_filter(filter);
+                } else {
+                    tab.set_atom_filter(&AtomFilter::Off);
+                }
+            }
             match (self.tabs.get_mut(active), &mut self.env) {
                 (Some(tab), Some(env)) => {
                     tab.set_tool(self.tool.current());

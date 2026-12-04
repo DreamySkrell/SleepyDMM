@@ -110,6 +110,7 @@ impl MapTab {
         }
         ui.separator();
         self.select_menus(ui, env, coord, output);
+        self.focus_buttons(ui);
         ui.separator();
         let icon_size = ui.text_style_height(&egui::TextStyle::Button);
         for index in 0..count {
@@ -200,6 +201,29 @@ impl MapTab {
                 output.tool = Some(Tool::Select);
                 ui.close();
             }
+        }
+    }
+
+    /// Focus on Selection and Clear Focus (also in the View menu).
+    pub(crate) fn focus_buttons(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .add_enabled(
+                !self.tools.selection().is_empty(),
+                egui::Button::new("Focus on Selection"),
+            )
+            .on_hover_text("Dim everything outside the selected tiles; the focus stays on them")
+            .clicked()
+        {
+            self.focus_on_selection();
+            ui.close();
+        }
+        if ui
+            .add_enabled(self.has_focus(), egui::Button::new("Clear Focus"))
+            .on_hover_text("Stop dimming what is outside the focus")
+            .clicked()
+        {
+            self.clear_focus();
+            ui.close();
         }
     }
 

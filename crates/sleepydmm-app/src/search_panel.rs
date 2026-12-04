@@ -1,7 +1,8 @@
 //! The search panel: finds atoms on the current map by exact type (typed) or by prefab (from the
 //! prefabs and tile menus), and jumps to, picks, deletes or replaces them, one at a time or all at
 //! once. Results can be limited to the selection, and grouped by area (most results first; each
-//! group can be collapsed).
+//! group can be collapsed). The map can show only what was found (among objs and mobs), or hide
+//! it.
 //!
 //! Results are worked out again whenever the map, the tab or the selection changes, so they never
 //! point at atoms that have gone.
@@ -15,6 +16,7 @@ use sleepydmm_core::search::{Query, delete_found, find, group_by_area, replace_f
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tile_edit::{TileDefaults, remove_atom, replace_atom};
 use sleepydmm_core::tools::{AtomRef, edit_atom};
+use sleepydmm_core::view::AtomFilter;
 
 use crate::map_tab::{MapTab, TabOutput};
 
@@ -37,6 +39,18 @@ enum Row {
     Atom(usize),
 }
 
+/// What the map shows of the results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum FoundFilter {
+    /// Everything, as the type filters say.
+    #[default]
+    All,
+    /// Among objs and mobs, only what was found.
+    Only,
+    /// Everything but what was found.
+    Hide,
+}
+
 #[derive(Default)]
 pub struct SearchPanel {
     /// The search box.
@@ -57,6 +71,10 @@ pub struct SearchPanel {
     current: Option<usize>,
     /// The search box's text isn't a type path.
     bad_text: bool,
+    found_filter: FoundFilter,
+    /// What `found_filter` hides of `results`, rebuilt when `filter_dirty`.
+    atom_filter: AtomFilter,
+    filter_dirty: bool,
 }
 
 /// What a button in the results did.
@@ -88,6 +106,7 @@ impl SearchPanel {
         if text.is_empty() {
             self.query = None;
             self.results.clear();
+            self.filter_dirty = true;
         } else if text.starts_with('/') {
             self.search(Query::Type(text.to_owned()));
         } else {
@@ -131,7 +150,24 @@ impl SearchPanel {
             }
             self.current = self.current.filter(|&i| i < self.results.len());
             self.found = Some(found);
+            self.filter_dirty = true;
         }
+    }
+
+    /// The atoms to hide on `tab`'s map, so it shows only what was found or all but that.
+    pub fn atom_filter(&mut self, tab: &MapTab) -> &AtomFilter {
+        self.refresh(tab);
+        if self.filter_dirty {
+            self.filter_dirty = false;
+            let places = || self.results.iter().map(|a| (a.coord, a.index)).collect();
+            self.atom_filter = match self.found_filter {
+                _ if self.query.is_none() => AtomFilter::Off,
+                FoundFilter::All => AtomFilter::Off,
+                FoundFilter::Only => AtomFilter::Only(places()),
+                FoundFilter::Hide => AtomFilter::Hide(places()),
+            };
+        }
+        &self.atom_filter
     }
 
     /// Jumps to the next result (`step` 1) or the previous one (-1), wrapping around, as
@@ -211,6 +247,24 @@ impl SearchPanel {
                 .on_hover_text("Only atoms on the selected tiles (Select tool)");
             ui.checkbox(&mut self.by_area, "By area")
                 .on_hover_text("Group the results by area, the area with the most first");
+            let before = self.found_filter;
+            egui::ComboBox::from_id_salt("found_filter")
+                .selected_text(match self.found_filter {
+                    FoundFilter::All => "Show all",
+                    FoundFilter::Only => "Show only found",
+                    FoundFilter::Hide => "Hide found",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.found_filter, FoundFilter::All, "Show all")
+                        .on_hover_text("Show the map as the type filters say");
+                    ui.selectable_value(&mut self.found_filter, FoundFilter::Only, "Show only found")
+                        .on_hover_text(
+                            "Hide the objs and mobs that weren't found; turfs and areas stay                              as the type filters say",
+                        );
+                    ui.selectable_value(&mut self.found_filter, FoundFilter::Hide, "Hide found")
+                        .on_hover_text("Hide what was found");
+                });
+            self.filter_dirty |= self.found_filter != before;
             ui.separator();
             let any = !self.results.is_empty();
             if ui

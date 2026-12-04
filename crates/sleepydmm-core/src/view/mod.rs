@@ -2,12 +2,14 @@
 //!
 //! The app only turns [`Chunk`] quads into meshes and input into [`Camera`] calls.
 
+mod atom_filter;
 mod camera;
 mod chunks;
 mod geom;
 mod looks;
 mod visibility;
 
+pub use atom_filter::AtomFilter;
 pub use camera::{
     Camera, MAX_ZOOM_STEP, MIN_ZOOM_STEP, TILE_SIZE, map_world_size, tile_at, tile_rect,
 };

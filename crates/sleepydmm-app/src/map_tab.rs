@@ -25,9 +25,10 @@ use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::map::{Changes, Coord3, EditError, Prefab};
 use sleepydmm_core::search::Query;
+use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tools::{AtomRef, Mark, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
-    self, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
+    self, AtomFilter, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
 };
 
 use crate::env_state::{EnvState, file_name};
@@ -52,6 +53,8 @@ const ERASE_TINT: Color32 = Color32::from_rgba_premultiplied(128, 0, 0, 128);
 /// Opacity of the selected prefab's ghost under Add and Fill.
 const GHOST_OPACITY: f32 = 0.6;
 const FLASH_TIME: Duration = Duration::from_millis(1200);
+/// Darkens what is outside the focus.
+const FOCUS_DIM: Color32 = Color32::from_black_alpha(170);
 
 /// What the map view needs from the rest of the editor to run tools.
 pub struct EditInput<'a> {
@@ -132,6 +135,15 @@ pub struct MapTab {
     pub view_rect: Rect,
     /// A tile to flash, and when that started (StrongDMM's tile flick, after a jump to it).
     flash: Option<(Coord3, Instant)>,
+    /// The tiles in focus: everything else is dimmed.
+    focus_tiles: Option<Focus>,
+}
+
+/// Tiles in focus, and the runs of tiles outside them for a map of `size`, to dim.
+struct Focus {
+    tiles: Selection,
+    size: Coord3,
+    outside: Vec<(i32, i32, i32)>,
 }
 
 impl MapTab {
@@ -157,6 +169,7 @@ impl MapTab {
             quads_drawn: 0,
             view_rect: Rect::NOTHING,
             flash: None,
+            focus_tiles: None,
         }
     }
 
@@ -285,6 +298,32 @@ impl MapTab {
         self.flash = Some((coord, Instant::now()));
     }
 
+    /// Focuses on the selected tiles: everything else is dimmed, until [`clear_focus`]. The
+    /// focus keeps these tiles when the selection changes.
+    ///
+    /// [`clear_focus`]: Self::clear_focus
+    pub fn focus_on_selection(&mut self) {
+        let tiles = self.tools.selection().clone();
+        self.focus_tiles = (!tiles.is_empty()).then(|| Focus {
+            tiles,
+            size: Coord3::new(0, 0, 0),
+            outside: Vec::new(),
+        });
+    }
+
+    pub fn clear_focus(&mut self) {
+        self.focus_tiles = None;
+    }
+
+    pub fn has_focus(&self) -> bool {
+        self.focus_tiles.is_some()
+    }
+
+    /// Hides single atoms (the search panel's filter).
+    pub fn set_atom_filter(&mut self, filter: &AtomFilter) {
+        self.chunks.set_atom_filter(filter);
+    }
+
     pub fn zoom_to(&mut self, step: i32) {
         let center = to_point(self.view_rect.size() / 2.0);
         self.camera.zoom_at(center, step - self.camera.step());
@@ -316,6 +355,16 @@ impl MapTab {
                 ui.separator();
                 ui.monospace(format!("{selected} selected"))
                     .on_hover_text("Selected tiles (Ctrl+D deselects)");
+            }
+            if let Some(focus) = &self.focus_tiles {
+                ui.separator();
+                if ui
+                    .link(format!("{} in focus", focus.tiles.len()))
+                    .on_hover_text("Tiles in focus; the rest is dimmed. Click to clear the focus")
+                    .clicked()
+                {
+                    self.clear_focus();
+                }
             }
             ui.separator();
             ui.monospace(format!("{:.0}%", self.camera.zoom() * 100.0))
@@ -435,6 +484,7 @@ impl MapTab {
             painter.rect_filled(visible_rect, 0.0, MULTI_Z_SHADOW);
         }
         self.paint_level(&painter, env, self.z, visible);
+        self.paint_focus(&painter);
 
         // Map border and hovered tile, one screen pixel wide.
         let pixel = 1.0 / self.camera.zoom();
@@ -629,6 +679,28 @@ impl MapTab {
                 Stroke::new(2.0 * pixel, color),
                 StrokeKind::Inside,
             );
+        }
+    }
+
+    /// Dims what is outside the focus: on its z-level the tiles outside it, on others all of it.
+    fn paint_focus(&mut self, painter: &egui::Painter) {
+        let size = self.doc.map().size();
+        let Some(focus) = &mut self.focus_tiles else {
+            return;
+        };
+        let world = map_world_size(size);
+        if focus.tiles.z() != Some(self.z) {
+            let map = Rect::from_min_size(Pos2::ZERO, Vec2::new(world.x, world.y));
+            painter.rect_filled(map, 0.0, FOCUS_DIM);
+            return;
+        }
+        if focus.size != size {
+            focus.size = size;
+            focus.outside = focus.tiles.outside_runs(size.x, size.y);
+        }
+        let tile_rect = |x, y| to_rect(view::tile_rect(x, y, size));
+        for &(y, x0, x1) in &focus.outside {
+            painter.rect_filled(tile_rect(x0, y).union(tile_rect(x1, y)), 0.0, FOCUS_DIM);
         }
     }
 

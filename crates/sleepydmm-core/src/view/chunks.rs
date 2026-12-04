@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use sleepydmm_map::{Changes, Coord3, GridMap, Prefab};
 
+use super::atom_filter::AtomFilter;
 use super::camera::{TILE_SIZE, tile_rect};
 use super::geom::{Point, Rect};
 use super::looks::Look;
@@ -82,6 +83,7 @@ pub struct ChunkCache {
     rows: i32,
     slots: Vec<Slot>,
     visibility_generation: Option<u64>,
+    atom_filter: AtomFilter,
 }
 
 /// Source of [`Chunk::version`]s: unique across caches, so a cache that starts over never reuses
@@ -104,6 +106,7 @@ impl ChunkCache {
             rows,
             slots,
             visibility_generation: None,
+            atom_filter: AtomFilter::Off,
         }
     }
 
@@ -164,7 +167,9 @@ impl ChunkCache {
     /// the cache starts over.
     pub fn invalidate(&mut self, map: &GridMap, changes: &Changes) {
         if changes.whole_map || map.size() != self.size {
+            let filter = std::mem::take(&mut self.atom_filter);
             *self = ChunkCache::new(map.size());
+            self.atom_filter = filter;
             return;
         }
         for &coord in &changes.tiles {
@@ -172,6 +177,28 @@ impl ChunkCache {
                 self.slots[index].dirty = true;
             }
         }
+    }
+
+    /// Hides single atoms on top of the type filters; the chunks it changes are rebuilt.
+    pub fn set_atom_filter(&mut self, filter: &AtomFilter) {
+        if *filter == self.atom_filter {
+            return;
+        }
+        match self.atom_filter.changed_tiles(filter) {
+            Some(tiles) => {
+                for coord in tiles {
+                    if let Some(index) = self.index(Self::chunk_of(coord)) {
+                        self.slots[index].dirty = true;
+                    }
+                }
+            }
+            None => self.invalidate_all(),
+        }
+        self.atom_filter = filter.clone();
+    }
+
+    pub fn atom_filter(&self) -> &AtomFilter {
+        &self.atom_filter
     }
 
     /// Marks every chunk out of date (they keep their quads until rebuilt).
@@ -214,7 +241,7 @@ impl ChunkCache {
                 break;
             }
             let version = NEXT_VERSION.fetch_add(1, Ordering::Relaxed);
-            let chunk = build_chunk(map, id, visibility, version, look);
+            let chunk = build_chunk(map, id, visibility, &self.atom_filter, version, look);
             self.slots[index] = Slot {
                 chunk: Some(chunk),
                 dirty: false,
@@ -313,12 +340,14 @@ struct Unsorted {
     quad: Quad,
 }
 
-/// Builds a chunk's quads: every visible prefab with a sprite, sorted by draw order. Ties keep
+/// Builds a chunk's quads: every visible prefab with a sprite (not hidden by type or by
+/// `atom_filter`), sorted by draw order. Ties keep
 /// tile order (rows from the top, so southern atoms cover northern ones) and map order.
 pub fn build_chunk(
     map: &GridMap,
     id: ChunkId,
     visibility: &Visibility,
+    atom_filter: &AtomFilter,
     version: u64,
     look: &mut dyn FnMut(&Prefab) -> Look,
 ) -> Chunk {
@@ -332,7 +361,10 @@ pub fn build_chunk(
                 continue;
             };
             for (index, prefab) in tile.prefabs.iter().enumerate() {
-                if visibility.is_hidden(&prefab.path) {
+                let coord = Coord3::new(x, y, id.z);
+                if visibility.is_hidden(&prefab.path)
+                    || atom_filter.hides(coord, index, &prefab.path)
+                {
                     continue;
                 }
                 let look = look(prefab);

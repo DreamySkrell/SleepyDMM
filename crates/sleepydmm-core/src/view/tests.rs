@@ -100,6 +100,7 @@ fn quads_are_placed_and_sorted() {
         &map,
         ChunkId { z: 1, cx: 0, cy: 0 },
         &Visibility::new(),
+        &AtomFilter::Off,
         7,
         &mut fake_look,
     );
@@ -133,14 +134,37 @@ fn hidden_types_leave_no_quads() {
     let mut visibility = Visibility::new();
     visibility.toggle("/area");
     let id = ChunkId { z: 1, cx: 0, cy: 0 };
-    let chunk = build_chunk(&map, id, &visibility, 0, &mut fake_look);
+    let chunk = build_chunk(&map, id, &visibility, &AtomFilter::Off, 0, &mut fake_look);
     assert_eq!(chunk.quads.len(), 16);
     assert!(chunk.quads.iter().all(|q| q.uv[0] == uv_of("/turf/floor")));
 
     visibility.toggle("/turf");
-    let chunk = build_chunk(&map, id, &visibility, 0, &mut fake_look);
+    let chunk = build_chunk(&map, id, &visibility, &AtomFilter::Off, 0, &mut fake_look);
     assert!(chunk.quads.is_empty());
     assert_eq!(chunk.bounds, Rect::NOTHING);
+}
+
+#[test]
+fn atom_filter_hides_atoms_and_rebuilds_their_chunks() {
+    // 40 wide: two chunks across.
+    let map = floor_map(Coord3::new(40, 4, 1));
+    let mut cache = ChunkCache::new(map.size());
+    build_all(&mut cache, &map, 1, &Visibility::new());
+    let left = ChunkId { z: 1, cx: 0, cy: 0 };
+    let right = ChunkId { z: 1, cx: 1, cy: 0 };
+    let floor = (Coord3::new(1, 1, 1), 0);
+    cache.set_atom_filter(&AtomFilter::Hide([floor].into()));
+    assert!(cache.is_dirty(left));
+    assert!(!cache.is_dirty(right), "only the chunk of the hidden atom");
+    build_all(&mut cache, &map, 1, &Visibility::new());
+    // 16x4 tiles of a turf and an area, one turf hidden.
+    assert_eq!(cache.get(left).unwrap().quads.len(), 16 * 4 * 2 - 1);
+    // The same filter again changes nothing.
+    cache.set_atom_filter(&AtomFilter::Hide([floor].into()));
+    assert!(!cache.is_dirty(left));
+    // Only found: turfs and areas stay, so every chunk may change.
+    cache.set_atom_filter(&AtomFilter::Only([floor].into()));
+    assert!(cache.is_dirty(left) && cache.is_dirty(right));
 }
 
 #[test]

@@ -331,6 +331,15 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   map.
   One filter for the whole app; hiding a type hides its subtypes.
   Rules are stored only for toggled paths, and a lookup walks up the path to the nearest rule.
+- Focus (per tab): Focus on Selection (View menu, tile menu) keeps the selected tiles; the map
+  outside them is drawn under a dark overlay (`Selection::outside_runs`, cached per map size),
+  and other z-levels entirely. It is view only: hit tests and tools work as without it. The
+  status bar shows the tiles in focus; clicking that clears it.
+- Atom filter (`AtomFilter`): hides single atoms by place (tile, index), on top of the type
+  filters. The search panel's "Show only found" hides the objs and mobs it didn't find (turfs and
+  areas as the type filters say), "Hide found" hides what it found. It is set on the current tab
+  only and follows the results as they are found again; `ChunkCache::set_atom_filter` rebuilds
+  only the chunks of atoms whose hiding changed (all of them when "only found" goes on or off).
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
@@ -531,7 +540,7 @@ Split in three, like stage 4. StrongDMM is no longer the reference (except for h
 - [ ] Maybe: Perf work in loading the .dme (moved to its own session; reopening the last
   environment at startup already hides most of the wait)
 
-### Stage 6 — selection and focus
+### Stage 6 — selection and focus (done)
 Shape selections beyond rectangles, then narrow the view to what matters: the selection, or what
 a search found. Selecting single atoms (rather than tiles) is left for later; so is
 "select-in-selection" until its use is clearer.
@@ -548,12 +557,12 @@ a search found. Selecting single atoms (rather than tiles) is left for later; so
 - [x] Both have "Without Walls" (the default) and "With Walls" (the fill plus one ring of tiles
   around it, diagonals included, whatever is on them)
 
-#### Stage 6b — focus
-- [ ] Focus on Selection: everything outside the selected tiles is dimmed (other z-levels
+#### Stage 6b — focus (done)
+- [x] Focus on Selection: everything outside the selected tiles is dimmed (other z-levels
   entirely). The focus keeps the tiles it was made from, so the selection can then change inside
   it; Clear Focus ends it. View only: editing outside the focus still works (may be revised with
   atom selection)
-- [ ] Filter searched atoms (search panel): show only what was found (other objs and mobs hidden;
+- [x] Filter searched atoms (search panel): show only what was found (other objs and mobs hidden;
   turfs and areas as the type filters say), or hide what was found. Follows the results as they
   are found again
 

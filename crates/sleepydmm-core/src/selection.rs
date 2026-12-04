@@ -120,6 +120,35 @@ impl Selection {
         runs
     }
 
+    /// The tiles of a `width`×`height` map outside the selection, as runs along rows like
+    /// [`runs`](Self::runs): what a focus dims.
+    pub fn outside_runs(&self, width: i32, height: i32) -> Vec<(i32, i32, i32)> {
+        let inside = self.runs();
+        let mut runs = Vec::new();
+        let mut next = inside.iter().peekable();
+        for y in 1..=height {
+            let mut x = 1;
+            while let Some(&&(ry, x0, x1)) = next.peek() {
+                if ry > y {
+                    break;
+                }
+                next.next();
+                if ry < y {
+                    continue;
+                }
+                if x0 > x {
+                    runs.push((y, x, (x0 - 1).min(width)));
+                }
+                x = x.max(x1 + 1);
+            }
+            if x <= width {
+                runs.push((y, x, width));
+            }
+        }
+        runs.retain(|&(_, x0, x1)| x0 <= x1);
+        runs
+    }
+
     /// The selected tiles with a side on the selection's border, and which sides those are.
     pub fn border(&self) -> Vec<(Coord3, Border)> {
         let out = |x, y, z| !self.tiles.contains(&Coord3::new(x, y, z));
@@ -304,6 +333,22 @@ mod tests {
         // 4x4 minus what falls off the map at x=0 and y=0: 3x3.
         assert_eq!(ringed.len(), 9);
         assert!(ringed.contains(Coord3::new(3, 3, 1)));
+    }
+
+    #[test]
+    fn outside_runs_fill_the_gaps() {
+        let mut tiles: Vec<Coord3> = Selection::rect(Coord3::new(2, 2, 1), Coord3::new(3, 2, 1))
+            .tiles()
+            .collect();
+        tiles.push(Coord3::new(5, 2, 1));
+        let selection = Selection::from_tiles(tiles);
+        assert_eq!(
+            selection.outside_runs(5, 3),
+            [(1, 1, 5), (2, 1, 1), (2, 4, 4), (3, 1, 5)]
+        );
+        assert_eq!(Selection::new().outside_runs(2, 1), [(1, 1, 2)]);
+        let all = Selection::rect(Coord3::new(1, 1, 1), Coord3::new(2, 2, 1));
+        assert!(all.outside_runs(2, 2).is_empty());
     }
 
     #[test]
