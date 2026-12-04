@@ -5,7 +5,7 @@
 //! The menu acts on the tile that was right-clicked. Its edits are core calls; quick edits that are
 //! dragged change the map live and become one undo step when let go, as StrongDMM's.
 
-use eframe::egui::{self, PopupCloseBehavior, Response};
+use eframe::egui::{self, PopupCloseBehavior, Response, TextWrapMode};
 use sleepydmm_core::map::{AtomKind, Constant, Coord3, atom_kind};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::{RoomBounds, area_of, select_area, select_room};
@@ -16,6 +16,9 @@ use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
 use super::{EditInput, MapTab, TabOutput, TileAction};
 use crate::env_state::EnvState;
+
+/// The widest the menu gets, in points; longer atom labels are shortened to fit.
+const MENU_WIDTH: f32 = 320.0;
 
 /// Dirs in the order StrongDMM's dir slider steps through them: a 4-dir icon uses the first four.
 const DIRS: [(i32, &str); 8] = [
@@ -28,6 +31,30 @@ const DIRS: [(i32, &str); 8] = [
     (9, "NW"),
     (6, "SE"),
 ];
+
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+        .size()
+        .x
+}
+
+/// `name [path]`, leaving out as few of the path's middle segments as makes it fit: the root and
+/// the end tell atoms apart best. The shortest form is returned even if it doesn't fit.
+fn elide_label(name: &str, path: &str, fits: impl Fn(&str) -> bool) -> String {
+    let mut label = format!("{name} [{path}]");
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    // `kept` is how many segments stay after the root.
+    for kept in (1..segments.len().saturating_sub(1)).rev() {
+        if fits(&label) {
+            break;
+        }
+        let tail = segments[segments.len() - kept..].join("/");
+        label = format!("{name} [/{}/…/{tail}]", segments[0]);
+    }
+    label
+}
 
 impl MapTab {
     /// Shows the menu of `menu_tile` while it is open.
@@ -62,6 +89,7 @@ impl MapTab {
             return;
         };
         let count = tile.prefabs.len();
+        ui.set_max_width(MENU_WIDTH);
         ui.add_enabled(
             false,
             egui::Button::new(format!("X:{:03} Y:{:03} Z:{}", coord.x, coord.y, coord.z)),
@@ -124,14 +152,32 @@ impl MapTab {
                 .and_then(Constant::as_str)
                 .map(str::to_owned)
                 .unwrap_or_default();
-            let label = format!("{name} [{}]", atom.prefab.path);
+            let full = format!("{name} [{}]", atom.prefab.path);
+            // What is left beside the button's padding, icon and submenu arrow.
+            let spacing = ui.spacing();
+            let room = MENU_WIDTH
+                - 2.0 * spacing.button_padding.x
+                - 2.0 * (icon_size + spacing.icon_spacing);
+            let label = elide_label(&name, &atom.prefab.path, |text| {
+                text_width(ui, text) <= room
+            });
+            let shortened = label != full;
             let look = env.looks.look(&env.env, &atom.prefab);
             let icon = env.icon_of(ui.ctx(), look, icon_size);
             let submenu = |ui: &mut egui::Ui| self.atom_menu(ui, env, edit, &atom, output);
-            match icon {
-                Some(icon) => ui.menu_image_text_button(icon, label, submenu),
-                None => ui.menu_button(label, submenu),
-            };
+            // A name too long even beside the shortest path is cut off at the end.
+            let response = ui
+                .scope(|ui| {
+                    ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+                    match icon {
+                        Some(icon) => ui.menu_image_text_button(icon, label, submenu).response,
+                        None => ui.menu_button(label, submenu).response,
+                    }
+                })
+                .inner;
+            if shortened {
+                response.on_hover_text(full);
+            }
         }
     }
 
@@ -388,5 +434,31 @@ impl MapTab {
             self.doc.commit();
         }
         error
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::elide_label;
+
+    fn elide(path: &str, max: usize) -> String {
+        elide_label("cup", path, |text| text.chars().count() <= max)
+    }
+
+    #[test]
+    fn short_labels_are_kept() {
+        assert_eq!(elide("/obj/item/cup", 40), "cup [/obj/item/cup]");
+    }
+
+    #[test]
+    fn long_paths_lose_their_middle() {
+        let path = "/obj/item/drinks/glass/coffeecup/green/dark";
+        assert_eq!(elide(path, 36), "cup [/obj/…/coffeecup/green/dark]");
+        assert_eq!(elide(path, 5), "cup [/obj/…/dark]");
+    }
+
+    #[test]
+    fn paths_with_no_middle_are_kept() {
+        assert_eq!(elide("/obj/item", 5), "cup [/obj/item]");
     }
 }

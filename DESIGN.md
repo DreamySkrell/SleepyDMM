@@ -253,7 +253,8 @@ are added with the features that use them.
   instead, from where Shift went down. It picks the atom.
 - Tile menu (right click): coordinates, undo/redo, the
   clipboard actions, then every atom of the tile, hidden ones included, with its icon, `name` and
-  path. Per atom: quick edit (Nudge X/Y for movables, a dir slider over the icon state's
+  path. The menu's width is capped: long paths lose middle segments (`/obj/…/green/dark`), and hovering
+  shows the whole label. Per atom: quick edit (Nudge X/Y for movables, a dir slider over the icon state's
   directions; dragging edits live and makes one undo step on release), Move to Top / Up / Down /
   to Bottom among the tile's objs and mobs, Select (pick), Delete, Replace, Reset to Default. `tools::edit_atom`
   applies these. Quick edit is always shown and nudges `pixel_x/y`.
