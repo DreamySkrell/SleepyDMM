@@ -1,15 +1,21 @@
 # SleepyDMM design
 
-SleepyDMM is a map editor for Space Station 13 `.dmm` maps, written in Rust. It follows
-[StrongDMM](https://github.com/SpaiR/StrongDMM): open a codebase (`.dme`), then edit its maps in tabs.
-Aurora is the primary target.
+SleepyDMM is a map editor for Space Station 13 `.dmm` maps, written in Rust: open a codebase
+(`.dme`), then edit its maps in tabs. Aurora is the primary target.
+
+It started as a reimplementation of [StrongDMM](https://github.com/SpaiR/StrongDMM) and reached
+parity with it in stage 4. From stage 5 on, the aim is a better editor, not a copy: StrongDMM is no
+longer the reference for how things should work (its hotkeys stay, so mappers feel at home). The
+remaining mentions of it below explain where we deliberately differ, or why a behaviour is what
+mappers expect.
 
 This document records decisions and their reasons, the architecture, and the roadmap.
 Update it when a decision changes or a roadmap item is done.
 
 ## Goals
 
-- **StrongDMM parity first**, then improvements, then new features (see [Roadmap](#roadmap)).
+- **A better map editor than what exists.** Parity with StrongDMM was the first step (done);
+  now polish, then new features (see [Roadmap](#roadmap)).
 - **Headless core.** All map editing lives in library crates with no UI dependency. Every operation
   is tested and can be used from the CLI and from scripts.
 - **Minimal diffs.** Opening and saving a map makes no functional change, and an edit changes only
@@ -34,15 +40,15 @@ Update it when a decision changes or a roadmap item is done.
 | Decision | Reason |
 |---|---|
 | Rust + egui/eframe | Simple immediate-mode UI. Move map rendering to a custom wgpu paint callback only if egui meshes prove too slow. |
-| SpacemanDMM (git dependency) for parsing `.dm`, `.dmi` and `.dmm` | Mature and used by StrongDMM. We do not write our own parsers. Pinned to the same rev as Aurora's `rust/bapi` (`6c5a751`) so both tools behave the same; bump on purpose. |
+| SpacemanDMM (git dependency) for parsing `.dm`, `.dmi` and `.dmm` | Mature and widely used. We do not write our own parsers. Pinned to the same rev as Aurora's `rust/bapi` (`6c5a751`) so both tools behave the same; bump on purpose. |
 | Our own TGM writer (a port of SpacemanDMM's `save_tgm`) | SpacemanDMM's writer can't keep the key length, and its value formatting corrupts some maps. See [Saving](#saving-and-keys). |
 | GPL-3.0 | SpacemanDMM and StrongDMM are GPL-3.0. |
 | Map model = grid of tiles that remember their original key | Gives minimal diffs. Taken from Aurora's mapmanip (see below). |
 | Every edit is a data value (`Op`) | One code path for UI, undo/redo, CLI, scripts and tests. |
 | `Op` and `apply` live in `sleepydmm-map`; grid mutation is private to it | The compiler enforces that maps change only through ops. Undo history and tools stay in core. |
-| Few primitive ops: `SetTile`, `Resize`, `SetGrid` | Finer edits (add a prefab, set a var) build a new prefab list and use `SetTile`. Fewer inverses to get wrong; StrongDMM's undo is per-tile before/after too. |
-| A tile's original key belongs to its location | As in StrongDMM and mapmerge2. Edits never move or change it; resize keeps it for tiles that stay. |
-| New keys come from a hash of the tile's contents | Spread out like StrongDMM's and mapmerge2's random keys (fewer merge collisions), but deterministic, and two branches adding the same contents pick the same key. |
+| Few primitive ops: `SetTile`, `Resize`, `SetGrid` | Finer edits (add a prefab, set a var) build a new prefab list and use `SetTile`. Fewer inverses to get wrong. |
+| A tile's original key belongs to its location | As in mapmerge2. Edits never move or change it; resize keeps it for tiles that stay. |
+| New keys come from a hash of the tile's contents | Spread out like mapmerge2's random keys (fewer merge collisions), but deterministic, and two branches adding the same contents pick the same key. |
 | Selection is a set of tiles, not a rectangle | Selecting a room by its walls is then just a flood fill. |
 | Map diffs compare tiles, not keys | Key numbering is irrelevant to what changed. |
 | Codebase rules in config files; `configs/aurora.toml` is committed | Walls, pipe/cable types, decal types etc. differ per codebase. |
@@ -78,11 +84,11 @@ author is this project's author, and it was copied in with permission.
 
 - `Tile { key_suggestion: Option<TileKey>, prefabs: Vec<dmm::Prefab> }`: a tile's contents plus
   the key it had when loaded. `TileKey` is our own key index type, because `dmm::Key` is opaque.
-- `TileGrid`: a flat `Vec<Tile>` indexed by 1-based `Coord3` (matching in-game and StrongDMM
+- `TileGrid`: a flat `Vec<Tile>` indexed by 1-based `Coord3` (matching in-game
   coordinates). Out-of-bounds coordinates return `None` rather than wrapping. Outside the crate it
   can be built (`new`, `from_fn`) but not changed.
 - A tile's prefabs are kept in map order: movables, then the turf, then the area (`AtomKind`).
-  StrongDMM sorts tiles this way on save and mapmerge2 enforces it; edits keep the order
+  mapmerge2 enforces this; edits keep the order
   (`insert_prefab`), but saving never re-sorts, so unchanged maps stay byte-identical.
 - A tile never has an empty prefab list: SpacemanDMM reads `()` as one prefab with an empty path.
   `apply` rejects such edits and saving refuses such maps.
@@ -95,12 +101,11 @@ Goal: no functional change, and the smallest possible diff.
 
 Result: all 351 Aurora maps load and save **byte-identical**.
 
-**Keys** (`assign_keys`). Matches StrongDMM's save (`dmmsave/save_process.go`) and Aurora's
-mapmerge2 (`tools/mapmerge2/mapmerge.py`, run by the pre-commit hook), which follow nearly the same
-rules. Each pass visits tiles in index order, so the result is deterministic:
+**Keys** (`assign_keys`). Matches Aurora's mapmerge2 (`tools/mapmerge2/mapmerge.py`, run by the
+pre-commit hook), so saving here and running mapmerge2 agree. Each pass visits tiles in index order, so the result is deterministic:
 1. A tile whose prefabs still match the source dictionary's entry for its key keeps that key.
-   Duplicate dictionary entries (same prefabs under two keys) are kept as they are. (StrongDMM keeps
-   one of them at random; keeping both is a smaller diff.)
+   Duplicate dictionary entries (same prefabs under two keys) are kept as they are. (Keeping both is a
+   smaller diff than keeping one.)
 2. Otherwise, if its prefabs are already used under some key, or match any entry of the source
    dictionary, even one no tile uses any more, it reuses that key (the lowest one for duplicates).
    So swapping two tiles changes only two grid lines.
@@ -108,17 +113,16 @@ rules. Each pass visits tiles in index order, so the result is deterministic:
    a key is edited, the key keeps its name and only its dictionary entry changes. This runs after
    pass 2 for all tiles, so new contents never take a key that old contents elsewhere still need.
 4. Otherwise it gets a new key: a stable (FNV-1a) hash of its prefabs picks a starting key among the
-   keys of the current length, then the next free one (`new_key_for`). StrongDMM and mapmerge2
-   pick at random; the hash spreads keys the same way but is reproducible. If a developer has
+   keys of the current length, then the next free one (`new_key_for`). mapmerge2 picks at
+   random; the hash spreads keys the same way but is reproducible. If a developer has
    mapmerge2's pre-commit hook installed, it re-picks new keys at random anyway.
 5. Keys no tile uses are dropped.
 
 Mapmanip's original `to_dict_map` gave a key to the first tile in grid order that claimed it. If an
 edited tile came first, every unchanged tile sharing that key got renamed. Steps 1–3 fix this.
 
-**Sanitize** (`var_edit::sanitize`, StrongDMM's "sanitize variables"): before saving, the editor
-removes instance vars equal to their type's value, as its own undo step (StrongDMM does it inside
-the save, where it can't be undone). On by default (File > Sanitize Variables on Save), because
+**Sanitize** (`var_edit::sanitize`): before saving, the editor removes instance vars equal to their
+type's value, as its own undo step, so it can be undone. On by default (File > Sanitize Variables on Save), because
 Aurora's tests require sanitized maps. Vars whose type value isn't a constant, and types the
 codebase lacks, are left alone. It changes none of the 351 Aurora maps, so they still save
 byte-identical.
@@ -147,8 +151,6 @@ So:
   `"..."` (they keep their escapes, so this is safe) and whole numbers exactly, and passes
   everything else to `Display`.
 
-To verify: compare the key rules with StrongDMM's save code, and match it where it differs.
-
 ### Environment
 
 - `dreammaker` parses the `.dme` into an object tree. This is slow (about 2.6 s for Aurora), so the
@@ -165,16 +167,14 @@ To verify: compare the key rules with StrongDMM's save code, and match it where 
   `area` vars, not from config.
 - `RenderVars` (`render_vars(prefab)`): `icon`, `icon_state`, `dir`, offsets, `plane`, `layer`,
   `color` and `alpha`, the type-unknown flag and which of them were not constant. Not-constant vars
-  read as unset, as in StrongDMM (it exports them as `"null"`). On all Aurora maps there are none.
+  read as unset. On all Aurora maps there are none.
 - Icons: `IconCache` loads `.dmi` files on first use (paths relative to the `.dme`'s folder) with
-  SpacemanDMM's `dmi` support, and remembers failures. Frame selection follows StrongDMM's
-  `dmicon/dmi.go`: the `icon_state`, else the `""` state, else the placeholder; `dir` in BYOND's
+  SpacemanDMM's `dmi` support, and remembers failures. Frame selection: the `icon_state`, else the `""` state, else the placeholder; `dir` in BYOND's
   order (S, N, E, W, SE, SW, NE, NW), with south for any dir the state lacks (1-dir states, a
   diagonal on a 4-dir state, no dir); always the first animation frame. A plain PNG is one frame.
 - Atlas: `Atlas` packs sprites onto square pages (4096 px) on the CPU, on shelves, with a 1 px
   transparent gutter, and reports which region of which page changed. `SpriteAtlas` puts icons and
-  atlas together, packs each frame once when first drawn, and has a 32×32 placeholder (as
-  StrongDMM's). The app only uploads changed regions (egui `set_partial`). Lazy loading is a must:
+  atlas together, packs each frame once when first drawn, and has a 32×32 placeholder. The app only uploads changed regions (egui `set_partial`). Lazy loading is a must:
   Aurora has 2,116 `.dmi` files (66 MB of PNG), but all 351 maps together use 1,124 of them and fit
   on 3 pages; Horizon's first z-level needs 226 files and one page.
 - `check_prefabs` resolves the sprite of every distinct prefab and reports unknown types, missing
@@ -204,91 +204,84 @@ that use them.
   skipped and leave nothing in the inverse.
 - `Document` (`sleepydmm-core`) is an open map with undo and redo stacks. `apply(name, tx)` is one
   undo step. For tools that edit while the mouse is dragged, `begin`, `edit`... and `commit` apply
-  changes immediately but make one step of them (`cancel` reverts them), as StrongDMM commits on
-  release. Each step has a state id, so `is_modified` knows when undo/redo returns to the saved
+  changes immediately but make one step of them (`cancel` reverts them), so a drag is
+  one step. Each step has a state id, so `is_modified` knows when undo/redo returns to the saved
   state.
 - Tools (place, fill, delete, move selection, paste...) are functions from (state, input) to a
   `Transaction`. The UI, CLI and tests all go through the same `apply`. Bulk edits by type
   (`sleepydmm_core::bulk`: set/remove var, replace type, delete type) are the first such tools.
-- Map tools (`sleepydmm_core::tools`) follow StrongDMM's `wsmap/tools/`. The app reports a press,
+- Map tools (`sleepydmm_core::tools`). The app reports a press,
   drags and a release with a `ToolInput` (hovered tile, mouse position, hovered atom, selected
   prefab, Alt/Ctrl/Shift, visibility, tile defaults, environment); `ToolState` edits the
   `Document` and returns what changed and what Pick picked. A stroke is one undo step. Add,
   Alt+Delete, moving the selection and Move edit as the mouse moves (`begin`/`edit`/`commit`),
   Add and Alt+Delete each tile once per stroke; Fill edits on release. If something else
   commits the document mid-stroke (undo, save), the stroke ends. `preview` says what to
-  highlight, in StrongDMM's overlay colours.
-- Tile edits (`tile_edit`) are pure functions on a tile's prefab list: `add_prefab` (StrongDMM's
-  `basicPrefabAdd`), `remove_atom`, `replace_atom`, `clear_visible` and `replace_visible` (hidden
+  highlight.
+- Tile edits (`tile_edit`) are pure functions on a tile's prefab list: `add_prefab`, `remove_atom`, `replace_atom`, `clear_visible` and `replace_visible` (hidden
   atoms stay), `move_atom`, `reset_atom` and `set_atom_var` (a value equal to the type's default
-  removes the var, as StrongDMM's quick edit).
-- Select tool (StrongDMM's `grab.go`): dragging outside the selection makes a new rectangle;
+  removes the var).
+- Select tool: dragging outside the selection makes a new rectangle;
   dragging inside moves the visible atoms of its tiles live, as one undo step, never past the map
   edge. Tiles left behind keep their hidden atoms (and get the default turf/area if they lose
   theirs); on the tiles it lands on, visible atoms are replaced and hidden ones stay. Each drag is
   worked out afresh from the map as it was at the press, so moving back undoes the move.
-- The selection **floats**, as StrongDMM's: it remembers what each of its tiles covered, and that
+- The selection **floats**: it remembers what each of its tiles covered, and that
   comes back when it moves on, across several drags. A paste starts a floating selection of the
-  pasted tiles. Unlike StrongDMM, any other change to the map (another tool, undo) ends the
+  pasted tiles. Any other change to the map (another tool, undo) ends the
   floating, checked with `Document::revision`, so a later move can't quietly undo other edits.
-  Leaving the Select tool or Ctrl+D deselects, as in StrongDMM. Undoing a move leaves the
-  selection where it was moved to, as in StrongDMM.
-- Clipboard (`clipboard`, StrongDMM's `dmmclip`): copy, cut and delete act on the selection while
+  Leaving the Select tool or Ctrl+D deselects. Undoing a move leaves the selection where it was
+  moved to.
+- Clipboard (`clipboard`): copy, cut and delete act on the selection while
   the Select tool has one, or else on the hovered tile (the last one hovered, when the mouse is on
   a menu). Copy keeps the visible atoms and what was visible; paste puts the block's bottom-left
   tile at the hovered tile, replaces atoms of the types visible at copy time, keeps the others,
   clips at the map edge, then selects the pasted tiles with the Select tool. One clipboard is
   shared by all tabs. Copying also puts a text form of the tiles on the system clipboard: egui only
   reports Ctrl+V when the system clipboard has something on it, and it is useful text anyway.
-- Move tool (StrongDMM's `move.go`): drags one atom from tile to tile, placed as Add places it (a
-  turf or area replaces the one it lands on; StrongDMM stacks while dragging and only cleans up
-  turfs). With Shift held it nudges `pixel_x`/`pixel_y` by the mouse movement in world pixels
-  instead, from where Shift went down. It picks the atom, as StrongDMM's.
-- Tile menu (right click; StrongDMM's `tilemenu`, `pquickedit`): coordinates, undo/redo, the
+- Move tool: drags one atom from tile to tile, placed as Add places it (a turf or area replaces
+  the one it lands on). With Shift held it nudges `pixel_x`/`pixel_y` by the mouse movement in world pixels
+  instead, from where Shift went down. It picks the atom.
+- Tile menu (right click): coordinates, undo/redo, the
   clipboard actions, then every atom of the tile, hidden ones included, with its icon, `name` and
   path. Per atom: quick edit (Nudge X/Y for movables, a dir slider over the icon state's
   directions; dragging edits live and makes one undo step on release), Move to Top / Up / Down /
-  to Bottom among the tile's objs and mobs (StrongDMM's "Move to Top/Bottom" only move one step;
-  those are our Up/Down), Select (pick), Delete, Replace, Reset to Default. `tools::edit_atom`
-  applies these. StrongDMM's quick edit is a preference and its nudge can target
-  `step_x`/`pixel_w`; ours is always shown and nudges `pixel_x/y` (preferences are stage 5).
+  to Bottom among the tile's objs and mobs, Select (pick), Delete, Replace, Reset to Default. `tools::edit_atom`
+  applies these. Quick edit is always shown and nudges `pixel_x/y`.
 - An atom is referred to as `AtomRef` (tile, index in the tile, prefab); it is checked against the
   map before use, since any edit can make it stale.
 - Type filters (`TypeFilter`) match a path exactly or with subtypes, comparing whole segments
-  (StrongDMM's plain prefix match lets `/obj/item` match `/obj/itemx`).
-- Deleting a turf or area needs a replacement (`--with` in the CLI). In the editor, as StrongDMM,
-  a tile that loses its last turf or area gets `/world`'s `turf`/`area` (`TileDefaults`, DM's
+  (a plain prefix match would let `/obj/item` match `/obj/itemx`).
+- Deleting a turf or area needs a replacement (`--with` in the CLI). In the editor, a tile that loses its last turf or area gets `/world`'s `turf`/`area` (`TileDefaults`, DM's
   `/turf` and `/area` if unset). Tiles that had none to begin with don't get one, so an edit
   changes no more than it must.
 - `Document::revision` counts map changes, so views (the prefab counts) know when to refresh.
-- Variables panel (`var_edit`, StrongDMM's `cpvareditor`): instance mode edits the picked atom
+- Variables panel (`var_edit`): instance mode edits the picked atom
   (`edit_instance`), prefab mode replaces every copy of the prefab **on the current map**
-  (`edit_prefab`; StrongDMM's editor also acts on the current map only). Each edit is one undo
+  (`edit_prefab`). Each edit is one undo
   step and selects the new prefab. A prefab-mode edit of a prefab the map doesn't use just makes
   the new prefab, which is how a custom prefab is made to place. Values are typed as in a map
-  (`parse_var_text`: empty is `null`, an unclosed string or list is closed, as StrongDMM), a value
+  (`parse_var_text`: empty is `null`, an unclosed string or list is closed), a value
   equal to the type's default removes the var, and a reset button removes it. `const`/`static`
-  vars are read-only and BYOND's own vars (`loc`, `type`, `x`...) are left out, as StrongDMM.
+  vars are read-only and BYOND's own vars (`loc`, `type`, `x`...) are left out.
   The picked atom is followed through edits to its tile (`AtomRef::find_again`); if it is gone,
-  or another tab is current, the panel drops back to prefab mode, as StrongDMM's `Sync`.
+  or another tab is current, the panel drops back to prefab mode.
 - Prefabs made in the editor that no map uses yet (edited in prefab mode, generated) are kept for
-  the session, so the prefabs list still shows them; StrongDMM keeps them in its prefab storage.
-- Prefabs menu (`prefabs`, StrongDMM's `cpprefabs/menu.go`): New starts a copy whose prefab-mode
-  edits make a new prefab and leave the map alone (StrongDMM's staged prefab); Delete removes every
+  the session, so the prefabs list still shows them.
+- Prefabs menu (`prefabs`): New starts a copy whose prefab-mode edits make a new prefab and leave
+  the map alone; Delete removes every
   copy from the current map (`delete_prefab`, defaults put back for turfs and areas); Generate Icon
   States and Generate Directions add a prefab per state of the icon (movement states left out) or
   per direction of the state (4 or 8), except the one it has; Copy Type; Search by Type or Prefab.
-- Search (`search`, StrongDMM's `cpsearch`): by exact type (typed, or from the prefabs and tile
-  menus) or by prefab (from the menus; StrongDMM's typed prefab IDs have no use here). Results are
+- Search (`search`): by exact type (typed, or from the prefabs and tile menus) or by prefab (from
+  the menus). Results are
   atoms in coordinate order, found again whenever the map, tab or selection changes. Each can be
   jumped to (the tile flashes), selected (picked into instance mode), deleted or replaced with the
   selected prefab; Delete All and Replace All are one undo step (`delete_found`, `replace_found`,
   several atoms per tile at once). F3 / Shift+F3 step through them. "In selection" limits them to
   the Select tool's tiles.
-- New map and resize (`map_size`, StrongDMM's "Create Map" and map size settings): File > New Map
-  opens an untitled tab (Save asks where; StrongDMM writes the file first), Map > Resize is one
-  undo step (`Op::Resize`). New tiles get `/world`'s turf and area, where StrongDMM uses `/turf`
-  and `/area`.
+- New map and resize (`map_size`): File > New Map opens an untitled tab (Save asks where),
+  Map > Resize is one undo step (`Op::Resize`). New tiles get `/world`'s turf and area.
 
 ### Map diff
 
@@ -301,43 +294,41 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 
 - `sleepydmm-core` produces a draw list per tile: sprite, offset, color/alpha, and sort key. It is
   pure data and can be tested.
-- Draw order (`RenderVars::draw_order`) follows StrongDMM (`unit.go`, `countLayer`): plane, then
+- Draw order (`RenderVars::draw_order`): plane, then
   layer (with BYOND's special offsets above 5000 removed), then objs above mobs above the rest. Ties
   keep tile order (rows from the top, so southern atoms cover northern ones) and map order.
-  StrongDMM adds these up into one number, `plane * 10000 + layer * 1000 + 100 (obj) or 10 (mob)`,
-  so an obj at layer 3 ties a turf at 3.1 and draws over a mob at 3.05; we compare them in turn.
-- Placement, as StrongDMM: a sprite's bottom-left is at the tile's bottom-left (icons bigger than
+  They are compared in turn, not added up into one number (StrongDMM's sum makes an obj at layer 3
+  tie a turf at 3.1).
+- Placement: a sprite's bottom-left is at the tile's bottom-left (icons bigger than
   32×32 grow up and right), moved by `pixel_x + pixel_w + step_x` and `pixel_y + pixel_z + step_y`.
 - Colour: `color` (`#rgb`, `#rrggbb`, DM's named colours; colour matrices are ignored) tints the
-  sprite and `alpha` sets its opacity. StrongDMM applies `alpha` only when `color` is set, which
-  looks like a bug; we always apply it.
+  sprite and `alpha` sets its opacity (always, also without `color`).
 - `sleepydmm-app` turns chunk quads into egui meshes using the texture atlas, cached per chunk
   version, and adds them to a map layer transformed by `set_transform_layer`.
 - Each quad remembers its atom (tile and index). The atom under the mouse (`ChunkCache::atom_at`)
-  is found as StrongDMM does: the last quad in draw order, in the chunks as last drawn, whose
+  is the last quad in draw order, in the chunks as last drawn, whose
   sprite pixel under the mouse isn't transparent (read from the CPU copy of the atlas). Hidden
   atoms aren't drawn, so they can't be hit. Only the current z-level is hit.
 - The selection is drawn as row runs (filled) plus its border edges (`Selection::runs`,
   `border`), so a whole-map selection is a few hundred shapes, not 65,000.
 - Visibility filters hide by type path, e.g. all `/area`. They are a view setting and never change the
   map.
-  One filter for the whole app, as StrongDMM's `PathsFilter`; hiding a type hides its subtypes.
+  One filter for the whole app; hiding a type hides its subtypes.
   Rules are stored only for toggled paths, and a lookup walks up the path to the nearest rule.
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
 
-### UI layout (as in StrongDMM)
+### UI layout
 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles.
 - **Centre:** map tabs and the map view, with a toolbar (tools), z-level controls, a status bar
   (hovered coordinates) and a right-click tile menu.
-- **Top right:** prefabs (variants of the selected type) and search. Unlike StrongDMM, prefabs are
-  listed by where they are used: the plain type, then those on the current map (most used first),
+- **Top right:** prefabs (variants of the selected type) and search. Prefabs are listed by where
+  they are used: the plain type, then those on the current map (most used first),
   a line, then those only on other open maps or on none.
 - **Bottom right:** variables of the selected instance or prefab. Its toggles (modified only,
-  types, pins, tmp/const/static) have no hotkeys: StrongDMM's Ctrl+1..4 are our visibility
-  filters. Pins last for the session until stage 5 saves user data.
+  types, pins, tmp/const/static) have no hotkeys (Ctrl+1..4 are the visibility filters).
 
 ### Mapmanip
 
@@ -453,7 +444,7 @@ Core in `sleepydmm_core::tools`, `selection` and `clipboard`, tested; see
   moves to 4c, which builds search.
 
 #### Stage 4c — variables, prefabs, search, map settings (done)
-Search is by exact type, as StrongDMM (subtypes are stage 6), and "limit to selection" uses the
+Search is by exact type (subtypes are in the TODO list), and "limit to selection" uses the
 Select tool's tiles rather than StrongDMM's bounds sliders. Sanitize is on by default: Aurora's
 own tests require sanitized maps.
 - [x] Variables panel editing: instance mode (Pick) vs prefab mode (prefabs panel; replaces every
@@ -467,16 +458,29 @@ own tests require sanitized maps.
 - [x] New map, resize map
 
 ### Stage 5 — polish
-- [ ] No more reading StrongDMM source (except for hotkeys); we are improving beyond StrongDMM now
-- [ ] Left panel right click on atom options: find on map, copy type, go to definition in code
-- [ ] Hotkeys (Space to pan view, S to use the pick tool, etc)
-- [ ] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
+Split in three, like stage 4. StrongDMM is no longer the reference (except for hotkeys).
+
+#### Stage 5a — small UI wins
+- [x] No more reading StrongDMM source (except for hotkeys); we are improving beyond StrongDMM now
+- [ ] Left panel right click on a type: find on map (search by type), copy type, go to definition
+  (opens VS Code at the type's first definition, `code -g file:line`)
+- [ ] Hotkeys: holding Space pans as the middle mouse button does (no click needed); holding S
+  switches to Pick until it is released (5 still switches for good)
+- [ ] Help > About: name, version, license
+
+#### Stage 5b — map feedback
 - [ ] Atom tinted green when mousing over it with the pick tool (the green square can stay too)
-- [ ] Additional preset filters in the left panel (pipes, wires, map_effects, floor_decals)
-- [ ] Search should group found atoms by area (toggleable)
-- [ ] Show atom ghost when in Add or Fill tool
-- [ ] Help option in the top bar (for now only a About option that shows app name, version, license)
-- [ ] Maybe: Perf work in loading the .dme (if anything can be done there)
+- [ ] Show atom ghost when in Add or Fill tool (on the hovered tile; while dragging Fill, on every
+  tile of the rectangle)
+
+#### Stage 5c — saved data, filters, search
+- [ ] Saved user data: recent environments and maps, pins, sanitize toggle, panel sizes, font sizes, etc
+- [ ] Preset filters in the left panel from `configs/aurora.toml` (pipes, wires, map_effects,
+  floor_decals): click hides/shows like Ctrl+1..4; right click: "show only this" and "show only
+  this among objects" (turfs and areas stay as they are)
+- [ ] Search can group found atoms by area (toggle), groups sorted by number of results
+- [ ] Maybe: Perf work in loading the .dme (time-boxed; reopening the last environment at startup
+  hides most of the wait)
 
 ### Stage X — Unorganized TODO
 - [ ] Place with dir mode (dir set based on tile corner when placing an atom)
@@ -501,4 +505,4 @@ own tests require sanitized maps.
 ## Open questions
 
 - Contents of the codebase config beyond the obvious (walls, pipes, cables, decals). Grows with
-  stage 6 features.
+  new features.

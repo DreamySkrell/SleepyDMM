@@ -1,6 +1,7 @@
 # CLAUDE.md
 
-SleepyDMM: a Rust + egui map editor for SS13 `.dmm` maps, modelled on StrongDMM, targeting Aurora.
+SleepyDMM: a Rust + egui map editor for SS13 `.dmm` maps, targeting Aurora. It reached parity with
+StrongDMM in stage 4; now the aim is a better editor, not a copy.
 
 **Read [DESIGN.md](DESIGN.md) before starting work.** It holds the decisions, architecture and
 roadmap. When you finish a roadmap item, tick it there. When a decision changes, update it there in
@@ -23,11 +24,12 @@ the same commit.
   `sleepydmm_map::format_value` and `GridMap::save` (DESIGN.md, "Saving and keys").
 - **Codebase-specific behaviour** (wall types, pipes, decals, ...) belongs in `configs/aurora.toml`,
   not hardcoded in Rust.
-- **Match StrongDMM** for parity features. When unsure how StrongDMM behaves, read its source
-  (https://github.com/SpaiR/StrongDMM) rather than guessing.
+- **Don't read StrongDMM's source** (it costs a lot of tokens and is no longer the reference).
+  Design behaviour on its merits, and ask the user when unsure. Only exception: hotkeys, which
+  follow StrongDMM's (https://github.com/SpaiR/StrongDMM) so mappers feel at home.
 - **SpacemanDMM** is a git dependency pinned to rev `6c5a751`, the same rev as Aurora's `rust/bapi`.
   Bump it only on purpose.
-- Coordinates are 1-based (x, y, z), as in game and StrongDMM.
+- Coordinates are 1-based (x, y, z), as in game.
 - When running the CLI from a shell, Git Bash rewrites `/obj/...` arguments into Windows paths; use
   PowerShell or `MSYS_NO_PATHCONV=1`.
 
