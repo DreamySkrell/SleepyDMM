@@ -164,6 +164,12 @@ impl Document {
         self.pending.is_some()
     }
 
+    /// Tells the edit in progress apart from any other, so that whoever began it can tell whether
+    /// it is still the one running.
+    pub fn edit_id(&self) -> Option<u64> {
+        self.pending.as_ref().map(|step| step.id)
+    }
+
     /// Applies a transaction now, as part of the edit in progress. Panics if there is none.
     pub fn edit(&mut self, transaction: Transaction) -> Result<Changes, EditError> {
         assert!(self.pending.is_some(), "edit() without begin()");

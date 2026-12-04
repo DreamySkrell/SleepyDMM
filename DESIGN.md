@@ -321,6 +321,14 @@ are added with the features that use them.
   vars are read-only and BYOND's own vars (`loc`, `type`, `x`...) are left out.
   The picked atom is followed through edits to its tile (`AtomRef::find_again`); if it is gone,
   or another map is current, the panel drops back to prefab mode.
+- Var inputs (`var_input`): beside their text box, `dir` has previous/next buttons (clockwise) and
+  a list of the icon state's dirs, `color` (holding a hex colour or nothing) a swatch with a
+  picker, and `pixel_x`/`pixel_y` a handle to drag, a pixel per point. A picked colour is written
+  `"#rrggbb"`, keeping any alpha digits. The picker and the drag edit the map as they go
+  (`LiveEdit`) and make one undo step when the picker closes or the mouse is let go of, none if
+  the value ends where it began. In prefab mode the copies are chosen at the start, so a value
+  passing through that of another prefab doesn't pick up its copies. Anything else that commits
+  the map (undo, save, a tool) ends the live edit.
 - Prefabs made in the editor that no map uses yet (edited in prefab mode, generated) are kept for
   the session, so the prefabs list still shows them.
 - Prefabs menu (`prefabs`): New starts a copy whose prefab-mode edits make a new prefab and leave
@@ -722,14 +730,15 @@ Which lines are listed is worked out in core (`inspect::var_lines`), and tested.
 - [x] Pinned vars the atom lacks are listed last in the pinned section, greyed out and read-only
 - [x] The pinned section is on top also when grouping by type
 
-#### Stage 9b — var inputs
+#### Stage 9b — var inputs (done)
+Core in `var_input`, tested; see [Operations and undo](#operations-and-undo).
 The text box stays for every var, and a value changes only when it is edited, so spellings in the
 map aren't rewritten.
-- [ ] `dir`: a dropdown with arrows and names (`↓ S (2)`) of the dirs the icon state has, and
+- [x] `dir`: a dropdown with arrows and names (`↓ S (2)`) of the dirs the icon state has, and
   previous/next buttons
-- [ ] `color` (that var only): a swatch that opens a colour picker, for a hex value or none; other
+- [x] `color` (that var only): a swatch that opens a colour picker, for a hex value or none; other
   values (named colours, matrices) are text only
-- [ ] `pixel_x`, `pixel_y`: drag to change, one undo step per drag
+- [x] `pixel_x`, `pixel_y`: drag to change, one undo step per drag
 
 #### Stage 9c — atom order in a tile
 The order of a tile's atoms in the file is their draw order within a plane and layer, and their

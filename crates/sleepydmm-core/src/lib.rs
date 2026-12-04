@@ -20,6 +20,7 @@ pub mod selection;
 pub mod tile_edit;
 pub mod tools;
 pub mod var_edit;
+pub mod var_input;
 pub mod view;
 pub mod workspace;
 

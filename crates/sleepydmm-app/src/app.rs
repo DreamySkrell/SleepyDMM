@@ -2322,8 +2322,9 @@ impl eframe::App for SleepyApp {
                         });
                     egui::CentralPanel::default_margins().show(ui, |ui| {
                         scaled_panel_contents(ui, &mut self.vars_text, |ui, _| {
-                            let mut tab = self.workspace.focused_mut().map(MapTab::from);
-                            if let Some(error) = self.inspector.show_vars(ui, env, tab.as_mut()) {
+                            if let Some(error) =
+                                self.inspector.show_vars(ui, env, &mut self.workspace)
+                            {
                                 self.errors.push(error);
                             }
                             if let Some(query) = self.inspector.search.take() {

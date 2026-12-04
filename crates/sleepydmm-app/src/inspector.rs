@@ -5,18 +5,24 @@
 //! Variables are edited in one of two modes. Instance mode (after a Pick) changes that one atom;
 //! prefab mode changes every copy of the prefab on the current map, or, if it has none, just makes
 //! the new prefab and selects it. Either way it is one undo step, and the new prefab is selected.
+//!
+//! Some vars have an input beside their text box (`var_inputs`).
+
+mod var_inputs;
 
 use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
 use sleepydmm_core::inspect::{
     PrefabUse, TypePrefabs, VarLine, VarListing, VarRow, prefab_vars, type_prefabs, var_lines,
 };
-use sleepydmm_core::map::{GridMap, Prefab, format_prefab};
+use sleepydmm_core::map::{Constant, GridMap, Prefab, format_prefab};
 use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
 use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery};
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
+use sleepydmm_core::var_input::var_input;
 use sleepydmm_core::workspace::{DocId, Workspace};
 
+use self::var_inputs::{InputEvents, Live};
 use crate::env_state::EnvState;
 use crate::map_tab::{MapTab, MapView, edit_error};
 use crate::settings::VarsView;
@@ -154,6 +160,8 @@ pub struct Inspector {
     editing: Option<(String, String)>,
     /// Why the last typed value wasn't taken.
     error: Option<String>,
+    /// A pixel offset being dragged or a colour being picked.
+    live: Option<Live>,
     /// Only vars set on the instance or prefab.
     modified_only: bool,
     /// Also list `tmp`, `const` and `static` vars (StrongDMM hides them by default too).
@@ -184,6 +192,7 @@ impl Default for Inspector {
             vars: None,
             editing: None,
             error: None,
+            live: None,
             modified_only: false,
             show_tmp: false,
             by_type: false,
@@ -309,7 +318,8 @@ impl Inspector {
         };
         let stale = self.prefabs.as_ref().is_none_or(|(k, _)| *k != key);
         // Counting goes through every tile, so not on every frame of a stroke.
-        let stroke = workspace.views().any(|view| view.state.tools.is_active());
+        let stroke = workspace.views().any(|view| view.state.tools.is_active())
+            || workspace.docs().any(|(_, doc)| doc.is_editing());
         let type_changed = self.prefabs.as_ref().is_none_or(|(k, _)| k.path != path);
         if stale && (!stroke || type_changed) {
             let maps: Vec<&GridMap> = workspace.docs().map(|(_, doc)| doc.map()).collect();
@@ -469,13 +479,13 @@ impl Inspector {
         }
     }
 
-    /// The variables panel. `tab` is the current map, which edits apply to. Returns an error to
+    /// The variables panel. Edits apply to the focused map of `workspace`. Returns an error to
     /// report, if an edit failed.
     pub fn show_vars(
         &mut self,
         ui: &mut egui::Ui,
-        env: &EnvState,
-        mut tab: Option<&mut MapTab<'_>>,
+        env: &mut EnvState,
+        workspace: &mut Workspace<MapView>,
     ) -> Option<String> {
         ui.horizontal(|ui| {
             ui.strong("Variables");
@@ -494,6 +504,7 @@ impl Inspector {
         });
         ui.separator();
         let Some(prefab) = self.shown_prefab().cloned() else {
+            self.end_live(workspace);
             ui.weak("Select a type or prefab, or pick an atom.");
             return None;
         };
@@ -517,12 +528,14 @@ impl Inspector {
             {
                 self.mode = Mode::Prefab;
             }
-            if let (Mode::Instance, Some((_, atom)), Some(tab)) =
-                (self.mode, &self.instance, tab.as_deref_mut())
-                && ui
-                    .button("Find")
-                    .on_hover_text("Show the picked atom on the map")
-                    .clicked()
+            if let (Mode::Instance, Some((_, atom)), Some(mut tab)) = (
+                self.mode,
+                &self.instance,
+                workspace.focused_mut().map(MapTab::from),
+            ) && ui
+                .button("Find")
+                .on_hover_text("Show the picked atom on the map")
+                .clicked()
             {
                 tab.focus(atom.coord);
             }
@@ -585,6 +598,8 @@ impl Inspector {
         let mut reset = None;
         let mut toggle_pin = None;
         let mut search_var = None;
+        let dir_count = var_inputs::dir_count(env, &prefab);
+        let mut events = InputEvents::default();
         egui::ScrollArea::vertical()
             .id_salt("vars")
             .auto_shrink(false)
@@ -669,6 +684,7 @@ impl Inspector {
                     });
 
                     let mut value_right = rect.right() - pad;
+                    let input = var_input(row);
                     if row.instance && !row.read_only {
                         let button_rect = Rect::from_min_max(
                             pos2(value_right - row_height, rect.top()),
@@ -681,7 +697,22 @@ impl Inspector {
                         {
                             reset = Some(row.name.clone());
                         }
+                    }
+                    // Vars with an input keep room for the reset button, so that the input
+                    // doesn't move when an edit brings the button up.
+                    if row.instance && !row.read_only || input.is_some() {
                         value_right -= row_height + pad / 2.0;
+                    }
+                    if let Some(input) = input {
+                        value_right -= var_inputs::show(
+                            ui,
+                            pos2(value_right, rect.top()),
+                            row_height,
+                            row,
+                            &input,
+                            dir_count,
+                            &mut events,
+                        ) + pad / 2.0;
                     }
                     let value_rect = Rect::from_min_max(
                         pos2(split + pad, rect.top()),
@@ -755,6 +786,7 @@ impl Inspector {
                 }
             }
         }
+        let live_error = self.run_live(ui, env, workspace, &prefab, &mut events);
         let change = if let Some(name) = reset {
             Some((name, VarChange::Reset))
         } else if let Some((name, text)) = typed {
@@ -766,11 +798,18 @@ impl Inspector {
                 }
             }
         } else {
-            None
+            events
+                .dir
+                .take()
+                .map(|(name, dir)| (name, VarChange::Set(Constant::Float(dir as f32))))
         };
-        let (name, change) = change?;
+        let Some((name, change)) = change else {
+            return live_error;
+        };
         self.error = None;
-        self.apply(env, tab, &prefab, &name, change)
+        let mut tab = workspace.focused_mut().map(MapTab::from);
+        self.apply(env, tab.as_mut(), &prefab, &name, change)
+            .or(live_error)
     }
 
     /// Makes `change` to the var `name` of `prefab` (the one shown), in the current mode.

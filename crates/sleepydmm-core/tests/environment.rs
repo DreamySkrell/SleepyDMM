@@ -14,6 +14,7 @@ use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{
     VarChange, change_var, edit_instance, edit_prefab, parse_var_text, sanitize_document,
 };
+use sleepydmm_core::var_input::LiveEdit;
 use sleepydmm_core::view::LookCache;
 
 const CODE: &str = r#"
@@ -601,4 +602,114 @@ fn base_type_candidates() {
     // A type the codebase lacks has no stand-in.
     assert!(found(&["/obj/corner/green/gone"]).paths.is_empty());
     assert!(found(&[]).paths.is_empty());
+}
+
+/// A 3×1 map: lamps with brightness 5, 6 and 5.
+fn lamps_doc() -> (Document, [Prefab; 2]) {
+    let base = vec![
+        Prefab::from_path("/turf/floor"),
+        Prefab::from_path("/area/a"),
+    ];
+    let mut map = GridMap::new(Coord3::new(3, 1, 1), base.clone());
+    let five = lamp_with("brightness", Constant::Float(5.0));
+    let six = lamp_with("brightness", Constant::Float(6.0));
+    let mut tx = Transaction::new();
+    for (x, lamp) in [(1, &five), (2, &six), (3, &five)] {
+        let mut prefabs = vec![lamp.clone()];
+        prefabs.extend(base.clone());
+        tx.set_tile(Coord3::new(x, 1, 1), prefabs);
+    }
+    map.apply(tx).unwrap();
+    (Document::new(map), [five, six])
+}
+
+fn lamps(doc: &Document) -> Vec<Prefab> {
+    doc.map()
+        .grid()
+        .tiles()
+        .iter()
+        .map(|tile| tile.prefabs[0].clone())
+        .collect()
+}
+
+#[test]
+fn a_live_edit_is_one_undo_step() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let (mut doc, [five, six]) = lamps_doc();
+    let before = doc.map().clone();
+
+    let mut edit = LiveEdit::copies(Some(doc.map()), &five, "brightness");
+    for value in [6.0, 4.0, 7.0] {
+        let alive = edit.set(env, Some(&mut doc), "Drag", Constant::Float(value));
+        assert!(alive.unwrap());
+    }
+    // Passing through 6 didn't pick up the lamp that was 6 already.
+    let seven = lamp_with("brightness", Constant::Float(7.0));
+    assert_eq!(lamps(&doc), [seven.clone(), six, seven.clone()]);
+    assert_eq!(edit.prefab(), &seven);
+    edit.finish(Some(&mut doc));
+    assert!(!doc.is_editing());
+    assert_eq!(doc.undo_name(), Some("Drag"));
+    doc.undo();
+    assert_eq!(doc.map().grid(), before.grid());
+    assert!(!doc.can_undo());
+}
+
+#[test]
+fn a_live_edit_back_at_its_start_leaves_no_step() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let (mut doc, [five, _]) = lamps_doc();
+    let before = doc.map().clone();
+    let atom = AtomRef::at(doc.map(), Coord3::new(1, 1, 1), 0).unwrap();
+
+    let mut edit = LiveEdit::instance(&atom, "brightness");
+    // Through the type's default, which removes the var.
+    for value in [4.0, 5.0] {
+        edit.set(env, Some(&mut doc), "Drag", Constant::Float(value))
+            .unwrap();
+    }
+    assert_eq!(lamps(&doc)[0], five);
+    assert!(!edit.is_changed());
+    edit.finish(Some(&mut doc));
+    assert_eq!(doc.map().grid(), before.grid());
+    assert!(!doc.can_undo() && !doc.is_modified());
+}
+
+#[test]
+fn a_live_edit_ends_when_something_else_commits() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let (mut doc, [five, _]) = lamps_doc();
+    let before = doc.map().clone();
+
+    let mut edit = LiveEdit::copies(Some(doc.map()), &five, "brightness");
+    edit.set(env, Some(&mut doc), "Drag", Constant::Float(7.0))
+        .unwrap();
+    doc.undo();
+    let alive = edit.set(env, Some(&mut doc), "Drag", Constant::Float(8.0));
+    assert!(!alive.unwrap());
+    // Nor does finishing it touch another edit in progress.
+    doc.begin("Other");
+    edit.finish(Some(&mut doc));
+    assert!(doc.is_editing());
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn a_live_edit_without_copies_only_changes_the_prefab() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let (mut doc, _) = lamps_doc();
+    let unused = lamp_with("brightness", Constant::Float(9.0));
+    let mut edit = LiveEdit::copies(Some(doc.map()), &unused, "brightness");
+    edit.set(env, Some(&mut doc), "Drag", Constant::Float(2.0))
+        .unwrap();
+    assert_eq!(
+        edit.prefab(),
+        &lamp_with("brightness", Constant::Float(2.0))
+    );
+    edit.finish(Some(&mut doc));
+    assert!(!doc.can_undo());
 }
