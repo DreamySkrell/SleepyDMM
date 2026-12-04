@@ -8,8 +8,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// How many recent environments and maps are kept.
-pub const RECENT_MAX: usize = 10;
+/// How many recent environments are kept.
+pub const RECENT_ENVS: usize = 10;
+/// How many recent maps are kept; the Open Available Map window lists them.
+pub const RECENT_MAPS: usize = 30;
+/// How many of those File > Recent Maps lists.
+pub const MENU_MAPS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,6 +67,15 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The recent maps under an environment's folder, newest first.
+    pub fn recent_maps_under<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
+        self.recent_maps
+            .iter()
+            .filter(move |map| map.starts_with(root))
+    }
+}
+
 /// The variables panel's view options.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,14 +103,14 @@ impl Default for VarsView {
     }
 }
 
-/// Puts `path` first in a recent list, once, keeping at most [`RECENT_MAX`]. Paths are compared
-/// without case, as Windows does.
-pub fn push_recent(list: &mut Vec<PathBuf>, path: &Path) {
+/// Puts `path` first in a recent list, once, keeping at most `max`. Paths are compared without
+/// case, as Windows does.
+pub fn push_recent(list: &mut Vec<PathBuf>, path: &Path, max: usize) {
     let key = |p: &Path| p.to_string_lossy().to_lowercase();
     let wanted = key(path);
     list.retain(|p| key(p) != wanted);
     list.insert(0, path.to_owned());
-    list.truncate(RECENT_MAX);
+    list.truncate(max);
 }
 
 #[cfg(test)]
@@ -107,15 +120,30 @@ mod tests {
     #[test]
     fn recent_lists_put_the_newest_first_once() {
         let mut list = Vec::new();
-        push_recent(&mut list, Path::new("D:/a.dmm"));
-        push_recent(&mut list, Path::new("D:/b.dmm"));
-        push_recent(&mut list, Path::new("D:/A.dmm"));
+        push_recent(&mut list, Path::new("D:/a.dmm"), 3);
+        push_recent(&mut list, Path::new("D:/b.dmm"), 3);
+        push_recent(&mut list, Path::new("D:/A.dmm"), 3);
         assert_eq!(list, [PathBuf::from("D:/A.dmm"), PathBuf::from("D:/b.dmm")]);
         for i in 0..20 {
-            push_recent(&mut list, Path::new(&format!("D:/{i}.dmm")));
+            push_recent(&mut list, Path::new(&format!("D:/{i}.dmm")), 3);
         }
-        assert_eq!(list.len(), RECENT_MAX);
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0], PathBuf::from("D:/19.dmm"));
+    }
+
+    #[test]
+    fn recent_maps_are_those_of_the_environment() {
+        let settings = Settings {
+            recent_maps: ["D:/one/b.dmm", "D:/two/c.dmm", "D:/one/maps/a.dmm"]
+                .map(PathBuf::from)
+                .to_vec(),
+            ..Settings::default()
+        };
+        let found: Vec<_> = settings.recent_maps_under(Path::new("D:/one")).collect();
+        assert_eq!(
+            found,
+            [Path::new("D:/one/b.dmm"), Path::new("D:/one/maps/a.dmm")]
+        );
     }
 
     #[test]

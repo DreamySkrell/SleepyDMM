@@ -29,7 +29,7 @@ use crate::map_tab::{
 use crate::panel_text::PanelText;
 use crate::replace_base::ReplaceBaseDialog;
 use crate::search_panel::SearchPanel;
-use crate::settings::{Settings, push_recent};
+use crate::settings::{MENU_MAPS, RECENT_ENVS, RECENT_MAPS, Settings, push_recent};
 use crate::tree::{EnvTree, TreeAction, open_in_vscode};
 
 /// Something loading on a background thread.
@@ -597,7 +597,7 @@ impl SleepyApp {
         }
         match tab.doc.save_as(&path) {
             Ok(()) => {
-                push_recent(&mut self.settings.recent_maps, &path);
+                push_recent(&mut self.settings.recent_maps, &path, RECENT_MAPS);
                 true
             }
             Err(error) => {
@@ -649,7 +649,7 @@ impl SleepyApp {
                         env.types().count(),
                         env.diagnostics
                     );
-                    push_recent(&mut self.settings.recent_envs, &loading.path);
+                    push_recent(&mut self.settings.recent_envs, &loading.path, RECENT_ENVS);
                     let queued = std::mem::take(&mut self.queued_maps);
                     self.close_env();
                     self.env = Some(EnvState::new(env));
@@ -675,7 +675,7 @@ impl SleepyApp {
                         doc.map().size(),
                         loading.started.elapsed()
                     );
-                    push_recent(&mut self.settings.recent_maps, &loading.path);
+                    push_recent(&mut self.settings.recent_maps, &loading.path, RECENT_MAPS);
                     self.end_focused_stroke();
                     let first = panes.first().copied().unwrap_or(0);
                     let map = self.workspace.open(first, doc, MapView::new);
@@ -1163,9 +1163,8 @@ impl SleepyApp {
         let maps: Vec<PathBuf> = match &root {
             Some(root) => self
                 .settings
-                .recent_maps
-                .iter()
-                .filter(|map| map.starts_with(root))
+                .recent_maps_under(root)
+                .take(MENU_MAPS)
                 .cloned()
                 .collect(),
             None => Vec::new(),
@@ -1477,6 +1476,17 @@ impl SleepyApp {
         let mut open = true;
         let mut chosen = None;
         let root = env.env.root_dir().to_owned();
+        let relative = |path: &Path| {
+            path.strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        };
+        let recent: Vec<(PathBuf, String)> = self
+            .settings
+            .recent_maps_under(&root)
+            .map(|path| (path.clone(), relative(path)))
+            .collect();
         egui::Window::new("Open Available Map")
             .open(&mut open)
             .default_size([500.0, 600.0])
@@ -1488,33 +1498,53 @@ impl SleepyApp {
                 )
                 .request_focus();
                 let filter = filter.to_lowercase();
+                // Shortcuts to the maps last used; a filter searches all maps, so they make way.
+                if filter.is_empty() && !recent.is_empty() {
+                    let height = ui.available_height() * 0.4;
+                    egui::CollapsingHeader::new(format!("Recent maps ({})", recent.len()))
+                        .id_salt("recent_maps")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("recent")
+                                .max_height(height)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (path, shown) in &recent {
+                                        if ui.selectable_label(false, shown).clicked() {
+                                            chosen = Some(path.clone());
+                                        }
+                                    }
+                                });
+                        });
+                    ui.separator();
+                }
                 let maps: Vec<(PathBuf, String)> = env
                     .available_maps()
                     .iter()
-                    .map(|path| {
-                        let relative = path.strip_prefix(&root).unwrap_or(path);
-                        (path.clone(), relative.display().to_string())
-                    })
+                    .map(|path| (path.clone(), relative(path)))
                     .filter(|(_, shown)| shown.to_lowercase().contains(&filter))
                     .collect();
-                ui.weak(format!("{} maps", maps.len()));
+                if filter.is_empty() {
+                    ui.label(format!("All maps ({})", maps.len()));
+                } else {
+                    ui.label(format!("Matching maps ({})", maps.len()));
+                }
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 if enter && maps.len() == 1 {
                     chosen = Some(maps[0].0.clone());
                 }
                 let row_height = ui.spacing().interact_size.y;
-                egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-                    ui,
-                    row_height,
-                    maps.len(),
-                    |ui, range| {
+                egui::ScrollArea::vertical()
+                    .id_salt("all")
+                    .auto_shrink(false)
+                    .show_rows(ui, row_height, maps.len(), |ui, range| {
                         for (path, shown) in &maps[range] {
                             if ui.selectable_label(false, shown).clicked() {
                                 chosen = Some(path.clone());
                             }
                         }
-                    },
-                );
+                    });
             });
         if let Some(path) = chosen {
             self.available = None;

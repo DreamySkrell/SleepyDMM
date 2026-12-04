@@ -419,10 +419,13 @@ Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`
 
 eframe's storage (`persistence` feature; a RON file in the user's app data folder) keeps window
 and panel sizes, and our `Settings` (`sleepydmm-app/src/settings.rs`): recent environments and
-maps (10 each, newest first; File > Recent Maps lists those under the environment's folder),
-whether to reopen the last session at startup (on by default: the last environment and the maps
-open at exit, pane by pane, when no `--dme` is given), sanitize, multi-z, tree checkbox mode,
-search grouping, the variables panel's options, pins and divider, text sizes, and the layout salt.
+maps (newest first: 10 environments and 30 maps). Those maps under the environment's folder are
+listed by File > Recent Maps (the newest 10) and, all of them, in a collapsible section of the Open
+Available Map window, above the list of all maps; typing a filter there searches all maps and hides
+the section. It also keeps whether to reopen the last session at startup (on by default: the last
+environment and the maps open at exit, pane by pane, when no `--dme` is given), sanitize, multi-z,
+tree checkbox mode, search grouping, the variables panel's options, pins and divider, text sizes,
+and the layout salt.
 Every field has a default, so files from other builds still load. Visibility filters are not
 saved: the app always starts showing everything but areas. Filters, pins and view options outlive
 an environment change. A `--bench` run saves nothing.
@@ -639,12 +642,12 @@ VS Code: each has its own tabs. No freely dockable windows, and the side panels 
 
 #### Stage 8a — split view
 - [x] Split Editor Right (in the ⏷ menu after a pane's tabs, which also opens maps in it): two
-  panes side by side, each with its own
-  tabs, camera, z-level, selection and status bar
+  panes side by side, each with its own tabs, camera, z-level, selection and status bar
 - [x] Any map in either pane, the same one in both too: one document and one undo history, shown
   by two views
 - [x] The focused pane (the one last clicked) is what the tools, panels, menus and shortcuts act
   on; copy and paste work across panes
+- [x] Open Available Map has a collapsible section of recent maps above the list of all of them
 
 #### Stage 8b — scratchpad
 - [ ] One scratchpad map per codebase, for common prefabs and trial edits: an ordinary `.dmm` in
