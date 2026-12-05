@@ -940,7 +940,15 @@ they get.
 - [x] Preview before Run
 
 ### Stage X — Unorganized TODO
-- [ ] stage 5, more hotkeys (D to delete just like S is to pick, CTRL+Shift+T to reopen last closed map)
+- [ ] app icon, loading screen with quotes, "update available"
+- [ ] map -> show in explorer, map -> go to file (vscode)
+- [ ] selecting and opening multiple maps at the same time in the open map dialog
+- [ ] more hotkeys (D to delete just like S is to pick, CTRL+Shift+T to reopen last closed map)
+- [ ] map comment rendering
+- [ ] abstract types being unplaceable
+- [ ] screenshot all zlevels side by side
+- [ ] screenshot all zlevels side by side in a pyramid (1, 2 above 1, 3 above 2 above 1, ...)
+- [ ] screenshot to render `/turf/template_noop` as full black same as background
 - [ ] special var view for access lists specifically (access datum subtypes only, one in a line, always a list)
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
