@@ -31,6 +31,31 @@ fn aurora_environment() -> eyre::Result<()> {
         }
     }
 
+    // Types marked with ABSTRACT_TYPE(), not their subtypes.
+    let marker = "/obj/effect/map_effect/marker/airlock";
+    assert!(env.is_abstract(marker));
+    assert!(!env.is_abstract("/turf/simulated/floor"));
+    let abstract_types: Vec<&str> = env
+        .types()
+        .map(|id| env.path(id))
+        .filter(|path| env.is_abstract(path))
+        .collect();
+    eprintln!("{} abstract types", abstract_types.len());
+    let subtypes = env.children(env.find(marker).unwrap());
+    assert!(
+        subtypes
+            .iter()
+            .any(|&child| !env.is_abstract(env.path(child)))
+    );
+    assert!(abstract_types.len() > 20);
+
+    // Map comments name a type the codebase has, with its size var.
+    let comments = config.doc_comments.as_ref().unwrap();
+    for path in &comments.types {
+        let id = env.find(path).unwrap_or_else(|| panic!("no {path}"));
+        assert!(env.type_var(id, &comments.size_var).constant().is_some());
+    }
+
     // Go to definition: a real file, at a line that declares the type.
     let (file, line) = env
         .definition(env.find("/turf/simulated/floor").unwrap())

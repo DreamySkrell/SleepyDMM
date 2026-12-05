@@ -8,7 +8,7 @@ use dreammaker::constants::Constant;
 use dreammaker::objtree::{NodeIndex, ObjectTree, Type, VarDeclaration};
 use sleepydmm_map::Prefab;
 
-use crate::EnvError;
+use crate::{CodebaseConfig, EnvError};
 
 /// A type in the environment's tree. Only valid for the environment it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,6 +69,8 @@ pub struct Environment {
     parents: Vec<Option<TypeId>>,
     /// Path children of each type, sorted by name.
     children: Vec<Vec<TypeId>>,
+    /// See [`CodebaseConfig::abstract_var`].
+    abstract_var: Option<String>,
     /// Diagnostics reported by the parser, of any severity. The object tree is best-effort when
     /// there are errors.
     pub diagnostics: usize,
@@ -115,7 +117,9 @@ impl Environment {
                 children[id.0 as usize].push(child_id);
             }
         }
+        let abstract_var = CodebaseConfig::for_dme(&dme).and_then(|config| config.abstract_var);
         Environment {
+            abstract_var,
             dme,
             objtree,
             files,
@@ -259,6 +263,31 @@ impl Environment {
     fn declaration(&self, id: TypeId, name: &str) -> Option<&VarDeclaration> {
         let at = self.declared_in(id, name)?;
         self.ty(at).vars.get(name)?.declaration.as_ref()
+    }
+
+    /// Sets the var that marks abstract types ([`CodebaseConfig::abstract_var`]), for a config
+    /// other than the one picked by the `.dme`'s name.
+    pub fn set_abstract_var(&mut self, name: Option<String>) {
+        self.abstract_var = name;
+    }
+
+    /// True if the type is abstract: only a base for its subtypes, never to be placed. The
+    /// codebase marks it by setting its abstract var to its own path, which subtypes inherit
+    /// without becoming abstract themselves.
+    pub fn is_abstract(&self, path: &str) -> bool {
+        let (Some(var), Some(id)) = (&self.abstract_var, self.find(path)) else {
+            return false;
+        };
+        let Some(Constant::Prefab(pop)) = self.type_var(id, var).constant() else {
+            return false;
+        };
+        let segments = pop.path.iter().flat_map(|segment| ["/", segment.as_str()]);
+        segments.collect::<String>() == path
+    }
+
+    /// `prefab`, unless its type is abstract.
+    pub fn placeable<'a>(&self, prefab: Option<&'a Prefab>) -> Option<&'a Prefab> {
+        prefab.filter(|prefab| !self.is_abstract(&prefab.path))
     }
 
     /// True if the type itself declares or sets the var, rather than inheriting it.

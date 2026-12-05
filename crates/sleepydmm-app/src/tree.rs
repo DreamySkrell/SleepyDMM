@@ -4,13 +4,13 @@
 //! turns it into a flat list of paths containing the text. In visibility mode each type has a
 //! checkbox that hides it (and its subtypes) on the map; a partly checked box means some subtype
 //! is hidden. Right click on a type: find it (or its subtypes too) on the map, replace it as a
-//! base type, copy its path, or open its definition in VS Code.
+//! base type, copy its path, or open its definition in VS Code. Abstract types are greyed out:
+//! they can be selected, but not placed.
 //!
 //! The tree is flattened into rows and drawn with `show_rows`, so only rows on screen are laid out.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use eframe::egui::{self, TextEdit};
 use sleepydmm_core::env::TypeId;
@@ -25,6 +25,9 @@ const ICON: f32 = 16.0;
 const INDENT: f32 = 14.0;
 /// Width of the expand arrow's slot at text scale 1, kept empty for types without subtypes.
 const ARROW: f32 = 12.0;
+const ABSTRACT_OPACITY: f32 = 0.4;
+/// Why an abstract type is greyed out.
+pub const ABSTRACT_HINT: &str = "Abstract type: it can't be placed";
 
 /// What a type's right-click menu asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +191,7 @@ impl EnvTree {
     ) {
         let path = env.env.path(id).to_owned();
         let icon = ICON * scale;
+        let is_abstract = env.env.is_abstract(&path);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0 * scale;
             ui.add_space(depth as f32 * INDENT * scale);
@@ -202,7 +206,12 @@ impl EnvTree {
             } else {
                 match env.type_icon(ui.ctx(), &path, icon) {
                     Some(image) => {
-                        ui.add(image);
+                        ui.scope(|ui| {
+                            if is_abstract {
+                                ui.multiply_opacity(ABSTRACT_OPACITY);
+                            }
+                            ui.add(image);
+                        });
                     }
                     None => ui.add_space(icon),
                 }
@@ -227,7 +236,14 @@ impl EnvTree {
                 env.env.name(id).to_owned()
             };
             let is_selected = selected.as_deref() == Some(path.as_str());
-            let label = ui.selectable_label(is_selected, text);
+            let mut text = egui::RichText::new(text);
+            if is_abstract {
+                text = text.weak();
+            }
+            let mut label = ui.selectable_label(is_selected, text);
+            if is_abstract {
+                label = label.on_hover_text(ABSTRACT_HINT);
+            }
             if label.clicked() {
                 *selected = Some(path.clone());
             }
@@ -293,19 +309,6 @@ pub fn definition_button(ui: &mut egui::Ui, env: &EnvState, path: &str) -> Optio
     let (file, line) = definition?;
     let button = button.on_hover_text(format!("{}:{line}", file.display()));
     button.clicked().then_some((file, line))
-}
-
-/// Opens `file` at `line` in VS Code (`code -g`), which must be on `PATH`.
-pub fn open_in_vscode(file: &Path, line: u32) -> Result<(), String> {
-    let mut target = file.as_os_str().to_owned();
-    target.push(format!(":{line}"));
-    // `code` is a batch file; Rust only finds it on PATH under its full name.
-    Command::new("code.cmd")
-        .arg("-g")
-        .arg(target)
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("Couldn't start VS Code (code.cmd on PATH): {e}"))
 }
 
 fn flatten(

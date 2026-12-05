@@ -12,8 +12,10 @@ use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, PopupCloseBehavior};
 use sleepydmm_core::Document;
 use sleepydmm_core::clipboard::Clipboard;
+use sleepydmm_core::closed_tabs::ClosedTabs;
 use sleepydmm_core::env::Environment;
 use sleepydmm_core::layout::{Axis, PaneLayout, Splits};
+use sleepydmm_core::list_selection::{ListClick, ListSelection};
 use sleepydmm_core::map::{Coord3, MapError, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
 use sleepydmm_core::scratchpad::{self, Autosave, Due};
@@ -28,6 +30,7 @@ use crate::decals::{self, DecalWindow};
 use crate::env_state::{EnvState, file_name};
 use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
+use crate::loading_screen::LoadingScreen;
 use crate::map_tab::{
     EditInput, MapTab, MapView, TabOutput, TileAction, doc_title, edit_error, is_same_file,
 };
@@ -35,7 +38,9 @@ use crate::panel_text::PanelText;
 use crate::replace_base::ReplaceBaseDialog;
 use crate::search_panel::SearchPanel;
 use crate::settings::{MENU_MAPS, RECENT_ENVS, RECENT_MAPS, Settings, push_recent};
-use crate::tree::{EnvTree, TreeAction, open_in_vscode};
+use crate::shell::{open_in_vscode, show_in_explorer};
+use crate::tree::{ABSTRACT_HINT, EnvTree, TreeAction};
+use crate::update::{self, UpdateCheck};
 
 /// Something loading on a background thread.
 struct Loading<T> {
@@ -124,14 +129,21 @@ const TOOL_KEYS: [(Tool, Key, &str); 7] = [
     (Tool::Replace, Key::Num7, "7"),
 ];
 
-/// Held down, switches to Pick until released (5 switches for good).
-const HOLD_PICK: Key = Key::S;
+/// Keys that switch to a tool while held down, as in StrongDMM: S to Pick, D to Delete.
+const HOLD_KEYS: [(Key, Tool); 2] = [(Key::S, Tool::Pick), (Key::D, Tool::Delete)];
 
 /// The tabs of the top right panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopRight {
     Prefabs,
     Search,
+}
+
+/// The Open Available Map window.
+#[derive(Default)]
+struct AvailableMaps {
+    filter: String,
+    selected: ListSelection<PathBuf>,
 }
 
 /// A map loading, and the panes to show it in.
@@ -242,6 +254,11 @@ impl Bench {
 pub struct SleepyApp {
     env: Option<EnvState>,
     env_loading: Option<Loading<Environment>>,
+    /// What the window shows meanwhile.
+    loading_screen: LoadingScreen,
+    update: UpdateCheck,
+    /// Tabs closed lately, for Ctrl+Shift+T.
+    closed: ClosedTabs,
     map_loading: Vec<MapLoading>,
     /// Maps asked for while the environment was loading, with their panes.
     queued_maps: Vec<(PathBuf, usize)>,
@@ -273,8 +290,8 @@ pub struct SleepyApp {
     /// The user chose to exit without saving: don't ask again.
     exit_confirmed: bool,
     errors: Vec<String>,
-    /// The "Open Available Map" window, with its filter text, when open.
-    available: Option<String>,
+    /// The "Open Available Map" window, when open.
+    available: Option<AvailableMaps>,
     /// The New Map or Resize window, when open.
     size_dialog: Option<SizeDialog>,
     /// The Autopipe and Autowire windows.
@@ -325,6 +342,9 @@ impl SleepyApp {
         let mut app = SleepyApp {
             env: None,
             env_loading: None,
+            loading_screen: LoadingScreen::default(),
+            update: UpdateCheck::default(),
+            closed: ClosedTabs::default(),
             map_loading: Vec::new(),
             queued_maps: Vec::new(),
             workspace: Workspace::new(),
@@ -437,6 +457,7 @@ impl SleepyApp {
 
     fn load_env(&mut self, ctx: &egui::Context, dme: &Path) {
         self.queued_maps.clear();
+        self.loading_screen = LoadingScreen::default();
         self.env_loading = Some(Loading::spawn(ctx, dme, |dme| {
             Environment::load(dme).map_err(|e| e.to_string())
         }));
@@ -447,6 +468,8 @@ impl SleepyApp {
         self.env_loading = None;
         self.queued_maps.clear();
         self.close_all();
+        // They are maps of this environment.
+        self.closed = ClosedTabs::default();
         self.scratchpad = None;
         self.autosave = Autosave::default();
         // View settings outlive the environment: they are saved between runs too.
@@ -774,18 +797,56 @@ impl SleepyApp {
     fn close_now(&mut self, ctx: &egui::Context, action: CloseAction) {
         match action {
             CloseAction::Tab(view) => {
+                self.remember_closed(Some(view));
                 if let Some(tab) = self.workspace.tab_mut(view) {
                     tab.state.tools.end_stroke(tab.doc);
                 }
                 self.workspace.close(view);
             }
-            CloseAction::All => self.close_all(),
+            CloseAction::All => {
+                self.remember_closed(None);
+                self.close_all();
+            }
             CloseAction::Env => self.close_env(),
             CloseAction::LoadEnv(path) => self.load_env(ctx, &path),
             CloseAction::Exit => {
                 self.exit_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+    }
+
+    /// Notes the tab about to close, or with `None` all of them, to reopen later.
+    fn remember_closed(&mut self, only: Option<ViewId>) {
+        for (index, pane) in self.workspace.panes().iter().enumerate() {
+            // The shown tab last, so it is the first to come back.
+            let shown = pane.shown().map(|view| view.id);
+            let mut views: Vec<_> = pane.views().iter().collect();
+            views.sort_by_key(|view| Some(view.id) == shown);
+            for view in views {
+                if only.is_some_and(|only| only != view.id) {
+                    continue;
+                }
+                if let Some(path) = self.workspace.doc(view.doc).and_then(Document::path) {
+                    self.closed.push(path, index);
+                }
+            }
+        }
+    }
+
+    /// Opens the map of the last tab closed again, in the pane it was in.
+    fn reopen_closed(&mut self, ctx: &egui::Context) {
+        let workspace = &self.workspace;
+        let last = workspace.panes().len() - 1;
+        let tab = self.closed.pop(|tab| {
+            let views = workspace.panes()[tab.pane.min(last)].views();
+            views.iter().any(|view| {
+                let doc = workspace.doc(view.doc);
+                doc.is_some_and(|doc| is_same_file(doc, &tab.path))
+            })
+        });
+        if let Some(tab) = tab {
+            self.open_map_in(ctx, &tab.path, tab.pane.min(last));
         }
     }
 
@@ -928,6 +989,7 @@ impl SleepyApp {
     /// Takes in what the loading threads finished.
     fn poll_loading(&mut self, ctx: &egui::Context) {
         if let Some(loading) = &self.env_loading
+            && (self.bench.is_some() || self.loading_screen.done())
             && let Some(result) = loading.poll()
         {
             let loading = self.env_loading.take().expect("checked above");
@@ -936,7 +998,7 @@ impl SleepyApp {
                     println!(
                         "loaded {} in {:.2?} ({} types, {} diagnostics)",
                         loading.path.display(),
-                        loading.started.elapsed(),
+                        env.load_time,
                         env.types().count(),
                         env.diagnostics
                     );
@@ -957,13 +1019,9 @@ impl SleepyApp {
                 Err(error) => self.errors.push(error),
             }
         }
-        let mut index = 0;
-        while index < self.map_loading.len() {
-            let Some(result) = self.map_loading[index].loading.poll() else {
-                index += 1;
-                continue;
-            };
-            let MapLoading { loading, panes } = self.map_loading.remove(index);
+        // In the order they were asked for, so several opened at once get their tabs in order.
+        while let Some(result) = self.map_loading.first().and_then(|map| map.loading.poll()) {
+            let MapLoading { loading, panes } = self.map_loading.remove(0);
             match result {
                 Ok(doc) => {
                     println!(
@@ -989,8 +1047,11 @@ impl SleepyApp {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         // Checked before anything can take the keyboard, so a release is never missed.
-        if self.tool.is_held() && !ctx.input(|i| i.key_down(HOLD_PICK)) {
-            self.tool.release();
+        if let Some(held) = self.tool.held() {
+            let down = |&(key, tool): &(Key, Tool)| tool == held && ctx.input(|i| i.key_down(key));
+            if !HOLD_KEYS.iter().any(down) {
+                self.tool.release();
+            }
         }
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -1001,7 +1062,7 @@ impl SleepyApp {
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         // Shifted ones first: Ctrl+O also matches Ctrl+Shift+O.
         if pressed(ctrl_shift, Key::O) && self.env.is_some() {
-            self.available = Some(String::new());
+            self.available = Some(AvailableMaps::default());
         }
         if pressed(Modifiers::COMMAND, Key::O) {
             self.open_dialog(ctx);
@@ -1013,6 +1074,9 @@ impl SleepyApp {
             && let Some((view, _)) = self.workspace.current()
         {
             self.request_close(ctx, CloseAction::Tab(view.id));
+        }
+        if pressed(ctrl_shift, Key::T) {
+            self.reopen_closed(ctx);
         }
         if pressed(Modifiers::COMMAND, Key::Backslash) {
             self.toggle_layout();
@@ -1037,10 +1101,6 @@ impl SleepyApp {
             if pressed(Modifiers::NONE, key) {
                 self.tool.choose(tool);
             }
-        }
-        // After Ctrl+S and Ctrl+Shift+S, which also match.
-        if pressed(Modifiers::NONE, HOLD_PICK) {
-            self.tool.hold(Tool::Pick);
         }
         // egui turns Ctrl+C, Ctrl+X and Ctrl+V into events of their own. Ctrl+V comes only when
         // the system clipboard has something on it, which is why copying puts text there.
@@ -1070,6 +1130,12 @@ impl SleepyApp {
                     self.focus_pane(pane);
                 }
                 self.tile_action(ctx, action);
+            }
+        }
+        // After the shortcuts with Ctrl and these keys (Ctrl+S, Ctrl+D), which would also match.
+        for (key, tool) in HOLD_KEYS {
+            if pressed(Modifiers::NONE, key) {
+                self.tool.hold(tool);
             }
         }
         if pressed(Modifiers::COMMAND, Key::Q) {
@@ -1105,7 +1171,7 @@ impl SleepyApp {
             visibility: &self.visibility,
             multi_z: self.multi_z,
             aim: self.aim_dir,
-            prefab: self.inspector.selected_prefab.as_ref(),
+            prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),
             clipboard: self.clipboard.as_ref(),
             focused: true,
             routes: Vec::new(),
@@ -1248,7 +1314,7 @@ impl SleepyApp {
                     )
                     .clicked()
                 {
-                    self.available = Some(String::new());
+                    self.available = Some(AvailableMaps::default());
                 }
                 if ui
                     .add_enabled(self.env.is_some(), egui::Button::new("Open Scratchpad"))
@@ -1256,6 +1322,10 @@ impl SleepyApp {
                     .clicked()
                 {
                     self.open_scratchpad_in(self.workspace.focused());
+                }
+                let reopen = egui::Button::new("Reopen Closed Map").shortcut_text("Ctrl+Shift+T");
+                if ui.add_enabled(!self.closed.is_empty(), reopen).clicked() {
+                    self.reopen_closed(&ctx);
                 }
                 self.recent_menus(ui);
                 ui.separator();
@@ -1388,6 +1458,27 @@ impl SleepyApp {
                         size: [size.x, size.y, size.z],
                     });
                 }
+                ui.separator();
+                let current = self.workspace.current();
+                let file = current.and_then(|(_, doc)| doc.path());
+                let mut result = Ok(());
+                if ui
+                    .add_enabled(file.is_some(), egui::Button::new("Show in Explorer"))
+                    .on_disabled_hover_text("The map has no file yet")
+                    .clicked()
+                    && let Some(file) = file
+                {
+                    result = show_in_explorer(file);
+                }
+                if ui
+                    .add_enabled(file.is_some(), egui::Button::new("Go to File (VS Code)"))
+                    .on_disabled_hover_text("The map has no file yet")
+                    .clicked()
+                    && let Some(file) = file
+                {
+                    result = open_in_vscode(file, 1);
+                }
+                self.errors.extend(result.err());
             });
             ui.menu_button("Tools", |ui| self.tools_menu(ui));
             ui.menu_button("View", |ui| {
@@ -1432,6 +1523,14 @@ impl SleepyApp {
                 }
             });
             ui.menu_button("Help", |ui| {
+                let daily = check_item("Check for Updates Daily", self.settings.check_updates);
+                if ui
+                    .add(daily)
+                    .on_hover_text("Ask GitHub once a day whether there is a newer release")
+                    .clicked()
+                {
+                    self.settings.check_updates = !self.settings.check_updates;
+                }
                 if ui.button("About").clicked() {
                     self.about = true;
                 }
@@ -1441,12 +1540,18 @@ impl SleepyApp {
                     ui.weak(format!("{:.1} ms", self.frame_ms))
                         .on_hover_text(format!("{} quads drawn", view.state.quads_drawn));
                 }
-                if let Some(loading) = &self.env_loading {
-                    ui.spinner();
-                    ui.label(format!("Loading {}...", file_name(&loading.path)));
-                } else if let Some(env) = &self.env {
+                if let Some(env) = &self.env {
                     ui.label(env.name())
                         .on_hover_text(env.env.dme().display().to_string());
+                }
+                if let Some(tag) = update::available(&self.settings)
+                    && ui
+                        .link(format!("Update available: {tag}"))
+                        .on_hover_text(update::LATEST_PAGE)
+                        .clicked()
+                {
+                    let page = egui::OpenUrl::new_tab(update::LATEST_PAGE);
+                    ui.ctx().open_url(page);
                 }
             });
         });
@@ -1481,12 +1586,6 @@ impl SleepyApp {
                     Some(TreeAction::ReplaceBase(path)) => replace = Some(path),
                     None => {}
                 }
-            }
-            None if self.env_loading.is_some() => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Loading environment...");
-                });
             }
             None => {
                 ui.label("No environment loaded.");
@@ -1910,12 +2009,6 @@ impl SleepyApp {
     /// What the window shows without an environment: the ones used lately, and their maps.
     fn start_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if let Some(loading) = &self.env_loading {
-            ui.centered_and_justified(|ui| {
-                ui.label(format!("Loading {}...", file_name(&loading.path)));
-            });
-            return;
-        }
         let mut open = false;
         let mut env = None;
         let mut map = None;
@@ -1992,7 +2085,7 @@ impl SleepyApp {
     fn pane_action(&mut self, ctx: &egui::Context, index: usize, action: PaneAction) {
         self.focus_pane(index);
         match action {
-            PaneAction::Available => self.available = Some(String::new()),
+            PaneAction::Available => self.available = Some(AvailableMaps::default()),
             PaneAction::Open => self.open_dialog(ctx),
             PaneAction::New => self.new_map_dialog(),
             PaneAction::Scratchpad => {
@@ -2222,7 +2315,7 @@ impl SleepyApp {
                 visibility: &self.visibility,
                 multi_z: self.multi_z,
                 aim: self.aim_dir,
-                prefab: self.inspector.selected_prefab.as_ref(),
+                prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),
                 clipboard: self.clipboard.as_ref(),
                 focused,
                 routes: if focused {
@@ -2292,7 +2385,12 @@ impl SleepyApp {
                 );
                 ui.separator();
             }
+            let env = self.env.as_ref();
             match &self.inspector.selected_prefab {
+                Some(prefab) if env.is_some_and(|env| env.env.is_abstract(&prefab.path)) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, ABSTRACT_HINT);
+                    ui.monospace(&prefab.path);
+                }
                 Some(prefab) => {
                     ui.weak("Placing:");
                     ui.monospace(format_prefab(prefab));
@@ -2304,12 +2402,15 @@ impl SleepyApp {
         });
     }
 
+    /// Open Available Map: every map of the environment. A double click opens one; clicks select
+    /// (with Shift a range, with Ctrl one more or less) and Open opens the selected ones.
     fn available_maps_window(&mut self, ctx: &egui::Context) {
-        let (Some(filter), Some(env)) = (&mut self.available, &mut self.env) else {
+        let (Some(state), Some(env)) = (&mut self.available, &mut self.env) else {
             return;
         };
         let mut open = true;
-        let mut chosen = None;
+        // The maps to open.
+        let mut chosen: Vec<PathBuf> = Vec::new();
         let root = env.env.root_dir().to_owned();
         let relative = |path: &Path| {
             path.strip_prefix(&root)
@@ -2317,22 +2418,19 @@ impl SleepyApp {
                 .display()
                 .to_string()
         };
-        let recent: Vec<(PathBuf, String)> = self
-            .settings
-            .recent_maps_under(&root)
-            .map(|path| (path.clone(), relative(path)))
-            .collect();
+        let recent: Vec<PathBuf> = self.settings.recent_maps_under(&root).cloned().collect();
         egui::Window::new("Open Available Map")
             .open(&mut open)
             .default_size([500.0, 600.0])
             .show(ctx, |ui| {
                 ui.add(
-                    egui::TextEdit::singleline(filter)
+                    egui::TextEdit::singleline(&mut state.filter)
                         .hint_text("Filter")
                         .desired_width(f32::INFINITY),
                 )
                 .request_focus();
-                let filter = filter.to_lowercase();
+                let filter = state.filter.to_lowercase();
+                let selected = &mut state.selected;
                 // Shortcuts to the maps last used; a filter searches all maps, so they make way.
                 if filter.is_empty() && !recent.is_empty() {
                     let height = ui.available_height() * 0.4;
@@ -2345,45 +2443,60 @@ impl SleepyApp {
                                 .max_height(height)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    for (path, shown) in &recent {
-                                        if ui.selectable_label(false, shown).clicked() {
-                                            chosen = Some(path.clone());
-                                        }
+                                    for (index, path) in recent.iter().enumerate() {
+                                        let name = relative(path);
+                                        map_row(ui, &recent, index, &name, selected, &mut chosen);
                                     }
                                 });
                         });
                     ui.separator();
                 }
-                let maps: Vec<(PathBuf, String)> = env
+                let (maps, names): (Vec<PathBuf>, Vec<String>) = env
                     .available_maps()
                     .iter()
                     .map(|path| (path.clone(), relative(path)))
-                    .filter(|(_, shown)| shown.to_lowercase().contains(&filter))
-                    .collect();
+                    .filter(|(_, name)| name.to_lowercase().contains(&filter))
+                    .unzip();
                 if filter.is_empty() {
                     ui.label(format!("All maps ({})", maps.len()));
                 } else {
                     ui.label(format!("Matching maps ({})", maps.len()));
                 }
-                let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                if enter && maps.len() == 1 {
-                    chosen = Some(maps[0].0.clone());
-                }
+                // Room under the list for the button.
+                let below = ui.spacing().interact_size.y + 4.0 * ui.spacing().item_spacing.y;
+                let height = (ui.available_height() - below).max(0.0);
                 let row_height = ui.spacing().interact_size.y;
                 egui::ScrollArea::vertical()
                     .id_salt("all")
+                    .max_height(height)
                     .auto_shrink(false)
                     .show_rows(ui, row_height, maps.len(), |ui, range| {
-                        for (path, shown) in &maps[range] {
-                            if ui.selectable_label(false, shown).clicked() {
-                                chosen = Some(path.clone());
-                            }
+                        for index in range {
+                            map_row(ui, &maps, index, &names[index], selected, &mut chosen);
                         }
                     });
+                ui.separator();
+                let count = selected.items().len();
+                let label = match count {
+                    0 | 1 => "Open".to_owned(),
+                    _ => format!("Open {count} Maps"),
+                };
+                let button = ui
+                    .add_enabled(count > 0, egui::Button::new(label))
+                    .on_hover_text("Shift+click selects a range, Ctrl+click one more or less");
+                // Enter opens the only map the filter leaves, or else the selected ones.
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                if enter && !filter.is_empty() && maps.len() == 1 {
+                    chosen = vec![maps[0].clone()];
+                } else if button.clicked() || enter {
+                    chosen = selected.items().to_vec();
+                }
             });
-        if let Some(path) = chosen {
+        if !chosen.is_empty() {
             self.available = None;
-            self.open_map(ctx, &path);
+            for path in chosen {
+                self.open_map(ctx, &path);
+            }
         } else if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.available = None;
         }
@@ -2546,6 +2659,32 @@ impl SleepyApp {
     }
 }
 
+/// A map in one of the Open Available Map window's lists: `list[index]`, shown as `name`. A
+/// double click puts it in `chosen`; other clicks change the selection.
+fn map_row(
+    ui: &mut egui::Ui,
+    list: &[PathBuf],
+    index: usize,
+    name: &str,
+    selected: &mut ListSelection<PathBuf>,
+    chosen: &mut Vec<PathBuf>,
+) {
+    let response = ui.selectable_label(selected.contains(&list[index]), name);
+    if response.double_clicked() {
+        *chosen = vec![list[index].clone()];
+    } else if response.clicked() {
+        let modifiers = ui.input(|i| i.modifiers);
+        let how = if modifiers.shift {
+            ListClick::Range
+        } else if modifiers.command {
+            ListClick::Toggle
+        } else {
+            ListClick::Only
+        };
+        selected.click(list, index, how);
+    }
+}
+
 /// The submenu of pane layouts, with `current` checked. Returns the one chosen.
 fn layout_menu(ui: &mut egui::Ui, current: PaneLayout) -> Option<PaneLayout> {
     let mut chosen = None;
@@ -2644,6 +2783,10 @@ impl eframe::App for SleepyApp {
         self.frame_ms = self.frame_ms * 0.9 + dt.as_secs_f32() * 1000.0 * 0.1;
 
         self.poll_loading(&ctx);
+        // A benchmark stays off the network.
+        if self.bench.is_none() {
+            self.update.poll(&ctx, &mut self.settings);
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.exit_confirmed {
             self.flush_scratchpad();
             if self.workspace.docs().any(|(_, doc)| doc.is_modified()) {
@@ -2651,12 +2794,26 @@ impl eframe::App for SleepyApp {
                 self.request_close(&ctx, CloseAction::Exit);
             }
         }
+        // Loading an environment takes over the window: the maps still open are about to close,
+        // so nothing more is to be done to them.
+        if let Some(loading) = &self.env_loading {
+            let name = file_name(&loading.path);
+            egui::CentralPanel::default_margins()
+                .show(ui, |ui| self.loading_screen.show(ui, &name));
+            // Keeps the spinner turning, and notices when it is over.
+            ctx.request_repaint_after(Duration::from_millis(50));
+            self.unsaved_dialog(&ctx);
+            self.autosave_scratchpad(&ctx);
+            self.errors_window(&ctx);
+            self.update_title(&ctx);
+            return;
+        }
         // Edits can come after other views of the map were drawn: draw those again.
         let revisions =
             |app: &SleepyApp| -> u64 { app.workspace.docs().map(|(_, doc)| doc.revision()).sum() };
         let before = revisions(self);
         self.shortcuts(&ctx);
-        if self.env_loading.is_some() || !self.map_loading.is_empty() {
+        if !self.map_loading.is_empty() {
             // Keep spinners turning.
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -2730,7 +2887,8 @@ impl eframe::App for SleepyApp {
                                         output = self.search.show(
                                             ui,
                                             self.workspace.focused_mut().map(MapTab::from).as_mut(),
-                                            self.inspector.selected_prefab.as_ref(),
+                                            env.env
+                                                .placeable(self.inspector.selected_prefab.as_ref()),
                                             &env.env,
                                             &env.defaults,
                                         );

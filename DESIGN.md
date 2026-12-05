@@ -939,13 +939,25 @@ they get.
   decals, one undo step
 - [x] Preview before Run
 
+### Stage 12 — small things (done)
+- [x] App icon: a square `assets/icon.png`, if there is one, becomes the window's, the loading
+  screen's and the `.exe`'s (`build.rs`). The picture itself is still to be drawn
+- [x] Loading screen: the icon and a quote from `assets/quotes.txt`, for at least two seconds. It
+  takes the whole window, as the maps still open are about to close
+- [x] "Update available" in the menu bar: GitHub's latest release, asked at most once a day (one
+  anonymous request to the public API); Help > Check for Updates Daily turns it off
+- [x] Map > Show in Explorer and Go to File (VS Code)
+- [x] Open Available Map: a double click opens; clicks select (Shift a range, Ctrl one more or
+  less) and Open opens them all
+- [x] Holding D deletes, as S picks; Ctrl+Shift+T (File > Reopen Closed Map) reopens the last tab
+  closed
+- [x] Map comments: the `name` and `desc` of the types in the config's `[doc_comments]` are written
+  on the map, `\n` breaking lines, the desc `text_pixel_size` map pixels high. Not in screenshots
+- [x] Abstract types (config `abstract_var`, Aurora's `ABSTRACT_TYPE()`) are greyed out in the
+  tree and can't be placed: not by the tools, Replace, or as a new base. Their menu works, and
+  atoms of them already on a map can still be moved, copied and pasted
+
 ### Stage X — Unorganized TODO
-- [ ] app icon, loading screen with quotes, "update available"
-- [ ] map -> show in explorer, map -> go to file (vscode)
-- [ ] selecting and opening multiple maps at the same time in the open map dialog
-- [ ] more hotkeys (D to delete just like S is to pick, CTRL+Shift+T to reopen last closed map)
-- [ ] map comment rendering
-- [ ] abstract types being unplaceable
 - [ ] screenshot all zlevels side by side
 - [ ] screenshot all zlevels side by side in a pyramid (1, 2 above 1, 3 above 2 above 1, ...)
 - [ ] screenshot to render `/turf/template_noop` as full black same as background

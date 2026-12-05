@@ -93,6 +93,7 @@ impl Tool {
             }
             Tool::Delete => {
                 "Delete the atom under the mouse.\n\
+                 Hold D to delete with any tool; releasing it goes back to that tool.\n\
                  Hold Alt: drag to delete every visible atom on the tiles."
             }
             Tool::Replace => "Replace the atom under the mouse with the selected prefab.",
@@ -127,6 +128,11 @@ impl ToolChoice {
 
     pub fn is_held(&self) -> bool {
         self.held.is_some()
+    }
+
+    /// The tool used while its key is held, if any.
+    pub fn held(&self) -> Option<Tool> {
+        self.held
     }
 
     /// Switches to `tool` for good, ending any hold.
@@ -496,6 +502,7 @@ impl ToolState {
 
     /// The mouse button went down.
     pub fn press(&mut self, doc: &mut Document, input: ToolInput) -> Result<ToolResult, EditError> {
+        let input = without_abstract(input);
         self.end_stroke(doc);
         let mut result = ToolResult::default();
         match self.tool {
@@ -592,6 +599,7 @@ impl ToolState {
     /// The mouse moved with the button down. Call it when the hovered tile changes (calling it
     /// more often is harmless).
     pub fn drag(&mut self, doc: &mut Document, input: ToolInput) -> Result<ToolResult, EditError> {
+        let input = without_abstract(input);
         let mut result = ToolResult::default();
         // Something else (undo, save) committed the document's edit: the stroke is over.
         if matches!(
@@ -669,6 +677,7 @@ impl ToolState {
         doc: &mut Document,
         input: ToolInput,
     ) -> Result<ToolResult, EditError> {
+        let input = without_abstract(input);
         let mut result = ToolResult::default();
         match self.stroke.take() {
             Some(Stroke::Fill { start, end }) => {
@@ -757,6 +766,7 @@ impl ToolState {
 
     /// What to highlight now, as StrongDMM's tool overlays.
     pub fn preview(&self, input: ToolInput) -> Preview {
+        let input = without_abstract(input);
         let mut preview = Preview::default();
         let alt = input.mods.alt;
         match &self.stroke {
@@ -809,6 +819,14 @@ impl ToolState {
         }
         preview
     }
+}
+
+/// The input without its prefab if that is of an abstract type: nothing places one.
+fn without_abstract(mut input: ToolInput) -> ToolInput {
+    if let Some(env) = input.env {
+        input.prefab = env.placeable(input.prefab);
+    }
+    input
 }
 
 /// Moves the selection's contents so they are `tile - start` away from where they were.

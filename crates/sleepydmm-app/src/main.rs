@@ -14,12 +14,15 @@ mod decals;
 mod env_state;
 mod filters;
 mod inspector;
+mod loading_screen;
 mod map_tab;
 mod panel_text;
 mod replace_base;
 mod search_panel;
 mod settings;
+mod shell;
 mod tree;
+mod update;
 
 use std::path::PathBuf;
 
@@ -88,8 +91,12 @@ fn main() -> eyre::Result<()> {
     attach_console();
     let args = parse_args()?;
 
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1600.0, 900.0]);
+    if let Some(icon) = loading_screen::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1600.0, 900.0]),
+        viewport,
         ..Default::default()
     };
     if args.bench_secs.is_some() {

@@ -34,6 +34,12 @@ pub struct Settings {
     /// Where the borders between panes are, as fractions of the width and the height.
     pub pane_split: (f32, f32),
     pub sanitize: bool,
+    /// Ask GitHub once a day whether there is a newer release.
+    pub check_updates: bool,
+    /// When it was last asked, in seconds since 1970.
+    pub last_update_check: u64,
+    /// The latest release's tag, as it last answered.
+    pub latest_release: Option<String>,
     pub multi_z: bool,
     /// Add picks the dir by the mouse's place in the tile.
     pub aim_dir: bool,
@@ -66,6 +72,9 @@ impl Default for Settings {
             pane_layout: String::new(),
             pane_split: (0.5, 0.5),
             sanitize: true,
+            check_updates: true,
+            last_update_check: 0,
+            latest_release: None,
             multi_z: true,
             aim_dir: false,
             screenshot_selection: false,

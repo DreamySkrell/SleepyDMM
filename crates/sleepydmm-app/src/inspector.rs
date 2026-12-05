@@ -26,6 +26,7 @@ use self::var_inputs::{InputEvents, Live};
 use crate::env_state::EnvState;
 use crate::map_tab::{MapTab, MapView, edit_error};
 use crate::settings::VarsView;
+use crate::tree::ABSTRACT_HINT;
 
 /// Prefab icon size at text scale 1.
 const ICON: f32 = 16.0;
@@ -305,6 +306,9 @@ impl Inspector {
             .is_none_or(|prefab| prefab.path != path)
         {
             self.select_prefab(Prefab::from_path(path));
+        }
+        if env.env.is_abstract(path) {
+            ui.colored_label(ui.visuals().warn_fg_color, ABSTRACT_HINT);
         }
         let current = workspace.current().map(|(view, _)| view.doc);
         let key = PrefabsKey {

@@ -11,6 +11,7 @@
 //! The map is drawn on its own egui layer with a pan/zoom transform, so the cached meshes are
 //! added as they are each frame instead of being copied and transformed.
 
+mod comments;
 mod tile_menu;
 
 use std::collections::HashMap;
@@ -164,6 +165,8 @@ pub struct MapView {
     flash: Option<(Coord3, Instant)>,
     /// The tiles in focus: everything else is dimmed.
     focus_tiles: Option<Focus>,
+    /// The map comments of the z-level on show.
+    comments: Option<comments::Comments>,
 }
 
 /// Tiles in focus, and the runs of tiles outside them for a map of `size`, to dim.
@@ -194,6 +197,7 @@ impl MapView {
             view_rect: Rect::NOTHING,
             flash: None,
             focus_tiles: None,
+            comments: None,
         }
     }
 
@@ -568,6 +572,7 @@ impl MapTab<'_> {
             .collect();
         let decal_looks = self.tile_looks(env, edit.decals, visibility);
         env.sync_textures(&ctx);
+        self.update_comments(env, visibility);
 
         // Paint on a layer of our own, transformed from world to screen pixels.
         let transform = TSTransform::new(
@@ -593,6 +598,7 @@ impl MapTab<'_> {
         }
         self.paint_level(&painter, env, self.view.z, visible);
         self.paint_tiles(&painter, env, &decal_looks, visible);
+        self.paint_comments(&painter);
         self.paint_focus(&painter);
 
         // Map border and hovered tile, one screen pixel wide.

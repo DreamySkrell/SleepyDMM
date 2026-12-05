@@ -11,6 +11,16 @@ name = "Aurora"
 # The config is picked for an environment whose .dme has this file name.
 dme = "aurorastation.dme"
 
+# Types marked with ABSTRACT_TYPE() set this var to their own path. They can't be placed.
+abstract_var = "abstract_type"
+
+# Atoms whose name and desc are written on the map.
+[doc_comments]
+types = ["/obj/effect/map_effect/map_helper/map_doc_comment"]
+size_var = "text_pixel_size"
+# Right of the icon's two slashes, near its top (the icon is 96x96).
+offset = [38, 92]
+
 # Visibility presets in the environment panel (after Area, Turf, Obj and Mob). Clicking one hides
 # or shows its types, with their subtypes; its right-click menu can show only it.
 [[filters]]

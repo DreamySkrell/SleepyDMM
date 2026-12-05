@@ -18,6 +18,14 @@ egui.workspace = true
 eyre.workspace = true
 rfd.workspace = true
 serde.workspace = true
+# The update check.
+serde_json.workspace = true
+ureq.workspace = true
+
+[build-dependencies]
+# The app icon (build.rs).
+png.workspace = true
+winresource.workspace = true
 
 [dev-dependencies]
 # The format eframe stores settings in, to test that old files still load.

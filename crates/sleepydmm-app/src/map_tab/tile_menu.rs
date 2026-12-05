@@ -524,6 +524,7 @@ impl MapTab<'_> {
         if ui
             .add_enabled(edit.prefab.is_some(), egui::Button::new("Replace"))
             .on_hover_text("Replace with the selected prefab")
+            .on_disabled_hover_text("Select a type that can be placed first")
             .clicked()
             && let Some(prefab) = edit.prefab
         {

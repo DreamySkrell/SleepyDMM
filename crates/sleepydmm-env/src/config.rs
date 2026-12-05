@@ -28,6 +28,13 @@ pub struct CodebaseConfig {
     /// Visibility presets for the environment panel, shown after Area, Turf, Obj and Mob.
     #[serde(default)]
     pub filters: Vec<FilterPreset>,
+    /// The var in which an abstract type holds its own path (Aurora's `ABSTRACT_TYPE`). Such
+    /// types can't be placed.
+    #[serde(default)]
+    pub abstract_var: Option<String>,
+    /// Atoms whose `name` and `desc` are written on the map; without it, none are.
+    #[serde(default)]
+    pub doc_comments: Option<DocComments>,
     /// What bounds a room for the tile menu's Select Room.
     #[serde(default)]
     pub select_room: SelectRoom,
@@ -40,6 +47,19 @@ pub struct CodebaseConfig {
     /// What Autodecals paints with; without it, there is no Autodecals.
     #[serde(default)]
     pub autodecals: Option<AutoDecals>,
+}
+
+/// Map comments: atoms (of `types`, with subtypes) whose `name` and `desc` are written on the map.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocComments {
+    pub types: Vec<String>,
+    /// The var holding the text height of `desc`, in map pixels (32 is a tile).
+    pub size_var: String,
+    /// Where the top left of the text goes, in pixels from the bottom left of the atom's tile:
+    /// x to the right, y upwards. The atom's own pixel offsets are added.
+    #[serde(default)]
+    pub offset: [i32; 2],
 }
 
 /// Autodecals' types. A colour is a type right under `base` that has both subtypes; its `dir`

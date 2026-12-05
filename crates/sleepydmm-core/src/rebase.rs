@@ -62,7 +62,10 @@ pub fn candidates<'a>(
             new.clear();
             new.push_str(path);
             new.push_str(subpath);
-            is_atom(&new) && atom_kind(&new) == kind && env.find(&new).is_some()
+            is_atom(&new)
+                && atom_kind(&new) == kind
+                && env.find(&new).is_some()
+                && !env.is_abstract(&new)
         });
         if !fits {
             continue;

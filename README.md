@@ -24,6 +24,8 @@ Windows may warn that the file is from an unknown publisher (it is not code-sign
 - Small diffs: opening and saving a map doesn't rearrange it.
 - A command-line tool for scripted map edits, using the same code as the editor.
 - Auto-tools: autopipe, autowire, and floor decal patterns on a selection.
+- Map comments written on the map, and abstract types that can't be placed.
+- Says when a newer release is out (asks GitHub once a day; can be turned off).
 - Planned: preview of Aurora's mapmanip submaps, map diffs against a PR,
   map-aware merge conflict resolution, room generation.
 

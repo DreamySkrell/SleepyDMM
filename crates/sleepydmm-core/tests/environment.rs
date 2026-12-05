@@ -1,9 +1,11 @@
 //! Core features that need a loaded codebase: var rows, var editing and the look cache.
 
 use sleepydmm_core::Document;
-use sleepydmm_core::env::{Environment, PLACEHOLDER_SIZE};
+use sleepydmm_core::doc_comments::doc_comments;
+use sleepydmm_core::env::{DocComments, Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
+use sleepydmm_core::map_size::new_map;
 use sleepydmm_core::prefabs::{dir_variants, icon_state_variants};
 use sleepydmm_core::rebase::candidates;
 use sleepydmm_core::search::{
@@ -15,7 +17,7 @@ use sleepydmm_core::var_edit::{
     VarChange, change_var, edit_instance, edit_prefab, parse_var_text, sanitize_document,
 };
 use sleepydmm_core::var_input::LiveEdit;
-use sleepydmm_core::view::{LookCache, Point, Visibility};
+use sleepydmm_core::view::{AtomFilter, LookCache, Point, Visibility};
 
 const CODE: &str = r#"
 /obj/lamp
@@ -747,4 +749,133 @@ fn aiming_at_the_default_dir_removes_the_var() {
     assert_eq!(placed, &Prefab::from_path("/obj/lamp"));
     doc.undo();
     assert_eq!(doc.map().grid(), before.grid());
+}
+
+const MARKED: &str = r#"
+/datum
+	var/abstract_type
+
+/obj/base
+	abstract_type = /obj/base
+
+/obj/base/real
+
+/obj/other/base
+/obj/other/base/real
+
+/obj/note
+	name = "note"
+	desc = "First.\n Second."
+	var/text_pixel_size = 16
+
+/turf/floor
+/area/hall
+"#;
+
+fn marked() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("test.dme"), "#include \"code.dm\"\n").unwrap();
+    std::fs::write(dir.path().join("code.dm"), MARKED).unwrap();
+    let mut env = Environment::load(&dir.path().join("test.dme")).unwrap();
+    env.set_abstract_var(Some("abstract_type".to_owned()));
+    Fixture { _dir: dir, env }
+}
+
+#[test]
+fn abstract_types_are_the_marked_ones_only() {
+    let env = &marked().env;
+    assert!(env.is_abstract("/obj/base"));
+    // Subtypes inherit the var, but not its meaning.
+    assert!(!env.is_abstract("/obj/base/real"));
+    assert!(!env.is_abstract("/obj/note"));
+    assert!(!env.is_abstract("/obj/missing"));
+}
+
+#[test]
+fn abstract_types_are_not_placed() {
+    let env = &marked().env;
+    let defaults = TileDefaults::from_env(env);
+    let visibility = Visibility::new();
+    let coord = Coord3::new(1, 1, 1);
+    for tool in [Tool::Add, Tool::Fill, Tool::Replace] {
+        let mut doc = Document::new(new_map(Coord3::new(2, 2, 1), &defaults).unwrap());
+        let tiles = |doc: &Document| {
+            let grid = doc.map().grid();
+            [1, 2].map(|x| grid.get(Coord3::new(x, 1, 1)).cloned())
+        };
+        let before = tiles(&doc);
+        let atom = AtomRef::at(doc.map(), coord, 0).unwrap();
+        let mut tools = ToolState::new(tool);
+        let place = |path: &str, doc: &mut Document, tools: &mut ToolState| {
+            let prefab = Prefab::from_path(path);
+            let input = ToolInput {
+                tile: Some(coord),
+                world: None,
+                atom: Some(&atom),
+                prefab: Some(&prefab),
+                mods: ToolMods::default(),
+                aim: false,
+                prefab_dirs: 1,
+                visibility: &visibility,
+                defaults: &defaults,
+                env: Some(env),
+            };
+            assert_eq!(
+                tools.preview(input).ghost_prefab.is_some(),
+                path != "/obj/base"
+            );
+            tools.press(doc, input).unwrap();
+            tools.release(doc, input).unwrap();
+        };
+        place("/obj/base", &mut doc, &mut tools);
+        assert_eq!(tiles(&doc), before, "{tool:?}");
+        assert!(doc.undo_name().is_none(), "{tool:?}");
+        place("/obj/base/real", &mut doc, &mut tools);
+        assert_ne!(tiles(&doc), before, "{tool:?}");
+        doc.undo();
+        assert_eq!(tiles(&doc), before, "{tool:?}");
+    }
+}
+
+#[test]
+fn abstract_types_are_no_new_base() {
+    let env = &marked().env;
+    let found = candidates(env, "/obj/other/base", ["/obj/other/base"]);
+    assert!(!found.paths.iter().any(|path| path == "/obj/base"));
+    assert!(found.paths.iter().any(|path| path == "/obj/note"));
+}
+
+#[test]
+fn comments_are_read_off_the_map() {
+    let env = &marked().env;
+    let defaults = TileDefaults::from_env(env);
+    let mut doc = Document::new(new_map(Coord3::new(2, 3, 1), &defaults).unwrap());
+    let mut note = Prefab::from_path("/obj/note");
+    note.vars
+        .insert("text_pixel_size".to_owned(), Constant::Float(32.0));
+    note.vars.insert("pixel_x".to_owned(), Constant::Float(3.0));
+    let mut tx = Transaction::new();
+    tx.set_tile(
+        Coord3::new(2, 1, 1),
+        vec![note, defaults.turf.clone(), defaults.area.clone()],
+    );
+    doc.apply("Add", tx).unwrap();
+    let config = DocComments {
+        types: vec!["/obj/note".to_owned()],
+        size_var: "text_pixel_size".to_owned(),
+        offset: [40, 90],
+    };
+    let find = |visibility: &Visibility| {
+        doc_comments(doc.map(), 1, env, &config, visibility, &AtomFilter::Off)
+    };
+    let found = find(&Visibility::new());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "note");
+    assert_eq!(found[0].text, "First.\nSecond.");
+    assert_eq!(found[0].size, 32.0);
+    // The tile's bottom left is at (32, 96) in world pixels, which run downwards.
+    assert_eq!(found[0].anchor, Point::new(32.0 + 43.0, 96.0 - 90.0));
+    let mut hidden = Visibility::new();
+    hidden.toggle("/obj");
+    assert!(find(&hidden).is_empty());
 }
