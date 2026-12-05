@@ -39,6 +39,10 @@ paths = ["/obj/effect/map_effect"]
 name = "Floor Decals"
 paths = ["/obj/effect/floor_decal"]
 
+# Screenshots don't draw these (with subtypes): their icons only mark that nothing is placed.
+[screenshot]
+blank = ["/turf/template_noop"]
+
 # Select Room (tile menu) fills outward from a tile and stops at tiles holding any of `stop` (with
 # subtypes), except those of `except` (with subtypes).
 [select_room]

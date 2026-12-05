@@ -47,6 +47,8 @@ pub struct Settings {
     pub screenshot_selection: bool,
     /// Screenshots are of 16 pixels a tile.
     pub screenshot_half: bool,
+    /// Which z-levels screenshots are of (`Levels::id`); empty in files from before the choice.
+    pub screenshot_levels: String,
     /// The environment tree shows visibility checkboxes.
     pub tree_checkboxes: bool,
     pub search_by_area: bool,
@@ -79,6 +81,7 @@ impl Default for Settings {
             aim_dir: false,
             screenshot_selection: false,
             screenshot_half: false,
+            screenshot_levels: String::new(),
             tree_checkboxes: false,
             search_by_area: false,
             search_by_type: false,

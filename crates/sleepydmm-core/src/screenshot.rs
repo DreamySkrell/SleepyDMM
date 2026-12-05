@@ -2,14 +2,17 @@
 //!
 //! It draws what a view shows (type filters, atom filter, multi-Z) but none of its overlays. A
 //! picture of some tiles is the map cut along them: the smallest rectangle holding them, black
-//! outside them.
+//! outside them. A picture of several z-levels ([`Levels`]) has one panel per level, from the
+//! first up to the one shown: in a row if the pictured rectangle is no wider than tall, otherwise
+//! in a column with the first level at the bottom.
 
 use std::fs::File;
 use std::io::BufWriter;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use sleepydmm_env::Environment;
-use sleepydmm_map::{Coord3, GridMap};
+use sleepydmm_map::{Coord3, GridMap, is_subtype};
 
 use crate::selection::Selection;
 use crate::view::{
@@ -18,6 +21,13 @@ use crate::view::{
 
 /// The most pixels a picture may have (1 GiB of memory): 512×512 tiles.
 const MAX_PIXELS: u64 = 1 << 28;
+const BACKGROUND: [u8; 4] = [0, 0, 0, 255];
+/// The space between the panels of several z-levels, in sprite pixels: a tile.
+const GAP: u64 = TILE_SIZE as u64;
+const GAP_COLOR: [u8; 4] = [48, 48, 48, 255];
+/// Panels are drawn this many rows of pixels at a time (whole tiles), so that halving them needs
+/// little memory beyond the picture's own.
+const BAND: u64 = 32 * TILE_SIZE as u64;
 /// Opacity of the black laid over the z-levels below the pictured one, as in the map view.
 pub const MULTI_Z_SHADOW_ALPHA: u8 = 89;
 
@@ -25,12 +35,48 @@ pub const MULTI_Z_SHADOW_ALPHA: u8 = 89;
 pub struct Shot<'a> {
     /// The z-level. With `tiles`, theirs is pictured instead.
     pub z: i32,
-    /// Draw the z-levels below, darkened.
+    /// Which z-levels, up to that one.
+    pub levels: Levels,
+    /// With [`Levels::Current`]: draw the z-levels below, darkened.
     pub multi_z: bool,
+    /// 16 pixels a tile instead of 32.
+    pub half: bool,
     pub visibility: &'a Visibility,
     pub atom_filter: &'a AtomFilter,
-    /// Only these tiles; the whole z-level if `None`.
+    /// Only these tiles; the whole z-level if `None`. With several z-levels, the same tiles of
+    /// each.
     pub tiles: Option<&'a Selection>,
+    /// Types, with their subtypes, that aren't drawn, so that what is behind them shows.
+    pub blank: &'a [String],
+}
+
+/// Which z-levels a picture is of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Levels {
+    /// The one shown.
+    #[default]
+    Current,
+    /// Each from the first to the one shown, alone.
+    Separate,
+    /// Each from the first to the one shown, over those below it.
+    Stacked,
+}
+
+impl Levels {
+    pub const ALL: [Levels; 3] = [Levels::Current, Levels::Separate, Levels::Stacked];
+
+    /// A stable name, for settings.
+    pub fn id(self) -> &'static str {
+        match self {
+            Levels::Current => "current",
+            Levels::Separate => "separate",
+            Levels::Stacked => "stacked",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Levels> {
+        Levels::ALL.into_iter().find(|levels| levels.id() == id)
+    }
 }
 
 /// An opaque image.
@@ -86,45 +132,110 @@ pub fn render(
     };
     let area = tile_rect(min.0, max.1, size).union(&tile_rect(max.0, min.1, size));
     let (width, height) = (area.width() as u64, area.height() as u64);
-    if width * height > MAX_PIXELS {
-        return Err(ScreenshotError::TooBig { width, height });
-    }
-    let mut picture = Picture {
-        width: width as u32,
-        height: height as u32,
-        rgba: [0, 0, 0, 255].repeat((width * height) as usize),
+
+    // The panels: each the levels drawn in it, the last on top.
+    let panels: Vec<RangeInclusive<i32>> = match shot.levels {
+        Levels::Current => {
+            let first = if shot.multi_z { 1 } else { z };
+            std::iter::once(first..=z).collect()
+        }
+        Levels::Separate => (1..=z).map(|level| level..=level).collect(),
+        Levels::Stacked => (1..=z).map(|level| 1..=level).collect(),
     };
-
-    let first = if shot.multi_z { 1 } else { z };
-    for level in first..=z {
-        if level == z && level > first {
-            picture.darken(MULTI_Z_SHADOW_ALPHA);
-        }
-        let quads = level_quads(
-            map,
-            level,
-            shot.visibility,
-            shot.atom_filter,
-            &mut |prefab| looks.look(env, prefab),
-        );
-        for quad in &quads {
-            picture.draw(quad, area.min, looks);
-        }
+    let count = panels.len() as u64;
+    let row = width <= height;
+    let scale = if shot.half { 2 } else { 1 };
+    let (panel_width, panel_height) = (width / scale, height / scale);
+    let gap = GAP / scale;
+    let along = |panel: u64| count * panel + (count - 1) * gap;
+    let (total_width, total_height) = if row {
+        (along(panel_width), panel_height)
+    } else {
+        (panel_width, along(panel_height))
+    };
+    if total_width * total_height > MAX_PIXELS {
+        return Err(ScreenshotError::TooBig {
+            width: total_width,
+            height: total_height,
+        });
     }
 
-    if let Some(tiles) = shot.tiles {
-        for y in min.1..=max.1 {
-            for x in min.0..=max.0 {
-                if !tiles.contains(Coord3::new(x, y, z)) {
-                    picture.blank(tile_rect(x, y, size).min - area.min);
+    let lowest = panels.iter().map(|panel| *panel.start()).min().unwrap_or(z);
+    let quads: Vec<Vec<Quad>> = (lowest..=z)
+        .map(|level| {
+            level_quads(
+                map,
+                level,
+                shot.visibility,
+                shot.atom_filter,
+                &mut |prefab| {
+                    let mut look = looks.look(env, prefab);
+                    if shot.blank.iter().any(|path| is_subtype(&prefab.path, path)) {
+                        look.slot = None;
+                    }
+                    look
+                },
+            )
+        })
+        .collect();
+
+    let mut picture = Picture::filled(total_width as u32, total_height as u32, GAP_COLOR);
+    for (index, panel) in (0..count).zip(&panels) {
+        let (left, top) = if row {
+            (index * (panel_width + gap), 0)
+        } else {
+            (0, (count - 1 - index) * (panel_height + gap))
+        };
+        for from in (0..height).step_by(BAND as usize) {
+            let rows = BAND.min(height - from);
+            let origin = area.min + Point::new(0.0, from as f32);
+            let mut band = Picture::filled(width as u32, rows as u32, BACKGROUND);
+            for level in panel.clone() {
+                if level == *panel.end() && level > *panel.start() {
+                    band.darken(MULTI_Z_SHADOW_ALPHA);
+                }
+                for quad in &quads[(level - lowest) as usize] {
+                    band.draw(quad, origin, looks);
                 }
             }
+            if let Some(tiles) = shot.tiles {
+                let highest = max.1 - (from / TILE_SIZE as u64) as i32;
+                let lines = (rows / TILE_SIZE as u64) as i32;
+                for y in highest - lines + 1..=highest {
+                    for x in min.0..=max.0 {
+                        if !tiles.contains(Coord3::new(x, y, z)) {
+                            band.blank(tile_rect(x, y, size).min - origin);
+                        }
+                    }
+                }
+            }
+            if shot.half {
+                band = band.halved();
+            }
+            picture.paste(&band, left as u32, (top + from / scale) as u32);
         }
     }
     Ok(picture)
 }
 
 impl Picture {
+    fn filled(width: u32, height: u32, color: [u8; 4]) -> Picture {
+        Picture {
+            width,
+            height,
+            rgba: color.repeat(width as usize * height as usize),
+        }
+    }
+
+    /// Copies `part` over the picture, its top left at (left, top). It must be inside.
+    fn paste(&mut self, part: &Picture, left: u32, top: u32) {
+        let row = part.width as usize * 4;
+        for (y, pixels) in part.rgba.chunks_exact(row).enumerate() {
+            let start = ((top as usize + y) * self.width as usize + left as usize) * 4;
+            self.rgba[start..start + row].copy_from_slice(pixels);
+        }
+    }
+
     /// The pixel at (x, y), from the top left.
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let at = (y as usize * self.width as usize + x as usize) * 4;
@@ -178,7 +289,7 @@ impl Picture {
         for row in top..top + tile {
             let start = (row * self.width as usize + left) * 4;
             for pixel in self.rgba[start..start + tile * 4].chunks_exact_mut(4) {
-                pixel.copy_from_slice(&[0, 0, 0, 255]);
+                pixel.copy_from_slice(&BACKGROUND);
             }
         }
     }

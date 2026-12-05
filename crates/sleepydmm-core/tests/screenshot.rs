@@ -3,17 +3,20 @@
 
 use sleepydmm_core::env::Environment;
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
-use sleepydmm_core::screenshot::{Picture, ScreenshotError, Shot, render};
+use sleepydmm_core::screenshot::{Levels, Picture, ScreenshotError, Shot, render};
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::view::{AtomFilter, LookCache, Visibility};
 
 const CODE: &str = r#"
 /obj/box
 	icon = 'icons/missing.dmi'
+/obj/box/noop
 "#;
 
 const MAGENTA: [u8; 4] = [255, 0, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
+const DARKENED: [u8; 4] = [166, 0, 166, 255];
+const GAP: [u8; 4] = [48, 48, 48, 255];
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -52,18 +55,24 @@ fn map(size: Coord3, atoms: &[(Coord3, Prefab)]) -> GridMap {
 
 struct Options {
     z: i32,
+    levels: Levels,
     multi_z: bool,
+    half: bool,
     visibility: Visibility,
     tiles: Option<Selection>,
+    blank: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Options {
         Options {
             z: 1,
+            levels: Levels::Current,
             multi_z: false,
+            half: false,
             visibility: Visibility::new(),
             tiles: None,
+            blank: Vec::new(),
         }
     }
 }
@@ -72,10 +81,13 @@ fn picture(fixture: &Fixture, map: &GridMap, options: Options) -> Picture {
     let mut looks = LookCache::new(&fixture.env, 256);
     let shot = Shot {
         z: options.z,
+        levels: options.levels,
         multi_z: options.multi_z,
+        half: options.half,
         visibility: &options.visibility,
         atom_filter: &AtomFilter::Off,
         tiles: options.tiles.as_ref(),
+        blank: &options.blank,
     };
     render(map, &shot, &fixture.env, &mut looks).unwrap()
 }
@@ -188,10 +200,13 @@ fn nothing_selected_is_an_error() {
     let tiles = Selection::new();
     let shot = Shot {
         z: 1,
+        levels: Levels::Current,
         multi_z: false,
+        half: false,
         visibility: &Visibility::new(),
         atom_filter: &AtomFilter::Off,
         tiles: Some(&tiles),
+        blank: &[],
     };
     let result = render(&map, &shot, &fixture.env, &mut looks);
     assert!(matches!(result, Err(ScreenshotError::Empty)));
@@ -226,4 +241,195 @@ fn saved_as_png() {
         .flat_map(|p| [p.r, p.g, p.b, p.a])
         .collect();
     assert_eq!(saved, picture.rgba);
+}
+
+/// Three levels of `size`, level z with a box on tile (z, 1).
+fn three_levels(size: (i32, i32)) -> GridMap {
+    let atoms: Vec<_> = (1..=3)
+        .map(|z| (Coord3::new(z, 1, z), boxed(&[])))
+        .collect();
+    map(Coord3::new(size.0, size.1, 3), &atoms)
+}
+
+#[test]
+fn separate_levels_in_a_row_up_to_the_shown_one() {
+    let fixture = fixture();
+    // Square, so a row.
+    let map = three_levels((3, 3));
+    let options = Options {
+        z: 2,
+        levels: Levels::Separate,
+        // Ignored.
+        multi_z: true,
+        ..Options::default()
+    };
+    let shot = picture(&fixture, &map, options);
+    assert_eq!((shot.width, shot.height), (96 * 2 + 32, 96));
+    assert_eq!(shot.pixel(0, 64), MAGENTA);
+    assert_eq!(shot.pixel(96, 0), GAP);
+    assert_eq!(shot.pixel(127, 95), GAP);
+    // Level 2: only its own box.
+    assert_eq!(shot.pixel(128, 64), BLACK);
+    assert_eq!(shot.pixel(160, 64), MAGENTA);
+}
+
+#[test]
+fn stacked_levels_show_those_below() {
+    let fixture = fixture();
+    let map = three_levels((3, 3));
+    let options = Options {
+        z: 3,
+        levels: Levels::Stacked,
+        ..Options::default()
+    };
+    let shot = picture(&fixture, &map, options);
+    assert_eq!((shot.width, shot.height), (96 * 3 + 64, 96));
+    assert_eq!(shot.pixel(0, 64), MAGENTA);
+    assert_eq!(shot.pixel(32, 64), BLACK);
+    assert_eq!(shot.pixel(128, 64), DARKENED);
+    assert_eq!(shot.pixel(160, 64), MAGENTA);
+    assert_eq!(shot.pixel(256, 64), DARKENED);
+    assert_eq!(shot.pixel(288, 64), DARKENED);
+    assert_eq!(shot.pixel(320, 64), MAGENTA);
+}
+
+#[test]
+fn wide_levels_in_a_column_from_the_bottom() {
+    let fixture = fixture();
+    let map = three_levels((3, 2));
+    let options = Options {
+        z: 3,
+        levels: Levels::Separate,
+        ..Options::default()
+    };
+    let shot = picture(&fixture, &map, options);
+    assert_eq!((shot.width, shot.height), (96, 64 * 3 + 64));
+    // Level 3 at the top, level 1 at the bottom, each box on its lower row of tiles.
+    assert_eq!(shot.pixel(64, 32), MAGENTA);
+    assert_eq!(shot.pixel(0, 64), GAP);
+    assert_eq!(shot.pixel(32, 128), MAGENTA);
+    assert_eq!(shot.pixel(0, 224), MAGENTA);
+}
+
+#[test]
+fn one_level_is_the_same_however_asked() {
+    let fixture = fixture();
+    let map = map(Coord3::new(3, 2, 1), &[(Coord3::new(1, 2, 1), boxed(&[]))]);
+    let current = picture(&fixture, &map, Options::default());
+    for levels in [Levels::Separate, Levels::Stacked] {
+        let options = Options {
+            levels,
+            ..Options::default()
+        };
+        assert_eq!(picture(&fixture, &map, options), current);
+    }
+}
+
+#[test]
+fn selected_tiles_of_every_level() {
+    let fixture = fixture();
+    let atoms: Vec<_> = (1..=2)
+        .flat_map(|z| (1..=2).map(move |y| (Coord3::new(2, y, z), boxed(&[]))))
+        .collect();
+    let map = map(Coord3::new(3, 3, 2), &atoms);
+    // Two tiles over one another on level 2: taller than wide, so a row.
+    let tiles = Selection::from_tiles([Coord3::new(2, 2, 2), Coord3::new(2, 3, 2)]);
+    let options = Options {
+        // The selection's level counts, not the shown one.
+        z: 1,
+        levels: Levels::Separate,
+        tiles: Some(tiles),
+        ..Options::default()
+    };
+    let shot = picture(&fixture, &map, options);
+    assert_eq!((shot.width, shot.height), (32 * 2 + 32, 64));
+    for left in [0, 64] {
+        assert_eq!(shot.pixel(left, 0), BLACK);
+        assert_eq!(shot.pixel(left, 32), MAGENTA);
+    }
+}
+
+#[test]
+fn blank_types_show_what_is_behind_them() {
+    let fixture = fixture();
+    let map = map(
+        Coord3::new(1, 1, 2),
+        &[
+            (Coord3::new(1, 1, 1), boxed(&[])),
+            (Coord3::new(1, 1, 2), Prefab::from_path("/obj/box/noop")),
+        ],
+    );
+    let options = |multi_z, blank: &[&str]| Options {
+        z: 2,
+        multi_z,
+        blank: blank.iter().map(|path| (*path).to_owned()).collect(),
+        ..Options::default()
+    };
+    let drawn = picture(&fixture, &map, options(false, &[]));
+    assert_eq!(drawn.pixel(0, 0), MAGENTA);
+    let blank = picture(&fixture, &map, options(false, &["/obj/box/noop"]));
+    assert!(blank.rgba.chunks_exact(4).all(|pixel| pixel == BLACK));
+    let below = picture(&fixture, &map, options(true, &["/obj/box/noop"]));
+    assert_eq!(below.pixel(0, 0), DARKENED);
+    // Subtypes too.
+    let all = picture(&fixture, &map, options(true, &["/obj"]));
+    assert!(all.rgba.chunks_exact(4).all(|pixel| pixel == BLACK));
+}
+
+#[test]
+fn half_resolution_is_the_picture_halved() {
+    let fixture = fixture();
+    // Taller than a band of drawing, with boxes either side of where bands meet.
+    let atoms: Vec<_> = [1, 38, 39, 70]
+        .into_iter()
+        .flat_map(|y| (1..=2).map(move |z| (Coord3::new(1, y, z), boxed(&[]))))
+        .collect();
+    let map = map(Coord3::new(2, 70, 2), &atoms);
+    // All but (1, 38).
+    let tiles = Selection::from_tiles(
+        (1..=70)
+            .filter(|y| *y != 38)
+            .map(|y| Coord3::new(1, y, 2))
+            .chain([Coord3::new(2, 70, 2)]),
+    );
+    let options = |half| Options {
+        z: 2,
+        levels: Levels::Stacked,
+        half,
+        tiles: Some(tiles.clone()),
+        ..Options::default()
+    };
+    let full = picture(&fixture, &map, options(false));
+    assert_eq!((full.width, full.height), (64 * 2 + 32, 70 * 32));
+    let rows = [
+        (70, MAGENTA),
+        (39, MAGENTA),
+        (38, BLACK),
+        (2, BLACK),
+        (1, MAGENTA),
+    ];
+    for (y, color) in rows {
+        assert_eq!(full.pixel(96, (70 - y) * 32), color, "row {y}");
+    }
+    assert_eq!(picture(&fixture, &map, options(true)), full.halved());
+}
+
+#[test]
+fn too_big_counts_all_the_panels() {
+    let fixture = fixture();
+    // Each level fits; three of them don't.
+    let map = map(Coord3::new(320, 320, 3), &[]);
+    let mut looks = LookCache::new(&fixture.env, 256);
+    let shot = Shot {
+        z: 3,
+        levels: Levels::Separate,
+        multi_z: false,
+        half: false,
+        visibility: &Visibility::new(),
+        atom_filter: &AtomFilter::Off,
+        tiles: None,
+        blank: &[],
+    };
+    let result = render(&map, &shot, &fixture.env, &mut looks);
+    assert!(matches!(result, Err(ScreenshotError::TooBig { .. })));
 }

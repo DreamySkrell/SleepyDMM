@@ -38,6 +38,9 @@ pub struct CodebaseConfig {
     /// What bounds a room for the tile menu's Select Room.
     #[serde(default)]
     pub select_room: SelectRoom,
+    /// How screenshots differ from the map view.
+    #[serde(default)]
+    pub screenshot: Screenshot,
     /// How Autopipe works; without it, there is no Autopipe.
     #[serde(default)]
     pub autopipe: Option<Autopipe>,
@@ -217,6 +220,16 @@ pub struct SelectRoom {
     pub except: Vec<String>,
 }
 
+/// What screenshots do differently from the map view.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screenshot {
+    /// Types, with their subtypes, that screenshots don't draw: those the view draws only to show
+    /// that there is nothing, such as Aurora's `/turf/template_noop`.
+    #[serde(default)]
+    pub blank: Vec<String>,
+}
+
 /// A named group of types the environment panel can hide or show at once, e.g. all pipes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -256,6 +269,9 @@ impl CodebaseConfig {
             .find(|p| !p.starts_with('/'))
         {
             return Err(error(format!("select_room: {path:?} is not a type path")));
+        }
+        if let Some(path) = config.screenshot.blank.iter().find(|p| !p.starts_with('/')) {
+            return Err(error(format!("screenshot: {path:?} is not a type path")));
         }
         if let Some(pipes) = &config.autopipe {
             let shapes = [&pipes.simple, &pipes.manifold, &pipes.manifold4w];
@@ -421,6 +437,20 @@ paths = [\"/obj/pipe\"]
         assert!(CodebaseConfig::parse(&bad, "test").is_err());
         let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
         assert!(aurora.filters.iter().any(|f| f.name == "Pipes"));
+    }
+
+    #[test]
+    fn screenshot() {
+        let ok = "version = 1\nname = \"X\"\ndme = \"x.dme\"\n";
+        let config = CodebaseConfig::parse(ok, "test").unwrap();
+        assert_eq!(config.screenshot, Screenshot::default());
+        let with = format!("{ok}[screenshot]\nblank = [\"/turf/nothing\"]\n");
+        let config = CodebaseConfig::parse(&with, "test").unwrap();
+        assert_eq!(config.screenshot.blank, ["/turf/nothing"]);
+        let bad = with.replace("\"/turf/nothing\"", "\"nothing\"");
+        assert!(CodebaseConfig::parse(&bad, "test").is_err());
+        let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
+        assert_eq!(aurora.screenshot.blank, ["/turf/template_noop"]);
     }
 
     #[test]

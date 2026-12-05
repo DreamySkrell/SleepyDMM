@@ -27,7 +27,7 @@ use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::Plan;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::map::{Coord3, EditError, Prefab};
-use sleepydmm_core::screenshot::{self, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
+use sleepydmm_core::screenshot::{self, Levels, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::tools::{AtomRef, Mark, Preview, Tool, ToolInput, ToolMods, ToolState};
@@ -43,6 +43,16 @@ use crate::panel_text::{POINTS_PER_NOTCH, wheel_points};
 /// Time per frame spent building chunks; the rest is built over the next frames.
 const BUILD_BUDGET: Duration = Duration::from_millis(12);
 /// Darkens the z-levels drawn below the current one, as StrongDMM's multi-Z rendering.
+/// The pane menu's screenshot choices.
+#[derive(Debug, Clone, Copy)]
+pub struct ShotOptions {
+    /// Only the selected tiles.
+    pub selection: bool,
+    /// 16 pixels a tile.
+    pub half: bool,
+    pub levels: Levels,
+}
+
 const MULTI_Z_SHADOW: Color32 = Color32::from_black_alpha(MULTI_Z_SHADOW_ALPHA);
 const BACKGROUND: Color32 = Color32::from_rgb(24, 24, 30);
 /// StrongDMM's overlay colours (`overlay/color.go`).
@@ -380,20 +390,25 @@ impl MapTab<'_> {
             .zoom_at(center, step - self.view.camera.step());
     }
 
-    /// A picture of what the view shows of its z-level, or of the selected tiles (on theirs).
+    /// A picture of what the view shows of its z-level, or of the selected tiles (on theirs);
+    /// with `options.levels`, also of the levels below.
     pub fn screenshot(
         &self,
         env: &mut EnvState,
         visibility: &Visibility,
         multi_z: bool,
-        selection: bool,
+        options: ShotOptions,
     ) -> Result<Picture, String> {
+        let config = env.config.as_ref();
         let shot = Shot {
             z: self.view.z,
+            levels: options.levels,
             multi_z,
+            half: options.half,
             visibility,
             atom_filter: self.view.chunks.atom_filter(),
-            tiles: selection.then(|| self.view.tools.selection()),
+            tiles: options.selection.then(|| self.view.tools.selection()),
+            blank: config.map_or(&[], |config| config.screenshot.blank.as_slice()),
         };
         screenshot::render(self.doc.map(), &shot, &env.env, &mut env.looks)
             .map_err(|error| format!("Screenshot: {error}"))

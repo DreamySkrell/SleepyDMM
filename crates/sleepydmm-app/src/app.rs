@@ -19,6 +19,7 @@ use sleepydmm_core::list_selection::{ListClick, ListSelection};
 use sleepydmm_core::map::{Coord3, MapError, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
 use sleepydmm_core::scratchpad::{self, Autosave, Due};
+use sleepydmm_core::screenshot::Levels;
 use sleepydmm_core::search::{AtomQuery, Query};
 use sleepydmm_core::tools::{Tool, ToolChoice};
 use sleepydmm_core::var_edit::sanitize_document;
@@ -32,7 +33,8 @@ use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
 use crate::loading_screen::LoadingScreen;
 use crate::map_tab::{
-    EditInput, MapTab, MapView, TabOutput, TileAction, doc_title, edit_error, is_same_file,
+    EditInput, MapTab, MapView, ShotOptions, TabOutput, TileAction, doc_title, edit_error,
+    is_same_file,
 };
 use crate::panel_text::PanelText;
 use crate::replace_base::ReplaceBaseDialog;
@@ -300,10 +302,7 @@ pub struct SleepyApp {
     replace_base: Option<ReplaceBaseDialog>,
     /// The map size in the open pane menu.
     menu_size: Option<MenuSize>,
-    /// Screenshots are of the selection.
-    screenshot_selection: bool,
-    /// Screenshots are at half resolution.
-    screenshot_half: bool,
+    screenshot: ShotOptions,
     /// Remove vars equal to their type's value before saving (StrongDMM's "sanitize variables").
     sanitize: bool,
     title: String,
@@ -375,8 +374,11 @@ impl SleepyApp {
             decals: DecalWindow::default(),
             replace_base: None,
             menu_size: None,
-            screenshot_selection: settings.screenshot_selection,
-            screenshot_half: settings.screenshot_half,
+            screenshot: ShotOptions {
+                selection: settings.screenshot_selection,
+                half: settings.screenshot_half,
+                levels: Levels::from_id(&settings.screenshot_levels).unwrap_or_default(),
+            },
             sanitize: settings.sanitize,
             title: String::new(),
             bench,
@@ -442,8 +444,9 @@ impl SleepyApp {
         settings.sanitize = self.sanitize;
         settings.multi_z = self.multi_z;
         settings.aim_dir = self.aim_dir;
-        settings.screenshot_selection = self.screenshot_selection;
-        settings.screenshot_half = self.screenshot_half;
+        settings.screenshot_selection = self.screenshot.selection;
+        settings.screenshot_half = self.screenshot.half;
+        settings.screenshot_levels = self.screenshot.levels.id().to_owned();
         settings.tree_checkboxes = self.tree.visibility_mode;
         settings.search_by_area = self.search.by_area;
         settings.search_by_type = self.search.by_type;
@@ -1923,11 +1926,29 @@ impl SleepyApp {
             ui.colored_label(ui.visuals().warn_fg_color, "Tiles will be removed.");
         }
         ui.separator();
-        ui.checkbox(&mut self.screenshot_selection, "Screenshot Selection Only")
-            .on_hover_text("Only the selected tiles; otherwise the whole z-level");
-        ui.checkbox(&mut self.screenshot_half, "Half Resolution Screenshot")
+        ui.checkbox(&mut self.screenshot.selection, "Screenshot Selection Only")
+            .on_hover_text("Only the selected tiles; otherwise whole z-levels");
+        ui.checkbox(&mut self.screenshot.half, "Half Resolution Screenshot")
             .on_hover_text("16 pixels a tile instead of 32, for huge screenshots");
-        let enabled = !self.screenshot_selection || selected > 0;
+        for levels in Levels::ALL {
+            let (label, hint) = match levels {
+                Levels::Current => (
+                    "Current Z-Level",
+                    "With the levels below it if Multi-Z Rendering is on",
+                ),
+                Levels::Separate => (
+                    "All Z-Levels, Separate",
+                    "Each level up to the current one by itself, next to each other",
+                ),
+                Levels::Stacked => (
+                    "All Z-Levels, Stacked",
+                    "Each level up to the current one over those below it, next to each other",
+                ),
+            };
+            ui.radio_value(&mut self.screenshot.levels, levels, label)
+                .on_hover_text(hint);
+        }
+        let enabled = !self.screenshot.selection || selected > 0;
         for (label, target) in [
             ("Screenshot to File...", ShotTarget::File),
             ("Screenshot to Clipboard", ShotTarget::Clipboard),
@@ -1965,9 +1986,7 @@ impl SleepyApp {
             }
             ShotTarget::Clipboard => None,
         };
-        let selection = self.screenshot_selection;
-        let picture = match tab.screenshot(env, &self.visibility, self.multi_z, selection) {
-            Ok(picture) if self.screenshot_half => picture.halved(),
+        let picture = match tab.screenshot(env, &self.visibility, self.multi_z, self.screenshot) {
             Ok(picture) => picture,
             Err(error) => {
                 self.errors.push(error);

@@ -521,7 +521,15 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   Only" (saved between runs) the picture is the map cut along the selected tiles: their bounding
   rectangle on their z-level, black outside them, so a sprite reaching in from a neighbour shows
   and one reaching out is cut. "Half Resolution Screenshot" averages the picture down to 16
-  pixels a tile, for huge ones. Pictures over 2^28 pixels (512×512 tiles) are refused.
+  pixels a tile, for huge ones. Finished pictures over 2^28 pixels (512×512 tiles) are refused.
+- Z-levels of a screenshot (a choice in the same menu, saved between runs): the current one (with
+  those below if Multi-Z is on), or all from the first up to it, each in a panel of its own:
+  Separate draws each level alone, Stacked over those below it, whatever Multi-Z says. Panels are a
+  tile apart on dark grey: in a row from the left if the pictured rectangle is no wider than tall,
+  otherwise in a column from the bottom. With Selection Only, "current" is the selection's level
+  and its shape is cut out of each. Types in the config's `[screenshot] blank` (Aurora:
+  `/turf/template_noop`) aren't drawn, so they are background, or show the levels below. Panels
+  are drawn in bands, so half resolution takes little memory beyond the finished picture's.
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
@@ -957,10 +965,12 @@ they get.
   tree and can't be placed: not by the tools, Replace, or as a new base. Their menu works, and
   atoms of them already on a map can still be moved, copied and pasted
 
+### Stage 13 — screenshotting (done)
+- [x] All z-levels up to the current one side by side, each alone
+- [x] The same stacked: 1, 2 above 1, 3 above 2 above 1, ...
+- [x] `/turf/template_noop` isn't drawn, so it is black as the background
+
 ### Stage X — Unorganized TODO
-- [ ] screenshot all zlevels side by side
-- [ ] screenshot all zlevels side by side in a pyramid (1, 2 above 1, 3 above 2 above 1, ...)
-- [ ] screenshot to render `/turf/template_noop` as full black same as background
 - [ ] special var view for access lists specifically (access datum subtypes only, one in a line, always a list)
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
