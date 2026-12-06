@@ -4,6 +4,7 @@
 //! whose `dme` matches the loaded environment's `.dme` file name is used. A config file can also
 //! be given explicitly, e.g. to try changes without rebuilding.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -53,6 +54,10 @@ pub struct CodebaseConfig {
     /// Which atoms are drawn smoothed, as the game smooths them; without it, none are.
     #[serde(default)]
     pub smoothing: Option<Smoothing>,
+    /// Which doors are drawn in the colours they are painted, as the game draws them; without
+    /// it, they are drawn as they are.
+    #[serde(default)]
+    pub door_paint: Option<DoorPaint>,
 }
 
 /// Smoothing: an atom is drawn as four corners, each picked by which of its neighbours it smooths
@@ -78,8 +83,36 @@ pub struct Smoothing {
     /// with that.
     #[serde(default)]
     pub spawners: Vec<Spawner>,
+    /// Tables, joined to the tables around them; without it, they are drawn as they are.
+    #[serde(default)]
+    pub tables: Option<Tables>,
 }
 
+/// Tables: each quarter is drawn by which of the eight tables around it it joins, from its
+/// material, as Aurora's table `update_icon()` and `update_connections()` draw them. The vars
+/// read from the code (`flipped`, `carpeted`, and the material's `icon_base`, `table_icon`,
+/// `icon_colour`, `reinf_icon` and `name`) are those of that code.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tables {
+    /// The table types, with subtypes. Those whose `flipped` isn't 0 (flipped tables, racks) are
+    /// drawn as they are.
+    pub types: Vec<String>,
+    /// The icon tables get in `Initialize()`: their frames, carpet, and the corners of materials
+    /// without a `table_icon`.
+    pub icon: String,
+    /// The icon of reinforcement corners.
+    pub reinf_icon: String,
+    /// The var holding the material (a material type, or a material's `name`).
+    pub material: String,
+    /// The var holding the reinforcing material.
+    pub reinforced: String,
+    /// The type whose subtypes are the materials.
+    pub materials: String,
+    /// Windows (with subtypes), which keep tables from joining across them: one whose `dir` is
+    /// diagonal fills its tile, others close the side they face.
+    pub windows: Vec<String>,
+}
 /// A map effect drawn as the atoms it spawns.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,6 +124,11 @@ pub struct Spawner {
     pub when: String,
     /// What it spawns.
     pub parts: Vec<SpawnedPart>,
+    /// Otherwise (when `when` is false), the var holding the type it puts on each side of its
+    /// tile without another such spawner, facing that side (quarter windows). Only tables look
+    /// at those.
+    #[serde(default)]
+    pub quarter: Option<String>,
 }
 
 /// One atom a spawner puts on its tile.
@@ -106,6 +144,56 @@ pub struct SpawnedPart {
     /// type's colour.
     #[serde(default)]
     pub color: Vec<String>,
+}
+
+/// Doors drawn from their paint vars, as Aurora's airlock `set_airlock_overlays()` draws them: their
+/// icon's closed or open state, then overlays tinted with their colours. Markers on their tile
+/// change those colours first.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorPaint {
+    /// The door types, with subtypes.
+    pub doors: Vec<String>,
+    /// The state of the door and of each overlay when it is closed (`density` true) and open.
+    pub closed_state: String,
+    pub open_state: String,
+    /// A colour var with this value counts as unset.
+    #[serde(default)]
+    pub none: Option<String>,
+    /// The overlays, the first at the bottom.
+    pub layers: Vec<DoorLayer>,
+    /// Markers that paint the doors on their tile, in the order they are on it.
+    #[serde(default)]
+    pub markers: Vec<PaintMarker>,
+}
+
+/// An overlay of a painted door.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorLayer {
+    /// The door var holding the overlay's icon.
+    pub icon: String,
+    /// The door var holding its colour; untinted if unset.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Door vars that must all be set (true, and not `none`) for it to be drawn.
+    #[serde(default)]
+    pub when: Vec<String>,
+    /// Door vars that must all be unset.
+    #[serde(default)]
+    pub unless: Vec<String>,
+}
+
+/// A marker that paints the doors on its tile.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaintMarker {
+    /// The marker types, with subtypes. Where several rules cover a marker, the one of the longest
+    /// type path decides each door var it names.
+    pub types: Vec<String>,
+    /// Door var to the marker vars that set it; the first set one wins, and with none set the door
+    /// var is left as it is.
+    pub sets: BTreeMap<String, Vec<String>>,
 }
 
 /// The bits of `smoothing_flags` that matter here.
@@ -449,14 +537,33 @@ impl CodebaseConfig {
                     .chain(rule.smooth_with.iter().flatten())
             });
             let spawners = smoothing.spawners.iter().flat_map(|rule| &rule.types);
+            let tables = smoothing.tables.iter().flat_map(|tables| {
+                tables
+                    .types
+                    .iter()
+                    .chain(&tables.windows)
+                    .chain([&tables.materials])
+            });
             if let Some(path) = smoothing
                 .types
                 .iter()
                 .chain(materials)
                 .chain(spawners)
+                .chain(tables)
                 .find(|p| !p.starts_with('/'))
             {
                 return Err(error(format!("smoothing: {path:?} is not a type path")));
+            }
+        }
+        if let Some(paint) = &config.door_paint {
+            let markers = paint.markers.iter().flat_map(|rule| &rule.types);
+            if let Some(path) = paint
+                .doors
+                .iter()
+                .chain(markers)
+                .find(|p| !p.starts_with('/'))
+            {
+                return Err(error(format!("door_paint: {path:?} is not a type path")));
             }
         }
         Ok(config)

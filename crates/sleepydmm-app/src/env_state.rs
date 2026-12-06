@@ -26,12 +26,13 @@ pub struct EnvState {
 }
 
 impl EnvState {
-    /// `smooth`: draw atoms the config says to smooth smoothed.
+    /// `smooth`: draw atoms as in game, as the config says: smoothed, and doors painted.
     pub fn new(env: Environment, smooth: bool) -> EnvState {
         let config = CodebaseConfig::for_dme(env.dme());
         let mut looks = LookCache::new(&env, ATLAS_PAGE);
         let smoothing = config.as_ref().and_then(|config| config.smoothing.clone());
         looks.set_smoothing(smoothing, smooth);
+        looks.set_door_paint(config.as_ref().and_then(|config| config.door_paint.clone()));
         let defaults = TileDefaults::from_env(&env);
         EnvState {
             env,

@@ -86,9 +86,9 @@ impl IconCache {
         Ok(Sprite { icon: id, frame })
     }
 
-    /// The south (or only) frame of exactly the state `icon_state`, with no fallback to the `""`
-    /// state; `None` if the icon or state is missing.
-    pub fn exact_sprite(&mut self, icon: &str, icon_state: &str) -> Option<Sprite> {
+    /// The `dir` frame (the south one if the state has fewer directions) of exactly the state
+    /// `icon_state`, with no fallback to the `""` state; `None` if the icon or state is missing.
+    pub fn exact_sprite(&mut self, icon: &str, icon_state: &str, dir: i32) -> Option<Sprite> {
         let id = self.load(icon)?;
         let state = self
             .get(id)
@@ -96,7 +96,7 @@ impl IconCache {
             .get_icon_state(&StateIndex::from(icon_state))?;
         Some(Sprite {
             icon: id,
-            frame: state.offset as u32,
+            frame: state.offset as u32 + dir_index(state, dir),
         })
     }
 

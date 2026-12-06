@@ -352,3 +352,119 @@ fn aurora_walls_and_windows_are_smoothed() -> eyre::Result<()> {
     );
     Ok(())
 }
+
+/// Every table and airlock on Aurora's maps is drawn as in game from states its icons have.
+#[test]
+fn aurora_tables_and_doors_are_drawn_as_in_game() -> eyre::Result<()> {
+    use std::collections::BTreeMap;
+
+    use sleepydmm_core::view::LookCache;
+    use sleepydmm_core::view::door_paint::Painter;
+    use sleepydmm_core::view::smoothing::Smoother;
+
+    let Some(aurora) = std::env::var_os("SLEEPYDMM_AURORA_DIR").map(PathBuf::from) else {
+        eprintln!("SLEEPYDMM_AURORA_DIR not set, skipping Aurora tables and doors test");
+        return Ok(());
+    };
+    let env = Environment::load(&aurora.join("aurorastation.dme"))?;
+    let config = CodebaseConfig::for_dme(env.dme()).unwrap();
+    let mut smoother = Smoother::new(config.smoothing.clone());
+    let mut painter = Painter::new(config.door_paint.clone());
+    let mut looks = LookCache::new(&env, 4096);
+    let icons = looks.sprites_mut().icons();
+
+    // Type to how many are drawn, and the states missing from their icons.
+    let mut drawn: BTreeMap<String, usize> = BTreeMap::new();
+    let mut not_drawn = Vec::new();
+    let mut missing = BTreeSet::new();
+    for path in aurora_maps(&aurora) {
+        let map = GridMap::from_file(&path)?;
+        let size = map.size();
+        for z in 1..=size.z {
+            for y in 1..=size.y {
+                for x in 1..=size.x {
+                    let coord = Coord3::new(x, y, z);
+                    for prefab in &map.grid().get(coord).unwrap().prefabs {
+                        if not_drawn.contains(prefab) {
+                            continue;
+                        }
+                        let layers = if prefab.path.starts_with("/obj/structure/table") {
+                            smoother
+                                .smoothed(&env, icons, &map, coord, prefab)
+                                .map(|smoothed| smoothed.layers)
+                        } else if prefab
+                            .path
+                            .starts_with("/obj/structure/machinery/door/airlock")
+                        {
+                            painter.painted(&env, icons, &map, coord, prefab)
+                        } else {
+                            continue;
+                        };
+                        let Some(layers) = layers else {
+                            not_drawn.push(prefab.clone());
+                            continue;
+                        };
+                        *drawn.entry(prefab.path.clone()).or_default() += 1;
+                        for layer in layers {
+                            if icons
+                                .exact_sprite(&layer.icon, &layer.icon_state, layer.dir)
+                                .is_none()
+                            {
+                                missing.insert((prefab.path.clone(), layer.icon, layer.icon_state));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{} table and airlock types drawn as in game ({} atoms); as they are: {:#?}",
+        drawn.len(),
+        drawn.values().sum::<usize>(),
+        not_drawn
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
+    assert!(missing.is_empty(), "missing states: {missing:#?}");
+    // Those drawn as they are: flipped tables and racks.
+    for prefab in &not_drawn {
+        let flipped = env.instance_var(prefab, "flipped").constant();
+        assert_ne!(flipped.and_then(Constant::to_int), Some(0), "{prefab}");
+    }
+
+    // A lone steel table: in game it is plastic (`table_mat`), drawn from the tables' icon in
+    // plastic's colour.
+    let one = |path: &str| {
+        GridMap::new(
+            Coord3::new(1, 1, 1),
+            vec![Prefab::from_path(path), Prefab::from_path("/area")],
+        )
+    };
+    let coord = Coord3::new(1, 1, 1);
+    let table = Prefab::from_path("/obj/structure/table/steel");
+    let layers = smoother
+        .smoothed(&env, icons, &one(&table.path), coord, &table)
+        .unwrap()
+        .layers;
+    let states: Vec<&str> = layers.iter().map(|l| l.icon_state.as_str()).collect();
+    assert_eq!(states, ["solid_0"; 4]);
+    assert_eq!(layers[0].icon, "icons/obj/structure/tables/table.dmi");
+    // A plain airlock: closed, its frame, colour and fill in its colours.
+    let door = Prefab::from_path("/obj/structure/machinery/door/airlock");
+    let layers = painter
+        .painted(&env, icons, &one(&door.path), coord, &door)
+        .unwrap();
+    let files: Vec<&str> = layers
+        .iter()
+        .map(|l| l.icon.rsplit('/').next().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        ["door.dmi", "frame_color.dmi", "color.dmi", "fill_color.dmi"]
+    );
+    assert!(layers.iter().all(|l| l.icon_state == "closed"));
+    assert_eq!(layers[2].color, [0x90, 0x92, 0x99, 255]);
+    Ok(())
+}

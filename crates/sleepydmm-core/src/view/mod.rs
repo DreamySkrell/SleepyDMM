@@ -5,6 +5,7 @@
 mod atom_filter;
 mod camera;
 mod chunks;
+pub mod door_paint;
 mod geom;
 mod looks;
 pub mod smoothing;

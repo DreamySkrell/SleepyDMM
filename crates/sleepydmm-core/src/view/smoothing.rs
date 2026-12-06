@@ -6,6 +6,10 @@
 //! `blend_overlay` and `attach_overlay`. The codebase config ([`Smoothing`]) says which types are
 //! drawn smoothed, what the flag bits mean, and what the code sets only at runtime: the material
 //! that gives a wall its real icon, colour and reinforcement, and what spawners spawn.
+//!
+//! Tables join in their own way ([`tables`]).
+
+mod tables;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,6 +18,9 @@ use sleepydmm_env::{
     DrawOrder, Environment, IconCache, Layer, Smoothing, TypeId, is_subpath, parse_color,
 };
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
+
+pub use tables::{Dirs, table_corners};
+use tables::{Table, TableMaterial};
 
 /// Bits of a neighbour mask: which of the eight neighbours an atom smooths with.
 pub const NORTH: u8 = 1;
@@ -166,6 +173,13 @@ pub struct Smoother {
     /// What spawners spawn, by prefab (its path if it has no vars of its own); `None` for one
     /// that is drawn as itself.
     spawned: HashMap<String, Option<Arc<[Part]>>>,
+    /// Tables by prefab (as `spawned`); `None` for an atom that isn't a table drawn joined.
+    tables: HashMap<String, Option<Table>>,
+    table_materials: HashMap<TypeId, TableMaterial>,
+    /// Materials by lowercase `name`, for tables whose material is a name.
+    material_names: Option<HashMap<String, TypeId>>,
+    /// Whether a type (by path) is a window that keeps tables apart.
+    is_window: HashMap<String, bool>,
 }
 
 /// How a smoothed atom is drawn.
@@ -175,9 +189,11 @@ pub struct Smoothed {
     pub layers: Vec<Layer>,
     /// The atom's colour if it has none of its own.
     pub material_color: Option<[u8; 3]>,
-    /// For a spawner: the type whose draw order it takes, the topmost of what it spawns. Its
-    /// colours are already in the layers.
+    /// For a spawner: the type whose draw order it takes, the topmost of what it spawns.
     pub spawner_order: Option<String>,
+    /// The atom's own colour and alpha aren't drawn: what colours it has are in the layers (a
+    /// spawner's parts; a table, whose colour `Initialize()` resets).
+    pub plain: bool,
 }
 
 impl Smoother {
@@ -201,11 +217,21 @@ impl Smoother {
         if let Some(parts) = self.parts(env, prefab) {
             return Some(self.spawned_layers(env, icons, map, coord, &parts));
         }
+        if let Some(table) = self.table(env, prefab) {
+            let dirs = self.table_connections(env, map, coord, table);
+            return Some(Smoothed {
+                layers: self.table_layers(env, icons, table, dirs),
+                material_color: None,
+                spawner_order: None,
+                plain: true,
+            });
+        }
         let index = self.rule(env, icons, &prefab.path)?;
         Some(Smoothed {
             layers: self.atom_layers(env, index, map, coord),
             material_color: self.rules[index].material_color,
             spawner_order: None,
+            plain: false,
         })
     }
 
@@ -230,9 +256,8 @@ impl Smoother {
                     .icon
                     .iter()
                     .map(|icon| Layer {
-                        icon: icon.clone(),
-                        icon_state: vars.icon_state.clone(),
-                        color: [255; 4],
+                        dir: vars.dir,
+                        ..Layer::new(icon, &vars.icon_state)
                     })
                     .collect(),
             };
@@ -253,6 +278,7 @@ impl Smoother {
                 .flat_map(|(_, _, layers)| layers)
                 .collect(),
             material_color: None,
+            plain: true,
         }
     }
 
@@ -268,11 +294,7 @@ impl Smoother {
         let mask = self.mask(env, index, map, coord);
         let walls = self.walls(env, index, map, coord, mask);
         let rule = &self.rules[index];
-        let layer = |icon: &str, icon_state: String| Layer {
-            icon: icon.to_owned(),
-            icon_state,
-            color: [255; 4],
-        };
+        let layer = |icon: &str, icon_state: String| Layer::new(icon, &icon_state);
         let blending = rule.blend.as_ref().map(|blend| Blending {
             walls,
             overlay: &blend.overlay,
@@ -424,24 +446,8 @@ impl Smoother {
     /// What a spawner prefab puts on its tile, or `None` if it isn't a spawner or is drawn as
     /// itself.
     fn parts(&mut self, env: &Environment, prefab: &Prefab) -> Option<Arc<[Part]>> {
-        let path = prefab.path.as_str();
-        let spawner = match self.spawner_of.get(path) {
-            Some(&spawner) => spawner,
-            None => {
-                let spawners = self.config.iter().flat_map(|config| &config.spawners);
-                let spawner = spawners
-                    .enumerate()
-                    .find(|(_, rule)| rule.types.iter().any(|base| is_subpath(path, base)))
-                    .map(|(index, _)| index);
-                self.spawner_of.insert(path.to_owned(), spawner);
-                spawner
-            }
-        }?;
-        let key = if prefab.vars.is_empty() {
-            path.to_owned()
-        } else {
-            prefab.to_string()
-        };
+        let spawner = self.spawner_index(&prefab.path)?;
+        let key = key_of(prefab);
         if let Some(parts) = self.spawned.get(&key) {
             return parts.clone();
         }
@@ -463,6 +469,20 @@ impl Smoother {
         });
         self.spawned.insert(key, parts.clone());
         parts
+    }
+
+    /// Which spawner rule a type falls under.
+    fn spawner_index(&mut self, path: &str) -> Option<usize> {
+        if let Some(&spawner) = self.spawner_of.get(path) {
+            return spawner;
+        }
+        let spawners = self.config.iter().flat_map(|config| &config.spawners);
+        let spawner = spawners
+            .enumerate()
+            .find(|(_, rule)| rule.types.iter().any(|base| is_subpath(path, base)))
+            .map(|(index, _)| index);
+        self.spawner_of.insert(path.to_owned(), spawner);
+        spawner
     }
 
     /// The rule of a type, worked out once.
@@ -516,7 +536,7 @@ impl Smoother {
         let icon = icon_of(material_var(material_id, "wall_icon"))
             .or_else(|| icon_of(var("icon")))?
             .to_owned();
-        icons.exact_sprite(&icon, "1-i")?;
+        icons.exact_sprite(&icon, "1-i", sleepydmm_env::SOUTH)?;
 
         let reinforced = material
             .and_then(|rule| rule.reinforced.as_deref())
@@ -532,9 +552,8 @@ impl Smoother {
                 .and_then(parse_color)
                 .unwrap_or([255; 3]);
             Some(Reinforcement::Overlay(Layer {
-                icon: config.reinf_masks.clone(),
-                icon_state,
                 color: [r, g, b, 255],
+                ..Layer::new(&config.reinf_masks, &icon_state)
             }))
         });
         let material_color = material_var(material_id, "wall_colour")
@@ -564,6 +583,15 @@ impl Smoother {
             material_color,
             matches: HashMap::new(),
         })
+    }
+}
+
+/// A key for what is worked out per prefab: its path if it has no vars of its own.
+fn key_of(prefab: &Prefab) -> String {
+    if prefab.vars.is_empty() {
+        prefab.path.clone()
+    } else {
+        prefab.to_string()
     }
 }
 

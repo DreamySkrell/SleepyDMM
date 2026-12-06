@@ -180,9 +180,11 @@ impl ChunkCache {
             self.atom_filter = filter;
             return;
         }
-        // Neighbours too: a smoothed atom looks different when the tile beside it changes.
+        // Tiles around too: a smoothed atom looks different when the tile beside it changes, and a
+        // table when a quarter-window spawner two tiles away does (its windows depend on its own
+        // neighbours).
         for &coord in &changes.tiles {
-            for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+            for (dx, dy) in (-2..=2).flat_map(|dx| (-2..=2).map(move |dy| (dx, dy))) {
                 let near = Coord3::new(coord.x + dx, coord.y + dy, coord.z);
                 if let Some(index) = self.index(Self::chunk_of(near)) {
                     self.slots[index].dirty = true;

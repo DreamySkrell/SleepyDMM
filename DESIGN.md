@@ -195,7 +195,8 @@ loaded `.dme`'s file name (case ignored) is used; a file can also be loaded expl
 changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
 `version` other than the one the build reads. A config has `version`, `name`, `dme`, the
 `[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]`,
-`[autowire]`, `[autodecals]` and `[smoothing]`; more sections are added with the features that use them.
+`[autowire]`, `[autodecals]`, `[smoothing]` and `[door_paint]`; more sections are added with the
+features that use them.
 
 ### Operations and undo
 
@@ -538,10 +539,10 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 
 ### Smoothing
 
-View > Smooth Walls and Windows (on by default, saved between runs) draws walls, window frames,
-full windows and grilles as the game smooths them
-(Aurora's `code/__HELPERS/icon_smoothing.dm`, `cardinal_smooth`). Only cardinal smoothing: the
-diagonal kind is unused on modern maps.
+View > Draw as in Game (on by default, saved between runs) draws walls, window frames, full
+windows and grilles as the game smooths them (Aurora's `code/__HELPERS/icon_smoothing.dm`,
+`cardinal_smooth`), tables joined as the game joins them, and airlocks in their paint colours.
+Only cardinal smoothing: the diagonal kind is unused on modern maps.
 
 - What smooths is read from the code: a type of the config's `[smoothing] types` (with subtypes)
   whose `smoothing_flags` has the exact or subtypes bit (bits in the config). It joins a neighbour
@@ -570,14 +571,35 @@ diagonal kind is unused on modern maps.
   the colour of the first of its `color` vars that is set, else its type's, with its type's alpha.
   The parts are composited into one sprite drawn at the topmost part's draw order, and their
   neighbours join them as if the parts were on the tile. Firedoors they spawn are not drawn.
-- Looks are cached by prefab and the layers they are made of (`LookCache::look_at`). Chunk building passes each atom's
-  tile; an edit marks the chunks of the tiles around it out of date too, and turning smoothing on
-  or off changes `LookCache::generation`, which redraws every chunk (`ChunkCache::sync_looks`).
+- Tables (`[smoothing.tables]`) join their own way (Aurora's table `update_connections()` and
+  `update_icon()`): to any of the eight tables around them of the same material (`table_mat`, a
+  material type or `name`) and also unflipped, unless a window is in the way. A window whose dir
+  is diagonal fills its tile; others close the side they face, and the diagonals beside it.
+  Windows on the map count, as do those spawners spawn: a full one's parts, and a quarter-window
+  spawner's window on each side without another spawner (`quarter`). Each quarter is a corner
+  state `0`–`7` drawn from one direction's frame (`Layer::dir`): the material's `table_icon`, or
+  the tables' icon in its `icon_colour`, with the material's reinforced state if it has one; then
+  the reinforcing material's corners and the carpet's. The atom's own colour, which only colours
+  the preview, isn't drawn. Flipped tables and racks (`flipped` not 0) are drawn as they are.
+- Doors (`[door_paint]`) are drawn as `set_airlock_overlays()` draws them: their icon's closed or
+  open state (by `density`), then overlays from icon vars (`frame_color_file`...) tinted with
+  colour vars (`door_frame_color`...), each drawn only when its `when` vars are set and its
+  `unless` vars aren't; `"none"` counts as unset. Paint markers on the tile (`door_paint`) set
+  those vars first, the most specific rule deciding each. All airlocks are drawn this way, since
+  maps also set the colour vars directly; one whose icon lacks the state is drawn as it is.
+- Looks are cached by prefab and the layers they are made of (`LookCache::look_at`). Chunk
+  building passes each atom's tile; an edit marks the chunks of the tiles within two of it out of
+  date too (a quarter-window spawner's windows depend on its own neighbours), and turning
+  smoothing on or off changes `LookCache::generation`, which redraws every chunk
+  (`ChunkCache::sync_looks`).
 - Neighbours hidden by visibility filters still count, as in game.
 - On all Aurora maps, 89 wall, window and spawner types are smoothed. The rest don't smooth in
   game either: no smoothing flags (the hand-drawn `shuttle/unique` walls and windows), materials
   without a wall icon (gold, diamond, phoron, cloth), which leave the preview icon, or quarter
-  window spawners.
+  window spawners. All tables and airlocks on them are drawn as in game but flipped tables,
+  racks, and a few centcom airlocks whose `icon` is set to an old icon without a `closed` state.
+  A `/obj/structure/table/steel` is plastic (`table_mat`), so in game, and here, it is a grey
+  "solid" table, not the steel table of its preview.
 
 ### UI layout
 
@@ -1027,9 +1049,17 @@ See [Smoothing](#smoothing).
 - [x] Window spawners drawn as the frame, grille and window they spawn; walls join them
 - [x] The menu item is View > Smooth Walls and Windows
 
+#### Stage 14c — tables and painted doors (done)
+- [x] Tables joined to the tables around them, from their material, reinforcement and carpet;
+  windows keep them apart
+- [x] Airlocks drawn in their paint colours, with `door_paint` markers on their tile applied
+- [x] The menu item is View > Draw as in Game
+
 ### Stage X — Unorganized TODO
 - [ ] focus to block editing unfocused tiles
+- [ ] tile inspector tab beside prefabs and search tabs
 - [ ] scroll wheel on the zlevel up/down arrows
+- [ ] F key in the atoms/types view to toggle visibility mode
 - [ ] rotating or flipping/mirroring a selection
 - [ ] autocircle tool
 - [ ] flood fill

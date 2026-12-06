@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 
-use sleepydmm_env::{AtlasSlot, DrawOrder, Environment, Layer, Region, Smoothing, SpriteAtlas};
+use sleepydmm_env::{
+    AtlasSlot, DoorPaint, DrawOrder, Environment, Layer, Region, Smoothing, SpriteAtlas,
+};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
 
-use super::smoothing::Smoother;
+use super::door_paint::Painter;
+use super::smoothing::{Smoothed, Smoother};
 
 /// How one prefab is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,9 +31,10 @@ pub struct LookCache {
     /// Keyed by the prefab's text form, since `Prefab` isn't `Hash`.
     looks: HashMap<String, Look>,
     smoother: Smoother,
-    /// Smoothed atoms are drawn smoothed ([`LookCache::look_at`]).
+    painter: Painter,
+    /// Atoms are drawn as in game: smoothed and painted ([`LookCache::look_at`]).
     smooth: bool,
-    /// Looks of smoothed atoms, by prefab and the frames they are made of.
+    /// Looks of smoothed and painted atoms, by prefab and the frames they are made of.
     smoothed: HashMap<(String, Vec<Layer>), Look>,
     /// Changes whenever looks on the map may have changed without the map changing.
     generation: u64,
@@ -45,6 +49,7 @@ impl LookCache {
             page_size,
             looks: HashMap::new(),
             smoother: Smoother::default(),
+            painter: Painter::default(),
             smooth: false,
             smoothed: HashMap::new(),
             generation: 0,
@@ -60,7 +65,15 @@ impl LookCache {
         self.generation += 1;
     }
 
-    /// Turns smoothing on or off.
+    /// Paints doors as the codebase config's `door_paint` says (`None`: none are), when
+    /// smoothing is on.
+    pub fn set_door_paint(&mut self, rules: Option<DoorPaint>) {
+        self.painter = Painter::new(rules);
+        self.smoothed.clear();
+        self.generation += 1;
+    }
+
+    /// Turns smoothing (and painting) on or off.
     pub fn set_smooth(&mut self, smooth: bool) {
         if smooth != self.smooth {
             self.smooth = smooth;
@@ -114,8 +127,8 @@ impl LookCache {
         look
     }
 
-    /// How a prefab on `coord` of `map` looks: smoothed with its neighbours if smoothing is on
-    /// and it smooths, otherwise as [`look`](Self::look).
+    /// How a prefab on `coord` of `map` looks: if smoothing is on, smoothed with its neighbours
+    /// if it smooths, or painted if it is a door; otherwise as [`look`](Self::look).
     pub fn look_at(
         &mut self,
         env: &Environment,
@@ -127,8 +140,17 @@ impl LookCache {
             return self.look(env, prefab);
         }
         let icons = self.sprites.icons();
-        let Some(smoothed) = self.smoother.smoothed(env, icons, map, coord, prefab) else {
-            return self.look(env, prefab);
+        let smoothed = match self.smoother.smoothed(env, icons, map, coord, prefab) {
+            Some(smoothed) => smoothed,
+            None => match self.painter.painted(env, icons, map, coord, prefab) {
+                Some(layers) => Smoothed {
+                    layers,
+                    material_color: None,
+                    spawner_order: None,
+                    plain: false,
+                },
+                None => return self.look(env, prefab),
+            },
         };
         let key = (prefab.to_string(), smoothed.layers);
         if let Some(&look) = self.smoothed.get(&key) {
@@ -139,8 +161,9 @@ impl LookCache {
             look.slot = Some(slot);
             look.uv = slot.uv(self.page_size);
             if let Some(path) = &smoothed.spawner_order {
-                // Its parts' colours are in the sprite.
                 look.order = self.look(env, &Prefab::from_path(path)).order;
+            }
+            if smoothed.plain {
                 look.color = [255; 4];
             } else {
                 let own_color = matches!(

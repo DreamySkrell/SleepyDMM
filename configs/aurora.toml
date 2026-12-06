@@ -366,3 +366,49 @@ parts = [
     { path = "grille_path", when = "spawn_grille" },
     { path = "window_path" },
 ]
+# Quarter-window spawners put a window on each side without another spawner.
+quarter = "window_path"
+
+# Tables (code/modules/tables/tables.dm). Racks have `flipped = -1`, so they are drawn as they are.
+[smoothing.tables]
+types = ["/obj/structure/table"]
+icon = "icons/obj/structure/tables/table.dmi"
+reinf_icon = "icons/obj/structure/tables/table_reinf.dmi"
+material = "table_mat"
+reinforced = "table_reinf"
+materials = "/singleton/material"
+windows = ["/obj/structure/window"]
+
+# Airlocks drawn in their paint colours (set_airlock_overlays in
+# code/game/objects/structures/machinery/doors/airlock.dm), with door_paint markers
+# (code/modules/effects/map_effects/marker/door_paint.dm) applied.
+[door_paint]
+doors = ["/obj/structure/machinery/door/airlock"]
+closed_state = "closed"
+open_state = "open"
+none = "none"
+layers = [
+    { icon = "frame_color_file", color = "door_frame_color", when = ["door_frame_color"] },
+    { icon = "color_file", color = "door_color", when = ["door_color"] },
+    { icon = "glass_file", color = "window_color", when = ["glass"] },
+    { icon = "color_fill_file", color = "door_color", when = ["door_color"], unless = ["glass"] },
+    { icon = "fill_file", unless = ["glass", "door_color"] },
+    { icon = "stripe_file", color = "stripe_color", when = ["stripe_color"] },
+    { icon = "stripe_fill_file", color = "stripe_color", when = ["stripe_color"] },
+]
+
+[[door_paint.markers]]
+types = ["/obj/effect/map_effect/marker/door_paint"]
+sets = { door_color = ["fill_color"], stripe_color = ["stripe_color"], door_frame_color = ["frame_color"] }
+
+[[door_paint.markers]]
+types = ["/obj/effect/map_effect/marker/door_paint/fill"]
+sets = { door_color = ["color"] }
+
+[[door_paint.markers]]
+types = ["/obj/effect/map_effect/marker/door_paint/stripe"]
+sets = { stripe_color = ["color"] }
+
+[[door_paint.markers]]
+types = ["/obj/effect/map_effect/marker/door_paint/frame"]
+sets = { door_frame_color = ["color"] }

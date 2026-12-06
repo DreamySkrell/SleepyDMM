@@ -1,11 +1,14 @@
-//! Smoothing: which neighbours walls and windows join, how they are drawn, and window spawners.
+//! Drawing as in game: which neighbours walls, windows and tables join and how they are drawn,
+//! window spawners, and painted doors.
 
 use std::path::Path;
 
 use sleepydmm_core::env::{
-    Environment, Layer, SmoothFlags, SmoothHints, Smoothing, SpawnedPart, Spawner, WallMaterial,
+    DoorLayer, DoorPaint, Environment, Layer, PaintMarker, SmoothFlags, SmoothHints, Smoothing,
+    SpawnedPart, Spawner, Tables, WallMaterial,
 };
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
+use sleepydmm_core::view::door_paint::Painter;
 use sleepydmm_core::view::smoothing::{
     EAST, NORTH, NORTHEAST, SOUTH, SOUTHWEST, Smoothed, Smoother, WEST,
 };
@@ -103,12 +106,93 @@ const CODE: &str = r##"
 /obj/spawner/no_frame
 	spawn_frame = 0
 
+/obj/table
+	icon = 'icons/preview.dmi'
+	icon_state = "table"
+	color = "#00ff00"
+	anchored = 1
+	var/flipped = 0
+	var/carpeted = 0
+	var/table_mat = null
+	var/table_reinf = null
+
+/obj/table/steel
+	table_mat = /material/steel
+
+/obj/table/steel/carpeted
+	carpeted = 1
+
+/obj/table/steel/flipped
+	flipped = 1
+
+/obj/table/rack
+	flipped = -1
+	table_mat = /material/steel
+
+/obj/table/reinforced
+	table_mat = /material/steel
+	table_reinf = /material/steel
+
+/obj/table/plastic
+	table_mat = "Plastic"
+
+/obj/window
+	icon = 'icons/window.dmi'
+	anchored = 1
+
+/obj/window/east
+	dir = 4
+
+/obj/window/full
+	dir = 5
+
+/obj/airlock
+	icon = 'icons/door.dmi'
+	icon_state = "preview"
+	density = 1
+	var/door_color = "#808080"
+	var/stripe_color = null
+	var/glass = 0
+	var/color_file = 'icons/door_color.dmi'
+	var/stripe_file = 'icons/door_color.dmi'
+	var/glass_file = 'icons/door_glass.dmi'
+
+/obj/airlock/glass
+	glass = 1
+
+/obj/airlock/unpainted
+	door_color = "none"
+
+/obj/marker
+	icon = 'icons/marker.dmi'
+	var/fill_color = null
+	var/stripe_color = null
+
+/obj/marker/fill/red
+	color = "#ff0000"
+
+/material
+	var/name
+	var/wall_icon
+	var/wall_colour
+	var/reinf_icon
+	var/icon_colour
+	var/multipart_reinf_icon
+	var/icon_base = "solid"
+	var/table_icon
+
 /material/steel
-	var/wall_icon = 'icons/wall.dmi'
-	var/wall_colour = "#808080"
-	var/reinf_icon = "reinf"
-	var/icon_colour = "#ff0000"
-	var/multipart_reinf_icon = null
+	name = "steel"
+	wall_icon = 'icons/wall.dmi'
+	wall_colour = "#808080"
+	reinf_icon = "reinf"
+	icon_colour = "#ff0000"
+	icon_base = "steel"
+	table_icon = 'icons/steel_table.dmi'
+
+/material/plastic
+	name = "plastic"
+	icon_colour = "#0000ff"
 
 /material/bare
 
@@ -130,16 +214,28 @@ fn corner_color(state: &str) -> [u8; 4] {
 
 /// A one-row sheet of 32×32 frames, `frame(i, x, y)` giving each pixel.
 fn write_dmi(path: &Path, states: &[&str], frame: impl Fn(usize, u32, u32) -> [u8; 4]) {
+    write_dmi_dirs(path, states, 1, |state, _, x, y| frame(state, x, y));
+}
+
+/// A one-row sheet of states with `dirs` directions each (south, north, east, west),
+/// `frame(state, dir_index, x, y)` giving each pixel.
+fn write_dmi_dirs(
+    path: &Path,
+    states: &[&str],
+    dirs: usize,
+    frame: impl Fn(usize, usize, u32, u32) -> [u8; 4],
+) {
     let mut description = "# BEGIN DMI\nversion = 4.0\n\twidth = 32\n\theight = 32\n".to_owned();
     for state in states {
-        description += &format!("state = \"{state}\"\n\tdirs = 1\n\tframes = 1\n");
+        description += &format!("state = \"{state}\"\n\tdirs = {dirs}\n\tframes = 1\n");
     }
     description += "# END DMI\n";
-    let width = 32 * states.len() as u32;
+    let width = 32 * (states.len() * dirs) as u32;
     let mut pixels = Vec::new();
     for y in 0..32 {
         for x in 0..width {
-            pixels.extend(frame((x / 32) as usize, x % 32, y));
+            let index = (x / 32) as usize;
+            pixels.extend(frame(index / dirs, index % dirs, x % 32, y));
         }
     }
     let mut encoder = lodepng::Encoder::new();
@@ -175,6 +271,44 @@ fn fixture() -> Fixture {
     write_dmi(&dir.path().join("icons/window.dmi"), &CORNERS, |_, _, _| {
         [0; 4]
     });
+    let states = |prefixes: &[&str]| -> Vec<String> {
+        prefixes
+            .iter()
+            .flat_map(|prefix| (0..8).map(move |corner| format!("{prefix}{corner}")))
+            .collect()
+    };
+    let write_tables = |name: &str, states: Vec<String>| {
+        let states: Vec<&str> = states.iter().map(String::as_str).collect();
+        write_dmi_dirs(&dir.path().join(name), &states, 4, |_, _, _, _| WHITE);
+    };
+    write_tables("icons/table.dmi", states(&["", "solid_", "carpet_"]));
+    write_tables("icons/steel_table.dmi", states(&["steel_", "reinf_steel_"]));
+    write_tables("icons/table_reinf.dmi", states(&["reinf_"]));
+    // A door's left half shows which direction's frame it is; its colour overlay fills the right.
+    write_dmi_dirs(
+        &dir.path().join("icons/door.dmi"),
+        &["closed", "open", "preview"],
+        4,
+        |state, dir, x, _| {
+            if x < 16 {
+                [10 + 40 * dir as u8, 100 + state as u8, 0, 255]
+            } else {
+                [0; 4]
+            }
+        },
+    );
+    write_dmi_dirs(
+        &dir.path().join("icons/door_color.dmi"),
+        &["closed", "open"],
+        4,
+        |_, _, x, _| if x < 16 { [0; 4] } else { WHITE },
+    );
+    write_dmi_dirs(
+        &dir.path().join("icons/door_glass.dmi"),
+        &["closed", "open"],
+        4,
+        |_, _, _, _| [0; 4],
+    );
     write_dmi(
         &dir.path().join("icons/masks.dmi"),
         &["reinf"],
@@ -233,7 +367,54 @@ fn rules() -> Smoothing {
                     color: Vec::new(),
                 },
             ],
+            quarter: Some("pane_path".to_owned()),
         }],
+        tables: Some(Tables {
+            types: vec!["/obj/table".to_owned()],
+            icon: "icons/table.dmi".to_owned(),
+            reinf_icon: "icons/table_reinf.dmi".to_owned(),
+            material: "table_mat".to_owned(),
+            reinforced: "table_reinf".to_owned(),
+            materials: "/material".to_owned(),
+            windows: vec!["/obj/window".to_owned(), "/obj/pane".to_owned()],
+        }),
+    }
+}
+
+fn door_paint() -> DoorPaint {
+    let layer = |icon: &str, color: Option<&str>, when: &str| DoorLayer {
+        icon: icon.to_owned(),
+        color: color.map(str::to_owned),
+        when: vec![when.to_owned()],
+        unless: Vec::new(),
+    };
+    let marker = |types: &str, sets: &[(&str, &str)]| PaintMarker {
+        types: vec![types.to_owned()],
+        sets: sets
+            .iter()
+            .map(|&(door, marker)| (door.to_owned(), vec![marker.to_owned()]))
+            .collect(),
+    };
+    DoorPaint {
+        doors: vec!["/obj/airlock".to_owned()],
+        closed_state: "closed".to_owned(),
+        open_state: "open".to_owned(),
+        none: Some("none".to_owned()),
+        layers: vec![
+            layer("color_file", Some("door_color"), "door_color"),
+            layer("glass_file", None, "glass"),
+            layer("stripe_file", Some("stripe_color"), "stripe_color"),
+        ],
+        markers: vec![
+            marker(
+                "/obj/marker",
+                &[
+                    ("door_color", "fill_color"),
+                    ("stripe_color", "stripe_color"),
+                ],
+            ),
+            marker("/obj/marker/fill", &[("door_color", "color")]),
+        ],
     }
 }
 
@@ -241,10 +422,35 @@ const WHITE: [u8; 4] = [255; 4];
 
 fn layer(icon: &str, state: &str, color: [u8; 4]) -> Layer {
     Layer {
-        icon: icon.to_owned(),
-        icon_state: state.to_owned(),
         color,
+        ..Layer::new(icon, state)
     }
+}
+
+/// The frames of `icon`'s four quarter states `{prefix}{corner}`, in `color`.
+fn quarters(icon: &str, prefix: &str, corners: [u8; 4], color: [u8; 4]) -> Vec<Layer> {
+    corners
+        .iter()
+        .zip([1, 2, 4, 8])
+        .map(|(corner, dir)| Layer {
+            dir,
+            ..layer(icon, &format!("{prefix}{corner}"), color)
+        })
+        .collect()
+}
+
+/// A map of `size` of floors, with these atoms put on each tile.
+fn tiles(size: Coord3, atoms: &[(i32, i32, &[Prefab])]) -> GridMap {
+    let floor = vec![Prefab::from_path("/turf/floor"), Prefab::from_path("/area")];
+    let mut map = GridMap::new(size, floor.clone());
+    let mut tx = Transaction::new();
+    for &(x, y, prefabs) in atoms {
+        let mut prefabs = prefabs.to_vec();
+        prefabs.extend(floor.iter().cloned());
+        tx.set_tile(Coord3::new(x, y, 1), prefabs);
+    }
+    map.apply(tx).unwrap();
+    map
 }
 
 /// How the atom at (x, y) of `map` is drawn smoothed.
@@ -560,4 +766,241 @@ fn spawners_are_drawn_as_what_they_spawn() {
     assert_eq!(look.order, looks.type_look(env, "/obj/pane").order);
     assert_eq!(look.color, WHITE);
     assert_ne!(look.slot, looks.look(env, &spawner).slot);
+}
+
+#[test]
+fn tables_join_tables_of_their_material() {
+    let fixture = fixture();
+    let p = Prefab::from_path;
+    let map = tiles(
+        Coord3::new(4, 4, 1),
+        &[
+            (1, 2, &[p("/obj/table/steel")]),
+            (2, 2, &[p("/obj/table/steel")]),
+            (3, 2, &[p("/obj/table/plastic")]),
+            (2, 3, &[p("/obj/table/steel/flipped")]),
+            (2, 1, &[p("/obj/table/rack")]),
+        ],
+    );
+    // Joined to the west only: other materials, flipped tables and racks don't count.
+    let steel = smoothed(&fixture, &map, 2, 2).unwrap();
+    assert_eq!(
+        steel.layers,
+        quarters("icons/steel_table.dmi", "steel_", [1, 0, 0, 4], WHITE)
+    );
+    assert!(steel.plain);
+    // A material without a table icon: the tables' icon in the material's colour. Named by its
+    // name, in any case.
+    assert_eq!(
+        smoothed(&fixture, &map, 3, 2).unwrap().layers,
+        quarters("icons/table.dmi", "solid_", [0; 4], [0, 0, 255, 255])
+    );
+    // Flipped tables and racks are drawn as they are.
+    assert_eq!(smoothed(&fixture, &map, 2, 3), None);
+    assert_eq!(smoothed(&fixture, &map, 2, 1), None);
+
+    // A block of nine: the middle one is joined all round.
+    let steel = [p("/obj/table/steel")];
+    let block: Vec<(i32, i32, &[Prefab])> = (1..=3)
+        .flat_map(|x| (1..=3).map(move |y| (x, y)))
+        .map(|(x, y)| (x, y, &steel[..]))
+        .collect();
+    let block = tiles(Coord3::new(3, 3, 1), &block);
+    assert_eq!(
+        smoothed(&fixture, &block, 2, 2).unwrap().layers,
+        quarters("icons/steel_table.dmi", "steel_", [7; 4], WHITE)
+    );
+}
+
+#[test]
+fn reinforcement_and_carpet_go_over_tables() {
+    let fixture = fixture();
+    let p = Prefab::from_path;
+    let map = tiles(
+        Coord3::new(3, 2, 1),
+        &[
+            (1, 1, &[p("/obj/table/reinforced")]),
+            (3, 1, &[p("/obj/table/steel/carpeted")]),
+            (2, 2, &[p("/obj/table")]),
+        ],
+    );
+    // Its material's reinforced corners, then the reinforcing material's (generic, as the
+    // reinforcement icon has none of steel's own).
+    let mut expected = quarters("icons/steel_table.dmi", "reinf_steel_", [0; 4], WHITE);
+    expected.extend(quarters("icons/table_reinf.dmi", "reinf_", [0; 4], WHITE));
+    assert_eq!(smoothed(&fixture, &map, 1, 1).unwrap().layers, expected);
+    let mut expected = quarters("icons/steel_table.dmi", "steel_", [0; 4], WHITE);
+    expected.extend(quarters("icons/table.dmi", "carpet_", [0; 4], WHITE));
+    assert_eq!(smoothed(&fixture, &map, 3, 1).unwrap().layers, expected);
+    // A table without a material is a frame.
+    assert_eq!(
+        smoothed(&fixture, &map, 2, 2).unwrap().layers,
+        quarters("icons/table.dmi", "", [0; 4], WHITE)
+    );
+}
+
+#[test]
+fn windows_keep_tables_apart() {
+    let fixture = fixture();
+    let p = Prefab::from_path;
+    let table = p("/obj/table/steel");
+    let corners = |map: &GridMap, x, y| {
+        let layers = smoothed(&fixture, map, x, y).unwrap().layers;
+        layers
+            .iter()
+            .map(|l| l.icon_state.clone())
+            .collect::<Vec<_>>()
+    };
+    let alone = ["steel_0", "steel_0", "steel_0", "steel_0"];
+    // A window between two tables, on the west one's tile, facing east.
+    let windowed = tiles(
+        Coord3::new(2, 1, 1),
+        &[
+            (1, 1, &[table.clone(), p("/obj/window/east")]),
+            (2, 1, std::slice::from_ref(&table)),
+        ],
+    );
+    assert_eq!(corners(&windowed, 1, 1), alone);
+    assert_eq!(corners(&windowed, 2, 1), alone);
+    // Facing south, it is beside them: they still join.
+    let beside = tiles(
+        Coord3::new(2, 1, 1),
+        &[
+            (1, 1, &[table.clone(), p("/obj/window")]),
+            (2, 1, std::slice::from_ref(&table)),
+        ],
+    );
+    assert_eq!(corners(&beside, 2, 1)[0], "steel_1");
+    // A full window on its tile: joined to nothing.
+    let full = tiles(
+        Coord3::new(2, 1, 1),
+        &[
+            (1, 1, &[table.clone(), p("/obj/window/full")]),
+            (2, 1, std::slice::from_ref(&table)),
+        ],
+    );
+    assert_eq!(corners(&full, 1, 1), alone);
+    // A quarter-window spawner puts windows on each side without another one: two in a row
+    // under tables join each other, but not the table to the north.
+    let spawner = p("/obj/spawner/quarter");
+    let counter = tiles(
+        Coord3::new(2, 2, 1),
+        &[
+            (1, 1, &[table.clone(), spawner.clone()]),
+            (2, 1, &[table.clone(), spawner]),
+            (1, 2, std::slice::from_ref(&table)),
+        ],
+    );
+    assert_eq!(
+        corners(&counter, 1, 1),
+        ["steel_0", "steel_1", "steel_4", "steel_0"].map(String::from)
+    );
+    assert_eq!(corners(&counter, 1, 2), alone);
+}
+
+#[test]
+fn table_looks_drop_their_preview_colour() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let table = Prefab::from_path("/obj/table/steel");
+    let map = tiles(
+        Coord3::new(1, 1, 1),
+        &[(1, 1, std::slice::from_ref(&table))],
+    );
+    let mut looks = LookCache::new(env, 256);
+    looks.set_smoothing(Some(rules()), true);
+    assert_eq!(looks.look(env, &table).color, [0, 255, 0, 255]);
+    let look = looks.look_at(env, &map, Coord3::new(1, 1, 1), &table);
+    assert_eq!(look.color, WHITE);
+    assert_eq!(look.order, looks.look(env, &table).order);
+}
+
+/// How the door at (1, 1) of `map` is drawn painted.
+fn painted(fixture: &Fixture, map: &GridMap) -> Option<Vec<Layer>> {
+    let mut painter = Painter::new(Some(door_paint()));
+    let mut looks = LookCache::new(&fixture.env, 256);
+    let icons = looks.sprites_mut().icons();
+    let coord = Coord3::new(1, 1, 1);
+    let tile = map.grid().get(coord).unwrap();
+    let door = tile.prefabs.iter().find(|p| p.path.starts_with("/obj/"))?;
+    painter.painted(&fixture.env, icons, map, coord, door)
+}
+
+#[test]
+fn doors_are_drawn_in_their_paint() {
+    let fixture = fixture();
+    let p = Prefab::from_path;
+    let one = |prefabs: &[Prefab]| tiles(Coord3::new(1, 1, 1), &[(1, 1, prefabs)]);
+    let door = |state| layer("icons/door.dmi", state, WHITE);
+    let paint = |state, color| layer("icons/door_color.dmi", state, color);
+    let grey = [128, 128, 128, 255];
+    assert_eq!(
+        painted(&fixture, &one(&[p("/obj/airlock")])).unwrap(),
+        [door("closed"), paint("closed", grey)]
+    );
+    assert_eq!(
+        painted(&fixture, &one(&[p("/obj/airlock/glass")])).unwrap(),
+        [
+            door("closed"),
+            paint("closed", grey),
+            layer("icons/door_glass.dmi", "closed", WHITE)
+        ]
+    );
+    // "none" is no colour.
+    assert_eq!(
+        painted(&fixture, &one(&[p("/obj/airlock/unpainted")])).unwrap(),
+        [door("closed")]
+    );
+    // Open, by its own vars.
+    let mut open = p("/obj/airlock");
+    open.vars.insert("density".to_owned(), Constant::Float(0.0));
+    assert_eq!(
+        painted(&fixture, &one(&[open])).unwrap(),
+        [door("open"), paint("open", grey)]
+    );
+    // Markers on its tile paint it: a fill marker with its colour, a plain one with its vars.
+    let red = [255, 0, 0, 255];
+    let mut filled = vec![p("/obj/airlock"), p("/obj/marker/fill/red")];
+    assert_eq!(
+        painted(&fixture, &one(&filled)).unwrap(),
+        [door("closed"), paint("closed", red)]
+    );
+    let mut stripe = p("/obj/marker");
+    stripe.vars.insert(
+        "stripe_color".to_owned(),
+        Constant::String("#00ff00".into()),
+    );
+    filled.push(stripe);
+    assert_eq!(
+        painted(&fixture, &one(&filled)).unwrap(),
+        [
+            door("closed"),
+            paint("closed", red),
+            paint("closed", [0, 255, 0, 255])
+        ]
+    );
+    // Other atoms aren't doors.
+    assert_eq!(painted(&fixture, &one(&[p("/obj/marker")])), None);
+}
+
+#[test]
+fn painted_door_looks_face_their_dir() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let mut door = Prefab::from_path("/obj/airlock");
+    door.vars.insert("dir".to_owned(), Constant::Float(4.0));
+    let marker = Prefab::from_path("/obj/marker/fill/red");
+    let map = tiles(Coord3::new(1, 1, 1), &[(1, 1, &[door.clone(), marker])]);
+    let at = Coord3::new(1, 1, 1);
+    let mut looks = LookCache::new(env, 256);
+    looks.set_smoothing(Some(rules()), true);
+    // Without door paint rules, as it is.
+    assert_eq!(looks.look_at(env, &map, at, &door), looks.look(env, &door));
+    looks.set_door_paint(Some(door_paint()));
+    let look = looks.look_at(env, &map, at, &door);
+    // The east frame of "closed" (the first state), and the marker's red.
+    assert_eq!(pixel(&looks, &look, 4, 4), [10 + 40 * 2, 100, 0, 255]);
+    assert_eq!(pixel(&looks, &look, 20, 4), [255, 0, 0, 255]);
+    looks.set_smooth(false);
+    assert_eq!(looks.look_at(env, &map, at, &door), looks.look(env, &door));
 }

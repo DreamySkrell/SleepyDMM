@@ -35,10 +35,25 @@ impl SpriteSlot {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Layer {
     pub icon: String,
-    /// Exactly this state, south frame; there is no fallback to the `""` state.
+    /// Exactly this state; there is no fallback to the `""` state.
     pub icon_state: String,
+    /// The frame of this direction (BYOND's, e.g. 2 for south); a state with fewer directions
+    /// gives its south frame.
+    pub dir: i32,
     /// Multiplied into the frame, alpha too.
     pub color: [u8; 4],
+}
+
+impl Layer {
+    /// The south frame of `icon_state`, untinted.
+    pub fn new(icon: &str, icon_state: &str) -> Layer {
+        Layer {
+            icon: icon.to_owned(),
+            icon_state: icon_state.to_owned(),
+            dir: crate::render::SOUTH,
+            color: [255; 4],
+        }
+    }
 }
 
 /// Icon files plus the atlas their frames are packed into.
@@ -123,7 +138,10 @@ impl SpriteAtlas {
         let mut size = None;
         let mut pixels: Vec<[f32; 4]> = Vec::new();
         for layer in layers {
-            let Some(sprite) = self.icons.exact_sprite(&layer.icon, &layer.icon_state) else {
+            let Some(sprite) = self
+                .icons
+                .exact_sprite(&layer.icon, &layer.icon_state, layer.dir)
+            else {
                 continue;
             };
             let (x, y, width, height) = self.icons.rect(sprite);
