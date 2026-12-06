@@ -168,8 +168,8 @@ pub fn render(
                 level,
                 shot.visibility,
                 shot.atom_filter,
-                &mut |prefab| {
-                    let mut look = looks.look(env, prefab);
+                &mut |map, coord, prefab| {
+                    let mut look = looks.look_at(env, map, coord, prefab);
                     if shot.blank.iter().any(|path| is_subtype(&prefab.path, path)) {
                         look.slot = None;
                     }

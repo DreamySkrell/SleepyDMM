@@ -153,3 +153,196 @@ avoid = ["/turf/simulated/wall", "/obj/effect/map_effect/window_spawner"]
 base = "/obj/effect/floor_decal/corner"
 diagonal = "diagonal"
 full = "full"
+
+# Smoothing (View > Smooth Walls): these types (with subtypes) are drawn as the game smooths them
+# (code/__HELPERS/icon_smoothing.dm). What smooths with what comes from their smoothing_flags,
+# smoothing_hints and canSmoothWith. Types that don't smooth, or whose icon has no corner states
+# ("1-i"...), are drawn as they are.
+[smoothing]
+types = ["/turf/simulated/wall", "/turf/unsimulated/wall"]
+# Bits of smoothing_flags and smoothing_hints (code/__DEFINES/icon_smoothing.dm and
+# code/__HELPERS/icon_smoothing.dm).
+flags = { exact = 2, subtypes = 4, border = 16 }
+hints = { only_turfs = 2, cut_f = 1 }
+# Where a reinforcing material's reinf_icon state is (code/game/turfs/simulated/wall_icon.dm).
+reinf_masks = "icons/turf/wall_masks.dmi"
+
+# The materials walls get in Initialize() (code/game/turfs/simulated/wall_types.dm and others).
+# smooth_with is the canSmoothWith those Initialize() procs set.
+[[smoothing.materials]]
+types = ["/turf/simulated/wall"]
+material = "/singleton/material/steel"
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/r_wall"]
+material = "/singleton/material/plasteel"
+reinforced = "/singleton/material/plasteel"
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/shuttle"]
+material = "/singleton/material/shuttle"
+reinforced = "/singleton/material/shuttle"
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/shuttle/skrell"]
+material = "/singleton/material/shuttle/skrell"
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/brick"]
+material = "/singleton/material/stone/brick"
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/cult"]
+material = "/singleton/material/cult"
+smooth_with = ["/turf/simulated/wall/cult", "/turf/simulated/wall/cult_reinforced", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/cult_reinforced"]
+material = "/singleton/material/cult"
+reinforced = "/singleton/material/cult/reinf"
+smooth_with = ["/turf/simulated/wall/cult", "/turf/simulated/wall/cult_reinforced", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/diona"]
+material = "/singleton/material/diona"
+smooth_with = ["/turf/simulated/wall/diona"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/elevator"]
+material = "/singleton/material/elevatorium"
+smooth_with = ["/turf/simulated/wall/elevator"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/vaurca"]
+material = "/singleton/material/vaurca"
+smooth_with = ["/turf/simulated/wall/vaurca", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/iron"]
+material = "/singleton/material/iron"
+smooth_with = ["/turf/simulated/wall/iron", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/uranium"]
+material = "/singleton/material/uranium"
+smooth_with = ["/turf/simulated/wall/uranium", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/diamond"]
+material = "/singleton/material/diamond"
+smooth_with = ["/turf/simulated/wall/diamond", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/gold"]
+material = "/singleton/material/gold"
+smooth_with = ["/turf/simulated/wall/gold", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/silver"]
+material = "/singleton/material/silver"
+smooth_with = ["/turf/simulated/wall/silver", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/phoron"]
+material = "/singleton/material/phoron"
+smooth_with = ["/turf/simulated/wall/phoron", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/sandstone"]
+material = "/singleton/material/stone"
+smooth_with = ["/turf/simulated/wall/sandstone", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/ironphoron"]
+material = "/singleton/material/iron"
+reinforced = "/singleton/material/phoron"
+smooth_with = ["/turf/simulated/wall/ironphoron", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/golddiamond"]
+material = "/singleton/material/gold"
+reinforced = "/singleton/material/diamond"
+smooth_with = ["/turf/simulated/wall/golddiamond", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/silvergold"]
+material = "/singleton/material/silver"
+reinforced = "/singleton/material/gold"
+smooth_with = ["/turf/simulated/wall/silvergold", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/sandstonediamond"]
+material = "/singleton/material/stone"
+reinforced = "/singleton/material/diamond"
+smooth_with = ["/turf/simulated/wall/sandstonediamond", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/titanium"]
+material = "/singleton/material/plasteel/titanium"
+smooth_with = ["/turf/simulated/wall/titanium", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/titanium_reinforced"]
+material = "/singleton/material/plasteel/titanium"
+reinforced = "/singleton/material/plasteel/titanium"
+smooth_with = ["/turf/simulated/wall/titanium_reinforced", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/wood"]
+material = "/singleton/material/wood"
+smooth_with = ["/turf/simulated/wall/wood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/birchwood"]
+material = "/singleton/material/wood/birch"
+smooth_with = ["/turf/simulated/wall/birchwood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/mahoganywood"]
+material = "/singleton/material/wood/mahogany"
+smooth_with = ["/turf/simulated/wall/mahoganywood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/maplewood"]
+material = "/singleton/material/wood/maple"
+smooth_with = ["/turf/simulated/wall/maplewood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/bamboowood"]
+material = "/singleton/material/wood/bamboo"
+smooth_with = ["/turf/simulated/wall/bamboowood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/ebonywood"]
+material = "/singleton/material/wood/ebony"
+smooth_with = ["/turf/simulated/wall/ebonywood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/walnutwood"]
+material = "/singleton/material/wood/walnut"
+smooth_with = ["/turf/simulated/wall/walnutwood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/yewwood"]
+material = "/singleton/material/wood/yew"
+smooth_with = ["/turf/simulated/wall/yewwood", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/rusty"]
+material = "/singleton/material/rust"
+smooth_with = ["/turf/simulated/wall/rusty", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/cloth"]
+material = "/singleton/material/cloth"
+smooth_with = ["/turf/simulated/wall/cloth", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/concrete"]
+material = "/singleton/material/concrete"
+smooth_with = ["/turf/simulated/wall/concrete", "/obj/structure/fake_wall"]
+
+[[smoothing.materials]]
+types = ["/turf/simulated/wall/marble"]
+material = "/singleton/material/stone/marble"
+smooth_with = ["/turf/simulated/wall/marble", "/obj/structure/fake_wall"]

@@ -1008,7 +1008,7 @@ impl SleepyApp {
                     push_recent(&mut self.settings.recent_envs, &loading.path, RECENT_ENVS);
                     let queued = std::mem::take(&mut self.queued_maps);
                     self.close_env();
-                    let env = EnvState::new(env);
+                    let env = EnvState::new(env, self.settings.smooth_walls);
                     let codebase = env.config.as_ref().map(|config| config.name.as_str());
                     self.scratchpad = self
                         .data_dir
@@ -1514,6 +1514,16 @@ impl SleepyApp {
                     .clicked()
                 {
                     self.multi_z = !self.multi_z;
+                }
+                if ui
+                    .add(check_item("Smooth Walls", self.settings.smooth_walls))
+                    .on_hover_text("Draw walls joined to their neighbours, as in game")
+                    .clicked()
+                {
+                    self.settings.smooth_walls = !self.settings.smooth_walls;
+                    if let Some(env) = &mut self.env {
+                        env.looks.set_smooth(self.settings.smooth_walls);
+                    }
                 }
             });
             ui.menu_button("Window", |ui| {

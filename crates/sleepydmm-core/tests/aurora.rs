@@ -223,3 +223,102 @@ fn check_aurora_cables(env: &Environment, wires: &Autowire) -> eyre::Result<()> 
     }
     Ok(())
 }
+
+/// The icon walls have until their material gives them one.
+const PREVIEW_ICON: &str = "icons/turf/smooth/wall_preview.dmi";
+
+/// Every wall on Aurora's maps whose type smooths is drawn smoothed: its icon (or its material's)
+/// has the corner states. And the reinforced wall gets its overlay.
+#[test]
+fn aurora_walls_are_smoothed() -> eyre::Result<()> {
+    use sleepydmm_core::view::LookCache;
+    use sleepydmm_core::view::smoothing::Smoother;
+
+    let Some(aurora) = std::env::var_os("SLEEPYDMM_AURORA_DIR").map(PathBuf::from) else {
+        eprintln!("SLEEPYDMM_AURORA_DIR not set, skipping Aurora smoothing test");
+        return Ok(());
+    };
+    let env = Environment::load(&aurora.join("aurorastation.dme"))?;
+    let config = CodebaseConfig::for_dme(env.dme()).unwrap();
+    let rules = config.smoothing.clone().unwrap();
+    let mut smoother = Smoother::new(Some(rules.clone()));
+    let mut looks = LookCache::new(&env, 4096);
+    let icons = looks.sprites_mut().icons();
+    let flags = rules.flags.exact | rules.flags.subtypes;
+
+    let mut smoothed = BTreeSet::new();
+    let mut not_smoothed = BTreeSet::new();
+    let start = std::time::Instant::now();
+    for path in aurora_maps(&aurora) {
+        let map = GridMap::from_file(&path)?;
+        let size = map.size();
+        for z in 1..=size.z {
+            for y in 1..=size.y {
+                for x in 1..=size.x {
+                    let coord = Coord3::new(x, y, z);
+                    let tile = map.grid().get(coord).unwrap();
+                    for prefab in &tile.prefabs {
+                        if !rules
+                            .types
+                            .iter()
+                            .any(|t| prefab.path.starts_with(t.as_str()))
+                        {
+                            continue;
+                        }
+                        match smoother.mask_of(&env, icons, &map, coord, &prefab.path) {
+                            Some(_) => smoothed.insert(prefab.path.clone()),
+                            None => not_smoothed.insert(prefab.path.clone()),
+                        };
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{} wall types smoothed, in {:?}; not smoothed: {not_smoothed:#?}",
+        smoothed.len(),
+        start.elapsed()
+    );
+    // Those not smoothed don't smooth in game either: they have no smoothing flags, or keep the
+    // preview icon, which has no corner states, as their material has no icon.
+    for path in &not_smoothed {
+        let Some(id) = env.find(path) else { continue };
+        let value = env.type_var(id, "smoothing_flags").constant();
+        let smooths = value.and_then(Constant::to_int).unwrap_or(0) & flags != 0;
+        let icon = env.type_var(id, "icon").constant();
+        let preview = icon.and_then(Constant::as_path_str) == Some(PREVIEW_ICON);
+        assert!(
+            !smooths || preview,
+            "{path} smooths in game but isn't drawn smoothed"
+        );
+    }
+    for path in [
+        "/turf/simulated/wall",
+        "/turf/simulated/wall/r_wall",
+        "/turf/simulated/wall/shuttle/raider",
+        "/turf/simulated/wall/shuttle/dark/cardinal/red",
+        "/turf/simulated/wall/shuttle/scc_space_ship/cardinal",
+        "/turf/unsimulated/wall/steel",
+    ] {
+        assert!(smoothed.contains(path), "{path}");
+    }
+
+    // A lone reinforced wall: its overlay under plasteel's corners, in plasteel's colour.
+    let map = GridMap::new(
+        Coord3::new(1, 1, 1),
+        vec![
+            Prefab::from_path("/turf/simulated/wall/r_wall"),
+            Prefab::from_path("/area"),
+        ],
+    );
+    let prefab = Prefab::from_path("/turf/simulated/wall/r_wall");
+    let coord = Coord3::new(1, 1, 1);
+    let (_, look) = smoother
+        .smoothed(&env, icons, &map, coord, &prefab)
+        .unwrap();
+    let states: Vec<&str> = look.layers.iter().map(|l| l.icon_state.as_str()).collect();
+    assert_eq!(states, ["reinf_over", "1-i", "2-i", "3-i", "4-i"]);
+    assert_eq!(look.layers[1].icon, "icons/turf/smooth/composite_reinf.dmi");
+    assert_eq!(look.material_color, Some([0x33, 0x33, 0x33]));
+    Ok(())
+}

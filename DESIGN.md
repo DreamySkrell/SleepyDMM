@@ -30,8 +30,10 @@ Update it when a decision changes or a roadmap item is done.
   as TGM. Unchanged Aurora maps do round-trip byte-identical, and must keep doing so (see
   [Saving](#saving-and-keys)).
 - **Runtime fidelity.** We render compile-time vars only (`icon`, `icon_state`, `dir`, `pixel_x/y`,
-  `layer`, `plane`, `color`, `alpha`). Smoothing, overlays and anything set in `Initialize()` are not
-  shown. StrongDMM has the same limit, and it is fine for editing maps.
+  `layer`, `plane`, `color`, `alpha`). Overlays and anything set in `Initialize()` are not shown,
+  as in StrongDMM. The exception is [smoothing](#smoothing) (stage 14), which can be turned off: the
+  joins are worked out from the code's smoothing vars, and what only `Initialize()` sets (a wall's
+  material) comes from the config.
 - **Generic multi-codebase design.** The code is codebase-agnostic where that is cheap, but
   codebase-specific behaviour is driven by config, and only Aurora's config is maintained.
 
@@ -193,7 +195,7 @@ loaded `.dme`'s file name (case ignored) is used; a file can also be loaded expl
 changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
 `version` other than the one the build reads. A config has `version`, `name`, `dme`, the
 `[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]`,
-`[autowire]` and `[autodecals]`; more sections are added with the features that use them.
+`[autowire]`, `[autodecals]` and `[smoothing]`; more sections are added with the features that use them.
 
 ### Operations and undo
 
@@ -533,6 +535,36 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
+
+### Smoothing
+
+View > Smooth Walls (on by default, saved between runs) draws walls as the game smooths them
+(Aurora's `code/__HELPERS/icon_smoothing.dm`, `cardinal_smooth`). Only cardinal smoothing: the
+diagonal kind is unused on modern maps.
+
+- What smooths is read from the code: a type of the config's `[smoothing] types` (with subtypes)
+  whose `smoothing_flags` has the exact or subtypes bit (bits in the config). It joins a neighbour
+  tile holding a type of its `canSmoothWith` (subtypes too with the subtypes bit; its own type if
+  null; turfs only with the `only_turfs` hint), objs and mobs only if `anchored`. A diagonal
+  counts only if both sides beside it do; with the border bit the map's edge counts.
+- The four corner states (`1-i`... `4-f`) are picked from that mask and composited on the CPU
+  (`SpriteAtlas::composite`) into one sprite per distinct set, so a wall is still one quad:
+  hit-testing, ghosts and screenshots work unchanged. A type whose icon has no `1-i` state is drawn
+  as it is.
+- Walls get their real icon in `Initialize()` from a material. The config's
+  `[[smoothing.materials]]` says which (longest type path wins), as Aurora's `Initialize()` procs
+  do, and the material's vars are read from the code: `wall_icon` (if not null) replaces the icon,
+  `wall_colour` is the colour unless the atom has its own, and a reinforcing material adds its
+  overlay under the corners (`reinf_icon` in `reinf_masks`, tinted `icon_colour`, or its own
+  corners from `multipart_reinf_icon`). `smooth_with` replaces `canSmoothWith` for walls whose
+  `Initialize()` sets it.
+- Looks are cached by prefab and mask (`LookCache::look_at`). Chunk building passes each atom's
+  tile; an edit marks the chunks of the tiles around it out of date too, and turning smoothing on
+  or off changes `LookCache::generation`, which redraws every chunk (`ChunkCache::sync_looks`).
+- Neighbours hidden by visibility filters still count, as in game.
+- On all Aurora maps, 48 wall types are smoothed. The rest don't smooth in game either: no
+  smoothing flags (the hand-drawn `shuttle/unique` walls), or materials without a wall icon (gold,
+  diamond, phoron, cloth), which leave the preview icon.
 
 ### UI layout
 
@@ -970,8 +1002,14 @@ they get.
 - [x] The same stacked: 1, 2 above 1, 3 above 2 above 1, ...
 - [x] `/turf/template_noop` isn't drawn, so it is black as the background
 
+### Stage 14 — smoothing
+See [Smoothing](#smoothing).
+
+#### Stage 14a — walls (done)
+- [x] View > Smooth Walls: walls joined to their neighbours, with their material's icon, colour
+  and reinforcement
+
 ### Stage X — Unorganized TODO
-- [ ] smoothing (walls first)
 - [ ] focus to block editing unfocused tiles
 - [ ] scroll wheel on the zlevel up/down arrows
 - [ ] rotating or flipping/mirroring a selection

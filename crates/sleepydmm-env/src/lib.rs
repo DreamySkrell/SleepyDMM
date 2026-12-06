@@ -22,12 +22,13 @@ pub use atlas::{Atlas, AtlasSlot, Page, Region};
 pub use check::{CheckReport, check_prefabs};
 pub use config::{
     AutoDecals, Autopipe, Autowire, CONFIG_VERSION, CodebaseConfig, DeviceRule, DocComments,
-    FilterPreset, PortRule, PortShape, Route, SelectRoom, TurfCost, WireRoute,
+    FilterPreset, PortRule, PortShape, Route, SelectRoom, SmoothFlags, SmoothHints, Smoothing,
+    TurfCost, WallMaterial, WireRoute,
 };
 pub use environment::{EnvStats, Environment, TypeId, VarValue, is_subpath};
 pub use icons::{IconCache, IconId, Sprite, SpriteError, select_frame};
 pub use render::{DrawOrder, RenderVars, SOUTH, parse_color};
-pub use sprites::{PLACEHOLDER_SIZE, SpriteAtlas, SpriteSlot};
+pub use sprites::{Layer, PLACEHOLDER_SIZE, SpriteAtlas, SpriteSlot};
 
 pub use dmm_tools::dmi::IconFile;
 

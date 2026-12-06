@@ -7,6 +7,7 @@ mod camera;
 mod chunks;
 mod geom;
 mod looks;
+pub mod smoothing;
 mod visibility;
 
 pub use atom_filter::AtomFilter;

@@ -85,6 +85,8 @@ pub struct ChunkCache {
     rows: i32,
     slots: Vec<Slot>,
     visibility_generation: Option<u64>,
+    /// [`LookCache::generation`](super::LookCache::generation) the chunks were built with.
+    looks_generation: Option<u64>,
     atom_filter: AtomFilter,
     /// The document revision the cache has caught up with ([`ChunkCache::sync`]).
     revision: u64,
@@ -110,6 +112,7 @@ impl ChunkCache {
             rows,
             slots,
             visibility_generation: None,
+            looks_generation: None,
             atom_filter: AtomFilter::Off,
             revision: 0,
         }
@@ -177,10 +180,26 @@ impl ChunkCache {
             self.atom_filter = filter;
             return;
         }
+        // Neighbours too: a smoothed atom looks different when the tile beside it changes.
         for &coord in &changes.tiles {
-            if let Some(index) = self.index(Self::chunk_of(coord)) {
-                self.slots[index].dirty = true;
+            for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                let near = Coord3::new(coord.x + dx, coord.y + dy, coord.z);
+                if let Some(index) = self.index(Self::chunk_of(near)) {
+                    self.slots[index].dirty = true;
+                }
             }
+        }
+    }
+
+    /// Marks every chunk out of date if atoms may look different than when they were built:
+    /// pass [`LookCache::generation`](super::LookCache::generation) before each
+    /// [`update`](Self::update).
+    pub fn sync_looks(&mut self, generation: u64) {
+        if self.looks_generation != Some(generation) {
+            if self.looks_generation.is_some() {
+                self.invalidate_all();
+            }
+            self.looks_generation = Some(generation);
         }
     }
 
@@ -236,7 +255,7 @@ impl ChunkCache {
         view: Rect,
         visibility: &Visibility,
         budget: Duration,
-        look: &mut dyn FnMut(&Prefab) -> Look,
+        look: &mut dyn FnMut(&GridMap, Coord3, &Prefab) -> Look,
     ) -> UpdateResult {
         let start = Instant::now();
         if self.visibility_generation != Some(visibility.generation()) {
@@ -366,7 +385,7 @@ pub fn build_chunk(
     visibility: &Visibility,
     atom_filter: &AtomFilter,
     version: u64,
-    look: &mut dyn FnMut(&Prefab) -> Look,
+    look: &mut dyn FnMut(&GridMap, Coord3, &Prefab) -> Look,
 ) -> Chunk {
     let size = map.size();
     let x_range = (id.cx * CHUNK_TILES + 1)..=((id.cx + 1) * CHUNK_TILES).min(size.x);
@@ -388,7 +407,7 @@ pub fn level_quads(
     z: i32,
     visibility: &Visibility,
     atom_filter: &AtomFilter,
-    look: &mut dyn FnMut(&Prefab) -> Look,
+    look: &mut dyn FnMut(&GridMap, Coord3, &Prefab) -> Look,
 ) -> Vec<Quad> {
     let size = map.size();
     area_quads(
@@ -412,7 +431,7 @@ fn area_quads(
     y_range: RangeInclusive<i32>,
     visibility: &Visibility,
     atom_filter: &AtomFilter,
-    look: &mut dyn FnMut(&Prefab) -> Look,
+    look: &mut dyn FnMut(&GridMap, Coord3, &Prefab) -> Look,
 ) -> Vec<Quad> {
     let size = map.size();
     let mut unsorted = Vec::new();
@@ -428,7 +447,7 @@ fn area_quads(
                 {
                     continue;
                 }
-                let look = look(prefab);
+                let look = look(map, coord, prefab);
                 if let Some(quad) = place_quad(&look, x, y, index, size) {
                     unsorted.push(Unsorted {
                         order: look.order,

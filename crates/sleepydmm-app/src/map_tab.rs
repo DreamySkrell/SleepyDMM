@@ -544,6 +544,7 @@ impl MapTab<'_> {
 
         // Bring the chunks in view up to date, lower z-levels too if they're drawn.
         self.view.chunks.sync(self.doc);
+        self.view.chunks.sync_looks(env.looks.generation());
         let first_z = if multi_z { 1 } else { self.view.z };
         let start = Instant::now();
         let mut building = false;
@@ -560,7 +561,7 @@ impl MapTab<'_> {
                 visible,
                 visibility,
                 budget,
-                &mut |prefab| looks.look(environment, prefab),
+                &mut |map, coord, prefab| looks.look_at(environment, map, coord, prefab),
             );
             building |= result.pending;
         }
@@ -642,7 +643,10 @@ impl MapTab<'_> {
             .filter(|(coord, _)| coord.z == self.view.z)
             .flat_map(|(coord, prefabs)| prefabs.iter().map(move |prefab| (*coord, prefab)))
             .filter(|(_, prefab)| visibility.is_visible(&prefab.path))
-            .map(|(coord, prefab)| (coord, env.looks.look(&env.env, prefab)))
+            .map(|(coord, prefab)| {
+                let look = env.looks.look_at(&env.env, self.doc.map(), coord, prefab);
+                (coord, look)
+            })
             .collect();
         looks.sort_by_key(|(_, look)| look.order);
         looks

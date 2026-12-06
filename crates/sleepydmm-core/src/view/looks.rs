@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 
-use sleepydmm_env::{AtlasSlot, DrawOrder, Environment, Region, SpriteAtlas};
-use sleepydmm_map::Prefab;
+use sleepydmm_env::{AtlasSlot, DrawOrder, Environment, Region, Smoothing, SpriteAtlas};
+use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
+
+use super::smoothing::Smoother;
 
 /// How one prefab is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,16 +27,55 @@ pub struct LookCache {
     page_size: u32,
     /// Keyed by the prefab's text form, since `Prefab` isn't `Hash`.
     looks: HashMap<String, Look>,
+    smoother: Smoother,
+    /// Smoothed atoms are drawn smoothed ([`LookCache::look_at`]).
+    smooth: bool,
+    /// Looks of smoothed atoms, by prefab and neighbour mask.
+    smoothed: HashMap<(String, u8), Look>,
+    /// Changes whenever looks on the map may have changed without the map changing.
+    generation: u64,
 }
 
 impl LookCache {
-    /// See [`SpriteAtlas::new`] for `page_size`.
+    /// See [`SpriteAtlas::new`] for `page_size`. Nothing is smoothed until
+    /// [`set_smoothing`](Self::set_smoothing) says how.
     pub fn new(env: &Environment, page_size: u32) -> LookCache {
         LookCache {
             sprites: SpriteAtlas::new(env.root_dir(), page_size),
             page_size,
             looks: HashMap::new(),
+            smoother: Smoother::default(),
+            smooth: false,
+            smoothed: HashMap::new(),
+            generation: 0,
         }
+    }
+
+    /// Smooths as the codebase config's `smoothing` says (`None`: nothing is smoothed), if
+    /// `smooth` is on.
+    pub fn set_smoothing(&mut self, rules: Option<Smoothing>, smooth: bool) {
+        self.smoother = Smoother::new(rules);
+        self.smoothed.clear();
+        self.smooth = smooth;
+        self.generation += 1;
+    }
+
+    /// Turns smoothing on or off.
+    pub fn set_smooth(&mut self, smooth: bool) {
+        if smooth != self.smooth {
+            self.smooth = smooth;
+            self.generation += 1;
+        }
+    }
+
+    pub fn smooth(&self) -> bool {
+        self.smooth
+    }
+
+    /// Changes whenever atoms on a map may look different without the map changing (smoothing
+    /// turned on or off), so views know to draw them again.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn page_size(&self) -> u32 {
@@ -70,6 +111,42 @@ impl LookCache {
             color: vars.color,
         };
         self.looks.insert(key, look);
+        look
+    }
+
+    /// How a prefab on `coord` of `map` looks: smoothed with its neighbours if smoothing is on
+    /// and it smooths, otherwise as [`look`](Self::look).
+    pub fn look_at(
+        &mut self,
+        env: &Environment,
+        map: &GridMap,
+        coord: Coord3,
+        prefab: &Prefab,
+    ) -> Look {
+        if !self.smooth {
+            return self.look(env, prefab);
+        }
+        let icons = self.sprites.icons();
+        let Some((mask, smoothed)) = self.smoother.smoothed(env, icons, map, coord, prefab) else {
+            return self.look(env, prefab);
+        };
+        let key = (prefab.to_string(), mask);
+        if let Some(&look) = self.smoothed.get(&key) {
+            return look;
+        }
+        let mut look = self.look(env, prefab);
+        if let Some(slot) = self.sprites.composite(&smoothed.layers) {
+            look.slot = Some(slot);
+            look.uv = slot.uv(self.page_size);
+            let own_color = matches!(
+                env.instance_var(prefab, "color").constant(),
+                Some(Constant::String(_))
+            );
+            if let (false, Some([r, g, b])) = (own_color, smoothed.material_color) {
+                look.color = [r, g, b, look.color[3]];
+            }
+        }
+        self.smoothed.insert(key, look);
         look
     }
 

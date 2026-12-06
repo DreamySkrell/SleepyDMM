@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use sleepydmm_env::{AtlasSlot, DrawOrder};
-use sleepydmm_map::{Coord3, GridMap, Op, Prefab, Transaction};
+use sleepydmm_map::{Changes, Coord3, GridMap, Op, Prefab, Transaction};
 
 use super::*;
 use crate::Document;
@@ -11,7 +11,7 @@ use crate::Document;
 /// Draws each type as a 32×32 sprite whose atlas x tells which type it is; `/obj` above `/turf`
 /// above `/area`. `/obj/big` is 64×64 and `/obj/offset` is moved by (5, 7). `/obj/none` has no
 /// icon.
-fn fake_look(prefab: &Prefab) -> Look {
+fn fake(prefab: &Prefab) -> Look {
     let path = prefab.path.as_str();
     let (plane, layer, kind) = if path.starts_with("/obj") {
         (0, 3.0, 2)
@@ -42,8 +42,74 @@ fn fake_look(prefab: &Prefab) -> Look {
     }
 }
 
+/// [`fake`], as chunk building asks for it.
+fn fake_look(_: &GridMap, _: Coord3, prefab: &Prefab) -> Look {
+    fake(prefab)
+}
+
+#[test]
+fn edits_redraw_the_neighbouring_chunks() {
+    let map = floor_map(Coord3::new(40, 40, 1));
+    let mut cache = ChunkCache::new(map.size());
+    let visibility = Visibility::new();
+    let everything = |cache: &mut ChunkCache| {
+        cache.update(
+            &map,
+            1,
+            everywhere(),
+            &visibility,
+            Duration::MAX,
+            &mut fake_look,
+        );
+    };
+    everything(&mut cache);
+    let chunk = |cx, cy| ChunkId { z: 1, cx, cy };
+    // A tile on the left edge of chunk (1, 0): smoothed walls in chunk (0, 0) may join it.
+    let changes = Changes {
+        tiles: vec![Coord3::new(17, 5, 1)],
+        whole_map: false,
+    };
+    cache.invalidate(&map, &changes);
+    assert!(cache.is_dirty(chunk(1, 0)));
+    assert!(cache.is_dirty(chunk(0, 0)));
+    assert!(!cache.is_dirty(chunk(0, 1)));
+    assert!(!cache.is_dirty(chunk(2, 0)));
+    // A corner tile: the three chunks around it.
+    everything(&mut cache);
+    let changes = Changes {
+        tiles: vec![Coord3::new(16, 16, 1)],
+        whole_map: false,
+    };
+    cache.invalidate(&map, &changes);
+    for (cx, cy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        assert!(cache.is_dirty(chunk(cx, cy)), "{cx}, {cy}");
+    }
+    assert!(!cache.is_dirty(chunk(2, 2)));
+}
+
+#[test]
+fn new_looks_redraw_everything() {
+    let map = floor_map(Coord3::new(40, 40, 1));
+    let mut cache = ChunkCache::new(map.size());
+    let visibility = Visibility::new();
+    cache.sync_looks(0);
+    cache.update(
+        &map,
+        1,
+        everywhere(),
+        &visibility,
+        Duration::MAX,
+        &mut fake_look,
+    );
+    let id = ChunkId { z: 1, cx: 1, cy: 1 };
+    cache.sync_looks(0);
+    assert!(!cache.is_dirty(id));
+    cache.sync_looks(1);
+    assert!(cache.is_dirty(id));
+}
+
 fn uv_of(path: &str) -> f32 {
-    fake_look(&Prefab::from_path(path)).uv[0]
+    fake(&Prefab::from_path(path)).uv[0]
 }
 
 fn floor_map(size: Coord3) -> GridMap {
@@ -308,7 +374,7 @@ fn atom_at_finds_the_topmost_opaque_pixel() {
             }
         })
         .unwrap();
-    let mut look = |prefab: &Prefab| {
+    let mut look = |_: &GridMap, _: Coord3, prefab: &Prefab| {
         let slot = if prefab.path == "/obj/half" {
             right_half
         } else {
@@ -317,7 +383,7 @@ fn atom_at_finds_the_topmost_opaque_pixel() {
         Look {
             slot: Some(slot),
             uv: slot.uv(atlas.page_size()),
-            ..fake_look(prefab)
+            ..fake(prefab)
         }
     };
     let mut map = floor_map(Coord3::new(2, 1, 1));
@@ -332,17 +398,18 @@ fn atom_at_finds_the_topmost_opaque_pixel() {
     );
     map.apply(tx).unwrap();
 
-    let atom_at = |visibility: &Visibility, look: &mut dyn FnMut(&Prefab) -> Look, x, y| {
-        let mut cache = ChunkCache::new(map.size());
-        cache.update(&map, 1, everywhere(), visibility, Duration::MAX, look);
-        cache.atom_at(1, Point::new(x, y), &atlas).map(|hit| {
-            // The quad that draws it comes along, to draw it highlighted.
-            assert_eq!(hit.quad.rect, hit.rect);
-            assert_eq!(hit.quad.tile, [hit.coord.x, hit.coord.y]);
-            assert_eq!(hit.quad.index, hit.index);
-            (hit.coord, hit.index)
-        })
-    };
+    let atom_at =
+        |visibility: &Visibility, look: &mut dyn FnMut(&GridMap, Coord3, &Prefab) -> Look, x, y| {
+            let mut cache = ChunkCache::new(map.size());
+            cache.update(&map, 1, everywhere(), visibility, Duration::MAX, look);
+            cache.atom_at(1, Point::new(x, y), &atlas).map(|hit| {
+                // The quad that draws it comes along, to draw it highlighted.
+                assert_eq!(hit.quad.rect, hit.rect);
+                assert_eq!(hit.quad.tile, [hit.coord.x, hit.coord.y]);
+                assert_eq!(hit.quad.index, hit.index);
+                (hit.coord, hit.index)
+            })
+        };
     let tile = Coord3::new(1, 1, 1);
     let mut visibility = Visibility::new();
     // The obj's opaque half, then through its transparent half to the turf above the area.
@@ -364,7 +431,7 @@ fn atom_at_finds_the_topmost_opaque_pixel() {
 #[test]
 fn ghost_quads_are_placed_as_atoms_are() {
     let size = Coord3::new(3, 3, 1);
-    let look = fake_look(&Prefab::from_path("/obj/offset"));
+    let look = fake(&Prefab::from_path("/obj/offset"));
     let tiles = [
         Coord3::new(1, 1, 1),
         Coord3::new(2, 2, 1),
@@ -388,7 +455,7 @@ fn ghost_quads_are_placed_as_atoms_are() {
         .collect();
     assert_eq!(placed, [[1, 1]]);
     // Nothing for a prefab without a sprite.
-    let none = fake_look(&Prefab::from_path("/obj/none"));
+    let none = fake(&Prefab::from_path("/obj/none"));
     assert!(ghost_quads(&none, &tiles, size, everywhere()).is_empty());
 }
 

@@ -41,6 +41,8 @@ pub struct Settings {
     /// The latest release's tag, as it last answered.
     pub latest_release: Option<String>,
     pub multi_z: bool,
+    /// Walls are drawn smoothed, as in game.
+    pub smooth_walls: bool,
     /// Add picks the dir by the mouse's place in the tile.
     pub aim_dir: bool,
     /// Screenshots are of the selection, not the whole z-level.
@@ -78,6 +80,7 @@ impl Default for Settings {
             last_update_check: 0,
             latest_release: None,
             multi_z: true,
+            smooth_walls: true,
             aim_dir: false,
             screenshot_selection: false,
             screenshot_half: false,

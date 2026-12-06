@@ -31,11 +31,22 @@ impl SpriteSlot {
     }
 }
 
+/// One frame of a [composite](SpriteAtlas::composite) sprite.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Layer {
+    pub icon: String,
+    /// Exactly this state, south frame; there is no fallback to the `""` state.
+    pub icon_state: String,
+    /// Multiplied into the frame.
+    pub color: [u8; 3],
+}
+
 /// Icon files plus the atlas their frames are packed into.
 pub struct SpriteAtlas {
     icons: IconCache,
     atlas: Atlas,
     slots: HashMap<Sprite, Option<AtlasSlot>>,
+    composites: HashMap<Vec<Layer>, Option<AtlasSlot>>,
     placeholder: AtlasSlot,
 }
 
@@ -51,6 +62,7 @@ impl SpriteAtlas {
             icons: IconCache::new(root),
             atlas,
             slots: HashMap::new(),
+            composites: HashMap::new(),
             placeholder,
         }
     }
@@ -95,6 +107,65 @@ impl SpriteAtlas {
         }
     }
 
+    /// One sprite made of frames drawn over each other in order, each tinted by its colour, as
+    /// BYOND draws overlays; packed into the atlas once. Missing frames, and frames of another
+    /// size than the first one found, are left out. `None` if no frame is found.
+    pub fn composite(&mut self, layers: &[Layer]) -> Option<AtlasSlot> {
+        if let Some(&slot) = self.composites.get(layers) {
+            return slot;
+        }
+        let slot = self.pack_composite(layers);
+        self.composites.insert(layers.to_vec(), slot);
+        slot
+    }
+
+    fn pack_composite(&mut self, layers: &[Layer]) -> Option<AtlasSlot> {
+        let mut size = None;
+        let mut pixels: Vec<[f32; 4]> = Vec::new();
+        for layer in layers {
+            let Some(sprite) = self.icons.exact_sprite(&layer.icon, &layer.icon_state) else {
+                continue;
+            };
+            let (x, y, width, height) = self.icons.rect(sprite);
+            let image = &self.icons.get(sprite.icon).image;
+            if x + width > image.width || y + height > image.height {
+                continue;
+            }
+            let Some(source) = image.data.as_slice() else {
+                continue;
+            };
+            match size {
+                None => {
+                    size = Some((width, height));
+                    pixels = vec![[0.0; 4]; (width * height) as usize];
+                }
+                Some(size) if size != (width, height) => continue,
+                Some(_) => {}
+            }
+            let tint = layer.color.map(|c| c as f32 / 255.0);
+            for row in 0..height {
+                let start = ((y + row) * image.width + x) as usize;
+                let line = &source[start..start + width as usize];
+                for (column, pixel) in line.iter().enumerate() {
+                    let bytes = pixel.as_bytes();
+                    let [r, g, b, a] =
+                        [bytes[0], bytes[1], bytes[2], bytes[3]].map(|c| c as f32 / 255.0);
+                    let out = &mut pixels[(row * width) as usize + column];
+                    *out = over([r * tint[0], g * tint[1], b * tint[2], a], *out);
+                }
+            }
+        }
+        let (width, height) = size?;
+        self.atlas.insert(width, height, |row, target| {
+            let line = &pixels[(row * width) as usize..((row + 1) * width) as usize];
+            for (out, pixel) in target.chunks_exact_mut(4).zip(line) {
+                for (byte, value) in out.iter_mut().zip(pixel) {
+                    *byte = (value * 255.0).round() as u8;
+                }
+            }
+        })
+    }
+
     fn pack(&mut self, sprite: Sprite) -> Option<AtlasSlot> {
         let (x, y, width, height) = self.icons.rect(sprite);
         let image = &self.icons.get(sprite.icon).image;
@@ -113,6 +184,16 @@ impl SpriteAtlas {
             }
         })
     }
+}
+
+/// `top` drawn over `bottom`, both unpremultiplied RGBA from 0 to 1.
+fn over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
+    let alpha = top[3] + bottom[3] * (1.0 - top[3]);
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let mix = |i: usize| (top[i] * top[3] + bottom[i] * bottom[3] * (1.0 - top[3])) / alpha;
+    [mix(0), mix(1), mix(2), alpha]
 }
 
 /// A magenta and black checkerboard with an 8-pixel square.

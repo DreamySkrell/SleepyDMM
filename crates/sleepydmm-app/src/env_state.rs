@@ -26,9 +26,12 @@ pub struct EnvState {
 }
 
 impl EnvState {
-    pub fn new(env: Environment) -> EnvState {
+    /// `smooth`: draw atoms the config says to smooth smoothed.
+    pub fn new(env: Environment, smooth: bool) -> EnvState {
         let config = CodebaseConfig::for_dme(env.dme());
-        let looks = LookCache::new(&env, ATLAS_PAGE);
+        let mut looks = LookCache::new(&env, ATLAS_PAGE);
+        let smoothing = config.as_ref().and_then(|config| config.smoothing.clone());
+        looks.set_smoothing(smoothing, smooth);
         let defaults = TileDefaults::from_env(&env);
         EnvState {
             env,

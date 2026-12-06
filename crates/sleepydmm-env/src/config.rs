@@ -50,6 +50,67 @@ pub struct CodebaseConfig {
     /// What Autodecals paints with; without it, there is no Autodecals.
     #[serde(default)]
     pub autodecals: Option<AutoDecals>,
+    /// Which atoms are drawn smoothed, as the game smooths them; without it, none are.
+    #[serde(default)]
+    pub smoothing: Option<Smoothing>,
+}
+
+/// Smoothing: an atom is drawn as four corners, each picked by which of its neighbours it smooths
+/// with, as the game's `cardinal_smooth` does. What smooths with what is read from the code
+/// (`smoothing_flags`, `smoothing_hints`, `canSmoothWith`); this says what the code can't.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Smoothing {
+    /// The types (with subtypes) drawn smoothed.
+    pub types: Vec<String>,
+    /// Bits of `smoothing_flags`.
+    pub flags: SmoothFlags,
+    /// Bits of `smoothing_hints`.
+    pub hints: SmoothHints,
+    /// The icon holding the reinforcement overlays named by materials' `reinf_icon`.
+    pub reinf_masks: String,
+    /// The materials types get in `Initialize()`. The longest type path that covers an atom's
+    /// type applies.
+    #[serde(default)]
+    pub materials: Vec<WallMaterial>,
+}
+
+/// The bits of `smoothing_flags` that matter here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmoothFlags {
+    /// Smooths with exactly the types of `canSmoothWith`.
+    pub exact: i32,
+    /// Smooths with the types of `canSmoothWith` and their subtypes.
+    pub subtypes: i32,
+    /// The edge of the map counts as a neighbour it smooths with.
+    pub border: i32,
+}
+
+/// The bits of `smoothing_hints` that matter here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmoothHints {
+    /// Smooths with turfs only.
+    pub only_turfs: i32,
+    /// The full corner states (`1-f`...) aren't drawn.
+    pub cut_f: i32,
+}
+
+/// The material, and reinforcing material, some types (with subtypes) get in `Initialize()`. A
+/// material's `wall_icon` replaces the type's icon, its `wall_colour` is the colour unless the
+/// atom has one, and the reinforcing one adds its overlay.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallMaterial {
+    pub types: Vec<String>,
+    /// The material's type, e.g. `/singleton/material/steel`.
+    pub material: String,
+    #[serde(default)]
+    pub reinforced: Option<String>,
+    /// Replaces `canSmoothWith`, for types whose `Initialize()` sets it.
+    #[serde(default)]
+    pub smooth_with: Option<Vec<String>>,
 }
 
 /// Map comments: atoms (of `types`, with subtypes) whose `name` and `desc` are written on the map.
@@ -346,6 +407,23 @@ impl CodebaseConfig {
                 return Err(error(format!("autodecals: {subpath:?} is not a subpath")));
             }
         }
+        if let Some(smoothing) = &config.smoothing {
+            let materials = smoothing.materials.iter().flat_map(|rule| {
+                rule.types
+                    .iter()
+                    .chain([&rule.material])
+                    .chain(&rule.reinforced)
+                    .chain(rule.smooth_with.iter().flatten())
+            });
+            if let Some(path) = smoothing
+                .types
+                .iter()
+                .chain(materials)
+                .find(|p| !p.starts_with('/'))
+            {
+                return Err(error(format!("smoothing: {path:?} is not a type path")));
+            }
+        }
         Ok(config)
     }
 
@@ -451,6 +529,39 @@ paths = [\"/obj/pipe\"]
         assert!(CodebaseConfig::parse(&bad, "test").is_err());
         let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
         assert_eq!(aurora.screenshot.blank, ["/turf/template_noop"]);
+    }
+
+    #[test]
+    fn smoothing() {
+        let ok = "version = 1\nname = \"X\"\ndme = \"x.dme\"\n";
+        assert_eq!(CodebaseConfig::parse(ok, "test").unwrap().smoothing, None);
+        let with = format!(
+            "{ok}[smoothing]
+types = [\"/turf/wall\"]
+flags = {{ exact = 2, subtypes = 4, border = 16 }}
+hints = {{ only_turfs = 2, cut_f = 1 }}
+reinf_masks = \"masks.dmi\"
+[[smoothing.materials]]
+types = [\"/turf/wall/r\"]
+material = \"/material/steel\"
+reinforced = \"/material/plasteel\"
+smooth_with = [\"/turf/wall/r\"]
+"
+        );
+        let smoothing = CodebaseConfig::parse(&with, "test")
+            .unwrap()
+            .smoothing
+            .unwrap();
+        assert_eq!(smoothing.flags.subtypes, 4);
+        assert_eq!(smoothing.hints.cut_f, 1);
+        assert_eq!(
+            smoothing.materials[0].reinforced.as_deref(),
+            Some("/material/plasteel")
+        );
+        let bad = with.replace("\"/material/plasteel\"", "\"plasteel\"");
+        assert!(CodebaseConfig::parse(&bad, "test").is_err());
+        let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
+        assert!(aurora.smoothing.is_some());
     }
 
     #[test]
