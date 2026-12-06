@@ -1,12 +1,4 @@
 # Quotes for the loading screen: one per line. Empty lines and lines starting with # are skipped.
 # They are built into the program, so rebuild after editing.
-Measuring twice, mapping once.
-Checking the airlocks. Both of them.
-Hiding the areas so you can find the floor.
-Somewhere, a pipe is not connected.
-The scrubbers are fine. Probably.
-Reticulating cables.
-Have you tried turning the APC off and on again?
-Aligning decals by exactly one pixel.
-Please do not lick the supermatter.
-It was like that when the shuttle docked.
+Imagine if...
+Big things coming.

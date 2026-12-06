@@ -971,8 +971,13 @@ they get.
 - [x] `/turf/template_noop` isn't drawn, so it is black as the background
 
 ### Stage X — Unorganized TODO
-- [ ] special var view for access lists specifically (access datum subtypes only, one in a line, always a list)
+- [ ] smoothing (walls first)
+- [ ] focus to block editing unfocused tiles
+- [ ] scroll wheel on the zlevel up/down arrows
 - [ ] rotating or flipping/mirroring a selection
+- [ ] autocircle tool
+- [ ] flood fill
+- [ ] special var view for access lists specifically (access datum subtypes only, one in a line, always a list)
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
