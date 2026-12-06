@@ -73,6 +73,39 @@ pub struct Smoothing {
     /// type applies.
     #[serde(default)]
     pub materials: Vec<WallMaterial>,
+    /// Map effects that put atoms on their tile at init, such as Aurora's window spawners. With
+    /// smoothing on they are drawn as what they put there, smoothed, and their neighbours smooth
+    /// with that.
+    #[serde(default)]
+    pub spawners: Vec<Spawner>,
+}
+
+/// A map effect drawn as the atoms it spawns.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spawner {
+    /// The spawner types, with subtypes.
+    pub types: Vec<String>,
+    /// The var that must be true for it to be drawn as what it spawns; otherwise it is drawn as
+    /// itself.
+    pub when: String,
+    /// What it spawns.
+    pub parts: Vec<SpawnedPart>,
+}
+
+/// One atom a spawner puts on its tile.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpawnedPart {
+    /// The var holding the atom's type.
+    pub path: String,
+    /// The var that must be true for it to be spawned; it always is without one.
+    #[serde(default)]
+    pub when: Option<String>,
+    /// Vars that hold the colour it gets; the first that is set wins. Without any, it has its
+    /// type's colour.
+    #[serde(default)]
+    pub color: Vec<String>,
 }
 
 /// The bits of `smoothing_flags` that matter here.
@@ -415,10 +448,12 @@ impl CodebaseConfig {
                     .chain(&rule.reinforced)
                     .chain(rule.smooth_with.iter().flatten())
             });
+            let spawners = smoothing.spawners.iter().flat_map(|rule| &rule.types);
             if let Some(path) = smoothing
                 .types
                 .iter()
                 .chain(materials)
+                .chain(spawners)
                 .find(|p| !p.starts_with('/'))
             {
                 return Err(error(format!("smoothing: {path:?} is not a type path")));

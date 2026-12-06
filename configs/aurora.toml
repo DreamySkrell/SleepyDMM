@@ -154,12 +154,20 @@ base = "/obj/effect/floor_decal/corner"
 diagonal = "diagonal"
 full = "full"
 
-# Smoothing (View > Smooth Walls): these types (with subtypes) are drawn as the game smooths them
-# (code/__HELPERS/icon_smoothing.dm). What smooths with what comes from their smoothing_flags,
-# smoothing_hints and canSmoothWith. Types that don't smooth, or whose icon has no corner states
-# ("1-i"...), are drawn as they are.
+# Smoothing (View > Smooth Walls and Windows): these types (with subtypes) are drawn as the game
+# smooths them (code/__HELPERS/icon_smoothing.dm). What smooths with what comes from their
+# smoothing_flags, smoothing_hints and canSmoothWith, and how window corners meet walls from
+# can_blend_with, blend_overlay and attach_overlay. Types that don't smooth, or whose icon has no
+# corner states ("1-i"...), are drawn as they are.
 [smoothing]
-types = ["/turf/simulated/wall", "/turf/unsimulated/wall"]
+types = [
+    "/turf/simulated/wall",
+    "/turf/unsimulated/wall",
+    "/obj/structure/window_frame",
+    "/obj/structure/window/full",
+    "/obj/structure/window/shuttle",
+    "/obj/structure/grille/over",
+]
 # Bits of smoothing_flags and smoothing_hints (code/__DEFINES/icon_smoothing.dm and
 # code/__HELPERS/icon_smoothing.dm).
 flags = { exact = 2, subtypes = 4, border = 16 }
@@ -346,3 +354,15 @@ smooth_with = ["/turf/simulated/wall/concrete", "/obj/structure/fake_wall"]
 types = ["/turf/simulated/wall/marble"]
 material = "/singleton/material/stone/marble"
 smooth_with = ["/turf/simulated/wall/marble", "/obj/structure/fake_wall"]
+
+# Window spawners (code/modules/effects/map_effects/window_spawner.dm) are drawn as the full
+# window, frame and grille they spawn; firedoors aren't drawn. Those of quarter windows
+# (single_window off) are drawn as themselves.
+[[smoothing.spawners]]
+types = ["/obj/effect/map_effect/window_spawner"]
+when = "single_window"
+parts = [
+    { path = "frame_path", when = "spawn_frame", color = ["frame_color", "color"] },
+    { path = "grille_path", when = "spawn_grille" },
+    { path = "window_path" },
+]

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use sleepydmm_env::{AtlasSlot, DrawOrder, Environment, Region, Smoothing, SpriteAtlas};
+use sleepydmm_env::{AtlasSlot, DrawOrder, Environment, Layer, Region, Smoothing, SpriteAtlas};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
 
 use super::smoothing::Smoother;
@@ -30,8 +30,8 @@ pub struct LookCache {
     smoother: Smoother,
     /// Smoothed atoms are drawn smoothed ([`LookCache::look_at`]).
     smooth: bool,
-    /// Looks of smoothed atoms, by prefab and neighbour mask.
-    smoothed: HashMap<(String, u8), Look>,
+    /// Looks of smoothed atoms, by prefab and the frames they are made of.
+    smoothed: HashMap<(String, Vec<Layer>), Look>,
     /// Changes whenever looks on the map may have changed without the map changing.
     generation: u64,
 }
@@ -127,23 +127,29 @@ impl LookCache {
             return self.look(env, prefab);
         }
         let icons = self.sprites.icons();
-        let Some((mask, smoothed)) = self.smoother.smoothed(env, icons, map, coord, prefab) else {
+        let Some(smoothed) = self.smoother.smoothed(env, icons, map, coord, prefab) else {
             return self.look(env, prefab);
         };
-        let key = (prefab.to_string(), mask);
+        let key = (prefab.to_string(), smoothed.layers);
         if let Some(&look) = self.smoothed.get(&key) {
             return look;
         }
         let mut look = self.look(env, prefab);
-        if let Some(slot) = self.sprites.composite(&smoothed.layers) {
+        if let Some(slot) = self.sprites.composite(&key.1) {
             look.slot = Some(slot);
             look.uv = slot.uv(self.page_size);
-            let own_color = matches!(
-                env.instance_var(prefab, "color").constant(),
-                Some(Constant::String(_))
-            );
-            if let (false, Some([r, g, b])) = (own_color, smoothed.material_color) {
-                look.color = [r, g, b, look.color[3]];
+            if let Some(path) = &smoothed.spawner_order {
+                // Its parts' colours are in the sprite.
+                look.order = self.look(env, &Prefab::from_path(path)).order;
+                look.color = [255; 4];
+            } else {
+                let own_color = matches!(
+                    env.instance_var(prefab, "color").constant(),
+                    Some(Constant::String(_))
+                );
+                if let (false, Some([r, g, b])) = (own_color, smoothed.material_color) {
+                    look.color = [r, g, b, look.color[3]];
+                }
             }
         }
         self.smoothed.insert(key, look);

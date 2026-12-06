@@ -37,8 +37,8 @@ pub struct Layer {
     pub icon: String,
     /// Exactly this state, south frame; there is no fallback to the `""` state.
     pub icon_state: String,
-    /// Multiplied into the frame.
-    pub color: [u8; 3],
+    /// Multiplied into the frame, alpha too.
+    pub color: [u8; 4],
 }
 
 /// Icon files plus the atlas their frames are packed into.
@@ -151,7 +151,7 @@ impl SpriteAtlas {
                     let [r, g, b, a] =
                         [bytes[0], bytes[1], bytes[2], bytes[3]].map(|c| c as f32 / 255.0);
                     let out = &mut pixels[(row * width) as usize + column];
-                    *out = over([r * tint[0], g * tint[1], b * tint[2], a], *out);
+                    *out = over([r * tint[0], g * tint[1], b * tint[2], a * tint[3]], *out);
                 }
             }
         }

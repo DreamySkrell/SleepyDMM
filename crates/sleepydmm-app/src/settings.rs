@@ -41,7 +41,7 @@ pub struct Settings {
     /// The latest release's tag, as it last answered.
     pub latest_release: Option<String>,
     pub multi_z: bool,
-    /// Walls are drawn smoothed, as in game.
+    /// Walls and windows are drawn smoothed, as in game.
     pub smooth_walls: bool,
     /// Add picks the dir by the mouse's place in the tile.
     pub aim_dir: bool,

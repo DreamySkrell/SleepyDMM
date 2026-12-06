@@ -1,21 +1,32 @@
-//! Smoothed walls: which neighbours a wall joins, and how it is drawn.
+//! Smoothing: which neighbours walls and windows join, how they are drawn, and window spawners.
 
 use std::path::Path;
 
-use sleepydmm_core::env::{Environment, Layer, SmoothFlags, SmoothHints, Smoothing, WallMaterial};
+use sleepydmm_core::env::{
+    Environment, Layer, SmoothFlags, SmoothHints, Smoothing, SpawnedPart, Spawner, WallMaterial,
+};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
-use sleepydmm_core::view::smoothing::{EAST, NORTH, NORTHEAST, SOUTH, SOUTHWEST, Smoother, WEST};
+use sleepydmm_core::view::smoothing::{
+    EAST, NORTH, NORTHEAST, SOUTH, SOUTHWEST, Smoothed, Smoother, WEST,
+};
 use sleepydmm_core::view::{Look, LookCache};
 
 const CODE: &str = r##"
+/atom
+	var/smoothing_flags = 0
+	var/smoothing_hints = 0
+	var/list/canSmoothWith = null
+	var/list/can_blend_with = null
+	var/blend_overlay = null
+	var/attach_overlay = null
+
 /turf/floor
 
 /turf/wall
 	icon = 'icons/preview.dmi'
 	icon_state = "wall"
-	var/smoothing_flags = 4
-	var/smoothing_hints = 0
-	var/list/canSmoothWith = list(/turf/wall, /obj/door)
+	smoothing_flags = 4
+	canSmoothWith = list(/turf/wall, /obj/door, /obj/frame)
 
 /turf/wall/reinforced
 
@@ -42,7 +53,7 @@ const CODE: &str = r##"
 
 /turf/other
 	icon = 'icons/wall.dmi'
-	var/smoothing_flags = 4
+	smoothing_flags = 4
 
 /atom/movable
 	var/anchored = 0
@@ -52,6 +63,45 @@ const CODE: &str = r##"
 
 /obj/door/loose
 	anchored = 0
+
+/obj/frame
+	icon = 'icons/window.dmi'
+	color = "#404040"
+	layer = 2.7
+	anchored = 1
+	smoothing_flags = 4
+	canSmoothWith = list(/turf/wall, /obj/frame)
+	can_blend_with = list(/turf/wall)
+	blend_overlay = "wall"
+
+/obj/pane
+	icon = 'icons/window.dmi'
+	alpha = 128
+	layer = 2.8
+	anchored = 1
+	smoothing_flags = 4
+	canSmoothWith = list(/turf/wall, /obj/frame)
+	can_blend_with = list(/turf/wall)
+	blend_overlay = "wall"
+	attach_overlay = "attach"
+
+/obj/spawner
+	icon = 'icons/spawner.dmi'
+	layer = 5
+	var/single = 1
+	var/frame_path = /obj/frame
+	var/pane_path = /obj/pane
+	var/spawn_frame = 1
+	var/frame_color = null
+
+/obj/spawner/quarter
+	single = 0
+
+/obj/spawner/red
+	frame_color = "#ff0000"
+
+/obj/spawner/no_frame
+	spawn_frame = 0
 
 /material/steel
 	var/wall_icon = 'icons/wall.dmi'
@@ -122,6 +172,9 @@ fn fixture() -> Fixture {
             [0; 4]
         }
     });
+    write_dmi(&dir.path().join("icons/window.dmi"), &CORNERS, |_, _, _| {
+        [0; 4]
+    });
     write_dmi(
         &dir.path().join("icons/masks.dmi"),
         &["reinf"],
@@ -139,7 +192,9 @@ fn rules() -> Smoothing {
         smooth_with: None,
     };
     Smoothing {
-        types: vec!["/turf/wall".to_owned()],
+        types: ["/turf/wall", "/obj/frame", "/obj/pane"]
+            .map(str::to_owned)
+            .to_vec(),
         flags: SmoothFlags {
             exact: 2,
             subtypes: 4,
@@ -163,7 +218,43 @@ fn rules() -> Smoothing {
                 ..material(&["/turf/wall/painted"], "/material/steel", None)
             },
         ],
+        spawners: vec![Spawner {
+            types: vec!["/obj/spawner".to_owned()],
+            when: "single".to_owned(),
+            parts: vec![
+                SpawnedPart {
+                    path: "frame_path".to_owned(),
+                    when: Some("spawn_frame".to_owned()),
+                    color: vec!["frame_color".to_owned(), "color".to_owned()],
+                },
+                SpawnedPart {
+                    path: "pane_path".to_owned(),
+                    when: None,
+                    color: Vec::new(),
+                },
+            ],
+        }],
     }
+}
+
+const WHITE: [u8; 4] = [255; 4];
+
+fn layer(icon: &str, state: &str, color: [u8; 4]) -> Layer {
+    Layer {
+        icon: icon.to_owned(),
+        icon_state: state.to_owned(),
+        color,
+    }
+}
+
+/// How the atom at (x, y) of `map` is drawn smoothed.
+fn smoothed(fixture: &Fixture, map: &GridMap, x: i32, y: i32) -> Option<Smoothed> {
+    let mut smoother = Smoother::new(Some(rules()));
+    let mut looks = LookCache::new(&fixture.env, 256);
+    let icons = looks.sprites_mut().icons();
+    let coord = Coord3::new(x, y, 1);
+    let prefab = &map.grid().get(coord).unwrap().prefabs[0];
+    smoother.smoothed(&fixture.env, icons, map, coord, prefab)
 }
 
 /// A map of `size` of floors, with these atoms put on top (turfs replace the floor).
@@ -284,23 +375,17 @@ fn reinforcement_is_drawn_under_the_corners() {
     let coord = Coord3::new(2, 2, 1);
     let icons = looks.sprites_mut().icons();
     let prefab = Prefab::from_path("/turf/wall/reinforced");
-    let (mask, smoothed) = smoother
+    let smoothed = smoother
         .smoothed(&fixture.env, icons, &walls, coord, &prefab)
         .unwrap();
-    assert_eq!(mask, 0);
-    let layer = |icon: &str, state: &str, color| Layer {
-        icon: icon.to_owned(),
-        icon_state: state.to_owned(),
-        color,
-    };
     assert_eq!(
         smoothed.layers,
         [
-            layer("icons/masks.dmi", "reinf", [255, 0, 0]),
-            layer("icons/wall.dmi", "1-i", [255; 3]),
-            layer("icons/wall.dmi", "2-i", [255; 3]),
-            layer("icons/wall.dmi", "3-i", [255; 3]),
-            layer("icons/wall.dmi", "4-i", [255; 3]),
+            layer("icons/masks.dmi", "reinf", [255, 0, 0, 255]),
+            layer("icons/wall.dmi", "1-i", WHITE),
+            layer("icons/wall.dmi", "2-i", WHITE),
+            layer("icons/wall.dmi", "3-i", WHITE),
+            layer("icons/wall.dmi", "4-i", WHITE),
         ]
     );
     assert_eq!(smoothed.material_color, Some([128, 128, 128]));
@@ -309,11 +394,11 @@ fn reinforcement_is_drawn_under_the_corners() {
     let mut config = rules();
     config.materials[1].reinforced = Some("/material/steel/multipart".to_owned());
     let mut smoother = Smoother::new(Some(config));
-    let (_, smoothed) = smoother
+    let smoothed = smoother
         .smoothed(&fixture.env, icons, &walls, coord, &prefab)
         .unwrap();
     assert_eq!(smoothed.layers.len(), 8);
-    assert_eq!(smoothed.layers[0], layer("icons/wall.dmi", "1-i", [255; 3]));
+    assert_eq!(smoothed.layers[0], layer("icons/wall.dmi", "1-i", WHITE));
 }
 
 /// The colour of the pixel `(x, y)` of a look's sprite.
@@ -375,4 +460,104 @@ fn looks_are_smoothed_when_on() {
     // Off again: the preview icon.
     looks.set_smooth(false);
     assert_eq!(looks.look_at(env, &walls, at, &wall), preview);
+}
+
+#[test]
+fn windows_blend_into_walls() {
+    let fixture = fixture();
+    // A pane between two walls: it joins them, and its corners and attach overlays meet them.
+    let pane = map(
+        Coord3::new(3, 3, 1),
+        &[
+            (1, 2, "/turf/wall"),
+            (2, 2, "/obj/pane"),
+            (3, 2, "/turf/wall"),
+        ],
+    );
+    assert_eq!(mask(&fixture, &pane, 2, 2), Some(EAST | WEST));
+    let window = |state| layer("icons/window.dmi", state, WHITE);
+    assert_eq!(
+        smoothed(&fixture, &pane, 2, 2).unwrap().layers,
+        [
+            window("4_attach"),
+            window("8_attach"),
+            window("1-w-wall"),
+            window("2-e-wall"),
+            window("3-w-wall"),
+            window("4-e-wall"),
+        ]
+    );
+    // A frame (no attach overlay) between a wall and another frame.
+    let frames = map(
+        Coord3::new(3, 3, 1),
+        &[
+            (1, 2, "/turf/wall"),
+            (2, 2, "/obj/frame"),
+            (3, 2, "/obj/frame"),
+        ],
+    );
+    assert_eq!(
+        smoothed(&fixture, &frames, 2, 2).unwrap().layers,
+        [
+            window("1-w-wall"),
+            window("2-e"),
+            window("3-w-wall"),
+            window("4-e"),
+        ]
+    );
+}
+
+#[test]
+fn spawners_are_drawn_as_what_they_spawn() {
+    let fixture = fixture();
+    let row = |spawner| {
+        map(
+            Coord3::new(4, 3, 1),
+            &[(1, 2, "/turf/wall"), (2, 2, spawner), (3, 2, spawner)],
+        )
+    };
+    let spawners = row("/obj/spawner");
+    // Walls join the frame it spawns.
+    assert_eq!(mask(&fixture, &spawners, 1, 2), Some(EAST));
+    // Its frame under its pane, each smoothed and in its own colour; it is drawn where the pane
+    // is.
+    let frame = |state| layer("icons/window.dmi", state, [64, 64, 64, 255]);
+    let pane = |state| layer("icons/window.dmi", state, [255, 255, 255, 128]);
+    let drawn = smoothed(&fixture, &spawners, 2, 2).unwrap();
+    assert_eq!(
+        drawn.layers,
+        [
+            frame("1-w-wall"),
+            frame("2-e"),
+            frame("3-w-wall"),
+            frame("4-e"),
+            pane("8_attach"),
+            pane("1-w-wall"),
+            pane("2-e"),
+            pane("3-w-wall"),
+            pane("4-e"),
+        ]
+    );
+    assert_eq!(drawn.spawner_order.as_deref(), Some("/obj/pane"));
+    // The spawner's frame colour.
+    let red = smoothed(&fixture, &row("/obj/spawner/red"), 2, 2).unwrap();
+    assert_eq!(red.layers[0].color, [255, 0, 0, 255]);
+    // Without a frame, walls don't join it (they don't join panes).
+    let paned = row("/obj/spawner/no_frame");
+    assert_eq!(mask(&fixture, &paned, 1, 2), Some(0));
+    assert_eq!(smoothed(&fixture, &paned, 2, 2).unwrap().layers.len(), 5);
+    // One that isn't drawn as what it spawns is drawn as itself, and nothing joins it.
+    let quarter = row("/obj/spawner/quarter");
+    assert_eq!(smoothed(&fixture, &quarter, 2, 2), None);
+    assert_eq!(mask(&fixture, &quarter, 1, 2), Some(0));
+
+    // Its look: the pane's draw order, colours in the sprite.
+    let env = &fixture.env;
+    let mut looks = LookCache::new(env, 256);
+    looks.set_smoothing(Some(rules()), true);
+    let spawner = Prefab::from_path("/obj/spawner");
+    let look = looks.look_at(env, &spawners, Coord3::new(2, 2, 1), &spawner);
+    assert_eq!(look.order, looks.type_look(env, "/obj/pane").order);
+    assert_eq!(look.color, WHITE);
+    assert_ne!(look.slot, looks.look(env, &spawner).slot);
 }

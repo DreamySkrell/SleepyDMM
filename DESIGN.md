@@ -538,7 +538,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 
 ### Smoothing
 
-View > Smooth Walls (on by default, saved between runs) draws walls as the game smooths them
+View > Smooth Walls and Windows (on by default, saved between runs) draws walls, window frames,
+full windows and grilles as the game smooths them
 (Aurora's `code/__HELPERS/icon_smoothing.dm`, `cardinal_smooth`). Only cardinal smoothing: the
 diagonal kind is unused on modern maps.
 
@@ -558,13 +559,25 @@ diagonal kind is unused on modern maps.
   overlay under the corners (`reinf_icon` in `reinf_masks`, tinted `icon_colour`, or its own
   corners from `multipart_reinf_icon`). `smooth_with` replaces `canSmoothWith` for walls whose
   `Initialize()` sets it.
-- Looks are cached by prefab and mask (`LookCache::look_at`). Chunk building passes each atom's
+- Windows and frames blend into walls (`handle_blending`): a corner with a turf of
+  `can_blend_with` beside it gets the `blend_overlay` suffix (`-nwall-nwin` and the like where
+  both sides join), and `attach_overlay` adds `{dir}_attach` and `{nn}_attach` states under the
+  corners. Names are built as in game even where the icon lacks the state; missing states are
+  skipped.
+- Window spawners (`[[smoothing.spawners]]`) are drawn as what they spawn when their `when` var is
+  true (`single_window`; quarter-window spawners are drawn as themselves). Each part's path comes
+  from a var (`frame_path`, `grille_path`, `window_path`), only if its own `when` var is true, in
+  the colour of the first of its `color` vars that is set, else its type's, with its type's alpha.
+  The parts are composited into one sprite drawn at the topmost part's draw order, and their
+  neighbours join them as if the parts were on the tile. Firedoors they spawn are not drawn.
+- Looks are cached by prefab and the layers they are made of (`LookCache::look_at`). Chunk building passes each atom's
   tile; an edit marks the chunks of the tiles around it out of date too, and turning smoothing on
   or off changes `LookCache::generation`, which redraws every chunk (`ChunkCache::sync_looks`).
 - Neighbours hidden by visibility filters still count, as in game.
-- On all Aurora maps, 48 wall types are smoothed. The rest don't smooth in game either: no
-  smoothing flags (the hand-drawn `shuttle/unique` walls), or materials without a wall icon (gold,
-  diamond, phoron, cloth), which leave the preview icon.
+- On all Aurora maps, 89 wall, window and spawner types are smoothed. The rest don't smooth in
+  game either: no smoothing flags (the hand-drawn `shuttle/unique` walls and windows), materials
+  without a wall icon (gold, diamond, phoron, cloth), which leave the preview icon, or quarter
+  window spawners.
 
 ### UI layout
 
@@ -1008,6 +1021,11 @@ See [Smoothing](#smoothing).
 #### Stage 14a — walls (done)
 - [x] View > Smooth Walls: walls joined to their neighbours, with their material's icon, colour
   and reinforcement
+
+#### Stage 14b — windows (done)
+- [x] Window frames, full windows and grilles smoothed, blending into walls
+- [x] Window spawners drawn as the frame, grille and window they spawn; walls join them
+- [x] The menu item is View > Smooth Walls and Windows
 
 ### Stage X — Unorganized TODO
 - [ ] focus to block editing unfocused tiles

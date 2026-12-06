@@ -227,10 +227,11 @@ fn check_aurora_cables(env: &Environment, wires: &Autowire) -> eyre::Result<()> 
 /// The icon walls have until their material gives them one.
 const PREVIEW_ICON: &str = "icons/turf/smooth/wall_preview.dmi";
 
-/// Every wall on Aurora's maps whose type smooths is drawn smoothed: its icon (or its material's)
-/// has the corner states. And the reinforced wall gets its overlay.
+/// Every wall and window on Aurora's maps whose type smooths is drawn smoothed: its icon (or its
+/// material's) has the corner states. The reinforced wall gets its overlay, and window spawners are
+/// drawn as what they spawn.
 #[test]
-fn aurora_walls_are_smoothed() -> eyre::Result<()> {
+fn aurora_walls_and_windows_are_smoothed() -> eyre::Result<()> {
     use sleepydmm_core::view::LookCache;
     use sleepydmm_core::view::smoothing::Smoother;
 
@@ -258,14 +259,16 @@ fn aurora_walls_are_smoothed() -> eyre::Result<()> {
                     let coord = Coord3::new(x, y, z);
                     let tile = map.grid().get(coord).unwrap();
                     for prefab in &tile.prefabs {
+                        let spawners = rules.spawners.iter().flat_map(|s| &s.types);
                         if !rules
                             .types
                             .iter()
+                            .chain(spawners)
                             .any(|t| prefab.path.starts_with(t.as_str()))
                         {
                             continue;
                         }
-                        match smoother.mask_of(&env, icons, &map, coord, &prefab.path) {
+                        match smoother.smoothed(&env, icons, &map, coord, prefab) {
                             Some(_) => smoothed.insert(prefab.path.clone()),
                             None => not_smoothed.insert(prefab.path.clone()),
                         };
@@ -275,14 +278,20 @@ fn aurora_walls_are_smoothed() -> eyre::Result<()> {
         }
     }
     eprintln!(
-        "{} wall types smoothed, in {:?}; not smoothed: {not_smoothed:#?}",
+        "{} types smoothed, in {:?}; not smoothed: {not_smoothed:#?}",
         smoothed.len(),
         start.elapsed()
     );
     // Those not smoothed don't smooth in game either: they have no smoothing flags, or keep the
-    // preview icon, which has no corner states, as their material has no icon.
+    // preview icon, which has no corner states, as their material has no icon. Spawners not drawn
+    // as what they spawn make quarter windows.
     for path in &not_smoothed {
         let Some(id) = env.find(path) else { continue };
+        if path.starts_with("/obj/effect/map_effect/window_spawner") {
+            let single = env.type_var(id, "single_window").constant();
+            assert!(!single.is_some_and(Constant::to_bool), "{path}");
+            continue;
+        }
         let value = env.type_var(id, "smoothing_flags").constant();
         let smooths = value.and_then(Constant::to_int).unwrap_or(0) & flags != 0;
         let icon = env.type_var(id, "icon").constant();
@@ -299,6 +308,10 @@ fn aurora_walls_are_smoothed() -> eyre::Result<()> {
         "/turf/simulated/wall/shuttle/dark/cardinal/red",
         "/turf/simulated/wall/shuttle/scc_space_ship/cardinal",
         "/turf/unsimulated/wall/steel",
+        "/obj/structure/window_frame",
+        "/obj/structure/window/full/reinforced",
+        "/obj/effect/map_effect/window_spawner/full/shuttle",
+        "/obj/effect/map_effect/window_spawner/full/reinforced/grille/firedoor",
     ] {
         assert!(smoothed.contains(path), "{path}");
     }
@@ -313,12 +326,29 @@ fn aurora_walls_are_smoothed() -> eyre::Result<()> {
     );
     let prefab = Prefab::from_path("/turf/simulated/wall/r_wall");
     let coord = Coord3::new(1, 1, 1);
-    let (_, look) = smoother
+    let look = smoother
         .smoothed(&env, icons, &map, coord, &prefab)
         .unwrap();
     let states: Vec<&str> = look.layers.iter().map(|l| l.icon_state.as_str()).collect();
     assert_eq!(states, ["reinf_over", "1-i", "2-i", "3-i", "4-i"]);
     assert_eq!(look.layers[1].icon, "icons/turf/smooth/composite_reinf.dmi");
     assert_eq!(look.material_color, Some([0x33, 0x33, 0x33]));
+
+    // A lone window spawner with a grille: a frame, a grille and a window, drawn where the window is.
+    let spawner = Prefab::from_path("/obj/effect/map_effect/window_spawner/full/reinforced/grille");
+    let map = GridMap::new(
+        Coord3::new(1, 1, 1),
+        vec![spawner.clone(), Prefab::from_path("/area")],
+    );
+    let look = smoother
+        .smoothed(&env, icons, &map, coord, &spawner)
+        .unwrap();
+    let mut icons: Vec<&str> = look.layers.iter().map(|l| l.icon.as_str()).collect();
+    icons.dedup();
+    assert_eq!(icons.len(), 3, "{icons:?}");
+    assert_eq!(
+        look.spawner_order.as_deref(),
+        Some("/obj/structure/window/full/reinforced")
+    );
     Ok(())
 }

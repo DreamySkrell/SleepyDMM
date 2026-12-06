@@ -23,7 +23,7 @@ pub use check::{CheckReport, check_prefabs};
 pub use config::{
     AutoDecals, Autopipe, Autowire, CONFIG_VERSION, CodebaseConfig, DeviceRule, DocComments,
     FilterPreset, PortRule, PortShape, Route, SelectRoom, SmoothFlags, SmoothHints, Smoothing,
-    TurfCost, WallMaterial, WireRoute,
+    SpawnedPart, Spawner, TurfCost, WallMaterial, WireRoute,
 };
 pub use environment::{EnvStats, Environment, TypeId, VarValue, is_subpath};
 pub use icons::{IconCache, IconId, Sprite, SpriteError, select_frame};
