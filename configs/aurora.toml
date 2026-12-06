@@ -412,3 +412,18 @@ sets = { stripe_color = ["color"] }
 [[door_paint.markers]]
 types = ["/obj/effect/map_effect/marker/door_paint/frame"]
 sets = { door_frame_color = ["color"] }
+
+# Offsets set by dir in Initialize() (set_pixel_offsets, code/modules/power/lights/fixtures.dm),
+# replacing those on the map. DEFAULT_WALL_OFFSET is 22. Only a dir of exactly north gets the
+# north offset; diagonals get the south one.
+[[pixel_offsets]]
+types = ["/obj/structure/machinery/light"]
+offsets = { north = [0, 22], south = [0, -2], east = [12, 0], west = [-12, 0], northeast = [0, -2], northwest = [0, -2], southeast = [0, -2], southwest = [0, -2] }
+
+[[pixel_offsets]]
+types = ["/obj/structure/machinery/light/small"]
+offsets = { north = [0, 22], south = [0, -22], east = [12, 0], west = [-12, 0], northeast = [0, -22], northwest = [0, -22], southeast = [0, -22], southwest = [0, -22] }
+
+# Floor lights keep their own.
+[[pixel_offsets]]
+types = ["/obj/structure/machinery/light/floor", "/obj/structure/machinery/light/small/floor"]

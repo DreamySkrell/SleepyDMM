@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use sleepydmm_core::env::{
-    DoorLayer, DoorPaint, Environment, Layer, PaintMarker, SmoothFlags, SmoothHints, Smoothing,
-    SpawnedPart, Spawner, Tables, WallMaterial,
+    DoorLayer, DoorPaint, Environment, Layer, PaintMarker, PixelOffsets, SmoothFlags, SmoothHints,
+    Smoothing, SpawnedPart, Spawner, Tables, WallMaterial,
 };
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::view::door_paint::Painter;
@@ -170,6 +170,14 @@ const CODE: &str = r##"
 
 /obj/marker/fill/red
 	color = "#ff0000"
+
+/obj/light
+	icon = 'icons/window.dmi'
+	pixel_x = 5
+
+/obj/light/small
+
+/obj/light/floor
 
 /material
 	var/name
@@ -1003,4 +1011,47 @@ fn painted_door_looks_face_their_dir() {
     assert_eq!(pixel(&looks, &look, 20, 4), [255, 0, 0, 255]);
     looks.set_smooth(false);
     assert_eq!(looks.look_at(env, &map, at, &door), looks.look(env, &door));
+}
+
+#[test]
+fn lights_are_offset_by_their_dir() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let rule = |types: &str, offsets: &[(&str, [i32; 2])]| PixelOffsets {
+        types: vec![types.to_owned()],
+        offsets: offsets
+            .iter()
+            .map(|&(dir, offset)| (dir.to_owned(), offset))
+            .collect(),
+    };
+    let mut looks = LookCache::new(env, 256);
+    looks.set_smoothing(Some(rules()), true);
+    looks.set_pixel_offsets(vec![
+        rule("/obj/light", &[("north", [0, 22]), ("east", [12, 0])]),
+        rule("/obj/light/small", &[("north", [0, 20])]),
+        rule("/obj/light/floor", &[]),
+    ]);
+    let light = |path: &str, dir: f32| {
+        let mut prefab = Prefab::from_path(path);
+        prefab.vars.insert("dir".to_owned(), Constant::Float(dir));
+        prefab
+    };
+    let map = tiles(Coord3::new(1, 1, 1), &[]);
+    let at = Coord3::new(1, 1, 1);
+    let mut offset = |prefab: &Prefab| looks.look_at(env, &map, at, prefab).offset;
+    // By dir, replacing its own; the longest type path wins.
+    assert_eq!(offset(&light("/obj/light", 1.0)), [0, 22]);
+    assert_eq!(offset(&light("/obj/light", 4.0)), [12, 0]);
+    assert_eq!(offset(&light("/obj/light/small", 1.0)), [0, 20]);
+    // A dir the rule doesn't name, or a rule without offsets: its own.
+    assert_eq!(offset(&light("/obj/light", 8.0)), [5, 0]);
+    assert_eq!(offset(&light("/obj/light/floor", 1.0)), [5, 0]);
+    // Only with smoothing on.
+    looks.set_smooth(false);
+    assert_eq!(
+        looks
+            .look_at(env, &map, at, &light("/obj/light", 1.0))
+            .offset,
+        [5, 0]
+    );
 }

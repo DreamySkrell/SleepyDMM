@@ -195,8 +195,8 @@ loaded `.dme`'s file name (case ignored) is used; a file can also be loaded expl
 changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
 `version` other than the one the build reads. A config has `version`, `name`, `dme`, the
 `[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]`,
-`[autowire]`, `[autodecals]`, `[smoothing]` and `[door_paint]`; more sections are added with the
-features that use them.
+`[autowire]`, `[autodecals]`, `[smoothing]`, `[door_paint]` and `[[pixel_offsets]]`; more
+sections are added with the features that use them.
 
 ### Operations and undo
 
@@ -541,7 +541,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 
 View > Draw as in Game (on by default, saved between runs) draws walls, window frames, full
 windows and grilles as the game smooths them (Aurora's `code/__HELPERS/icon_smoothing.dm`,
-`cardinal_smooth`), tables joined as the game joins them, and airlocks in their paint colours.
+`cardinal_smooth`), tables joined as the game joins them, airlocks in their paint colours, and
+lights at the offsets the game gives them.
 Only cardinal smoothing: the diagonal kind is unused on modern maps.
 
 - What smooths is read from the code: a type of the config's `[smoothing] types` (with subtypes)
@@ -587,6 +588,11 @@ Only cardinal smoothing: the diagonal kind is unused on modern maps.
   `unless` vars aren't; `"none"` counts as unset. Paint markers on the tile (`door_paint`) set
   those vars first, the most specific rule deciding each. All airlocks are drawn this way, since
   maps also set the colour vars directly; one whose icon lacks the state is drawn as it is.
+- Some types get their pixel offsets from their `dir` in `Initialize()` (Aurora's
+  `set_pixel_offsets()`), whatever the map says: `[[pixel_offsets]]` gives them by dir name, the
+  rule of the longest type path applying, and a dir it doesn't name (or a rule without offsets,
+  as for floor lights) keeps the atom's own. Aurora's config has lights; other wall-mounted
+  machines (APCs, alarms, cameras...) set theirs the same way and can be added there.
 - Looks are cached by prefab and the layers they are made of (`LookCache::look_at`). Chunk
   building passes each atom's tile; an edit marks the chunks of the tiles within two of it out of
   date too (a quarter-window spawner's windows depend on its own neighbours), and turning
@@ -1053,6 +1059,7 @@ See [Smoothing](#smoothing).
 - [x] Tables joined to the tables around them, from their material, reinforcement and carpet;
   windows keep them apart
 - [x] Airlocks drawn in their paint colours, with `door_paint` markers on their tile applied
+- [x] Lights at the pixel offsets `set_pixel_offsets()` gives them by dir (`[[pixel_offsets]]`)
 - [x] The menu item is View > Draw as in Game
 
 ### Stage X — Unorganized TODO

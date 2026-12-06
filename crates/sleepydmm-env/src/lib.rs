@@ -21,10 +21,10 @@ use std::path::PathBuf;
 pub use atlas::{Atlas, AtlasSlot, Page, Region};
 pub use check::{CheckReport, check_prefabs};
 pub use config::{
-    AutoDecals, Autopipe, Autowire, CONFIG_VERSION, CodebaseConfig, DeviceRule, DocComments,
-    DoorLayer, DoorPaint, FilterPreset, PaintMarker, PortRule, PortShape, Route, SelectRoom,
-    SmoothFlags, SmoothHints, Smoothing, SpawnedPart, Spawner, Tables, TurfCost, WallMaterial,
-    WireRoute,
+    AutoDecals, Autopipe, Autowire, CONFIG_VERSION, CodebaseConfig, DIR_NAMES, DeviceRule,
+    DocComments, DoorLayer, DoorPaint, FilterPreset, PaintMarker, PixelOffsets, PortRule,
+    PortShape, Route, SelectRoom, SmoothFlags, SmoothHints, Smoothing, SpawnedPart, Spawner,
+    Tables, TurfCost, WallMaterial, WireRoute,
 };
 pub use environment::{EnvStats, Environment, TypeId, VarValue, is_subpath};
 pub use icons::{IconCache, IconId, Sprite, SpriteError, select_frame};

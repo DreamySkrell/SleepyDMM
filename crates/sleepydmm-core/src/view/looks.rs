@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use sleepydmm_env::{
-    AtlasSlot, DoorPaint, DrawOrder, Environment, Layer, Region, Smoothing, SpriteAtlas,
+    AtlasSlot, DIR_NAMES, DoorPaint, DrawOrder, Environment, Layer, PixelOffsets, Region,
+    Smoothing, SpriteAtlas, is_subpath,
 };
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab};
 
@@ -32,6 +33,9 @@ pub struct LookCache {
     looks: HashMap<String, Look>,
     smoother: Smoother,
     painter: Painter,
+    pixel_offsets: Vec<PixelOffsets>,
+    /// Which `pixel_offsets` rule a type (by path) falls under.
+    offset_rule: HashMap<String, Option<usize>>,
     /// Atoms are drawn as in game: smoothed and painted ([`LookCache::look_at`]).
     smooth: bool,
     /// Looks of smoothed and painted atoms, by prefab and the frames they are made of.
@@ -50,6 +54,8 @@ impl LookCache {
             looks: HashMap::new(),
             smoother: Smoother::default(),
             painter: Painter::default(),
+            pixel_offsets: Vec::new(),
+            offset_rule: HashMap::new(),
             smooth: false,
             smoothed: HashMap::new(),
             generation: 0,
@@ -70,6 +76,14 @@ impl LookCache {
     pub fn set_door_paint(&mut self, rules: Option<DoorPaint>) {
         self.painter = Painter::new(rules);
         self.smoothed.clear();
+        self.generation += 1;
+    }
+
+    /// Offsets atoms by their dir as the codebase config's `pixel_offsets` says, when smoothing
+    /// is on.
+    pub fn set_pixel_offsets(&mut self, rules: Vec<PixelOffsets>) {
+        self.pixel_offsets = rules;
+        self.offset_rule.clear();
         self.generation += 1;
     }
 
@@ -128,7 +142,8 @@ impl LookCache {
     }
 
     /// How a prefab on `coord` of `map` looks: if smoothing is on, smoothed with its neighbours
-    /// if it smooths, or painted if it is a door; otherwise as [`look`](Self::look).
+    /// if it smooths, or painted if it is a door, and offset by its dir if the config says so;
+    /// otherwise as [`look`](Self::look).
     pub fn look_at(
         &mut self,
         env: &Environment,
@@ -139,6 +154,48 @@ impl LookCache {
         if !self.smooth {
             return self.look(env, prefab);
         }
+        let mut look = self.drawn_at(env, map, coord, prefab);
+        if let Some(offset) = self.pixel_offset(env, prefab) {
+            look.offset = offset;
+        }
+        look
+    }
+
+    /// The offset `pixel_offsets` gives an atom by its dir, if any.
+    fn pixel_offset(&mut self, env: &Environment, prefab: &Prefab) -> Option<[i32; 2]> {
+        if self.pixel_offsets.is_empty() {
+            return None;
+        }
+        let rule = match self.offset_rule.get(&prefab.path) {
+            Some(&rule) => rule,
+            None => {
+                let rule = self
+                    .pixel_offsets
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, rule)| {
+                        let base = rule.types.iter().filter(|b| is_subpath(&prefab.path, b));
+                        Some((base.map(String::len).max()?, index))
+                    })
+                    .max_by_key(|&(length, _)| length)
+                    .map(|(_, index)| index);
+                self.offset_rule.insert(prefab.path.clone(), rule);
+                rule
+            }
+        }?;
+        let dir = env.render_vars(prefab).dir;
+        let (name, _) = DIR_NAMES.iter().find(|&&(_, d)| d == dir)?;
+        self.pixel_offsets[rule].offsets.get(*name).copied()
+    }
+
+    /// [`look_at`](Self::look_at) but for the offset.
+    fn drawn_at(
+        &mut self,
+        env: &Environment,
+        map: &GridMap,
+        coord: Coord3,
+        prefab: &Prefab,
+    ) -> Look {
         let icons = self.sprites.icons();
         let smoothed = match self.smoother.smoothed(env, icons, map, coord, prefab) {
             Some(smoothed) => smoothed,

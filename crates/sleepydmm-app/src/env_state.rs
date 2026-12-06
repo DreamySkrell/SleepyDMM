@@ -33,6 +33,11 @@ impl EnvState {
         let smoothing = config.as_ref().and_then(|config| config.smoothing.clone());
         looks.set_smoothing(smoothing, smooth);
         looks.set_door_paint(config.as_ref().and_then(|config| config.door_paint.clone()));
+        looks.set_pixel_offsets(
+            config
+                .as_ref()
+                .map_or_else(Vec::new, |config| config.pixel_offsets.clone()),
+        );
         let defaults = TileDefaults::from_env(&env);
         EnvState {
             env,

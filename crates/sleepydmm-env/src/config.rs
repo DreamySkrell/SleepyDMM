@@ -58,7 +58,35 @@ pub struct CodebaseConfig {
     /// it, they are drawn as they are.
     #[serde(default)]
     pub door_paint: Option<DoorPaint>,
+    /// Pixel offsets types get by their `dir` in `Initialize()`, as Aurora's
+    /// `set_pixel_offsets()` sets them; drawn with smoothing on.
+    #[serde(default)]
+    pub pixel_offsets: Vec<PixelOffsets>,
 }
+
+/// The pixel offsets of some types (with subtypes) by their `dir`; they replace the atom's own
+/// `pixel_x` and `pixel_y`. Where several rules cover a type, the one of the longest type path
+/// applies; a dir it doesn't name keeps the atom's own offsets.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PixelOffsets {
+    pub types: Vec<String>,
+    /// Dir name (`north`, `southeast`...) to `[pixel_x, pixel_y]`.
+    #[serde(default)]
+    pub offsets: BTreeMap<String, [i32; 2]>,
+}
+
+/// BYOND's dirs by name, as `[[pixel_offsets]]` names them.
+pub const DIR_NAMES: [(&str, i32); 8] = [
+    ("north", 1),
+    ("south", 2),
+    ("east", 4),
+    ("west", 8),
+    ("northeast", 5),
+    ("northwest", 9),
+    ("southeast", 6),
+    ("southwest", 10),
+];
 
 /// Smoothing: an atom is drawn as four corners, each picked by which of its neighbours it smooths
 /// with, as the game's `cardinal_smooth` does. What smooths with what is read from the code
@@ -553,6 +581,18 @@ impl CodebaseConfig {
                 .find(|p| !p.starts_with('/'))
             {
                 return Err(error(format!("smoothing: {path:?} is not a type path")));
+            }
+        }
+        for rule in &config.pixel_offsets {
+            if let Some(path) = rule.types.iter().find(|p| !p.starts_with('/')) {
+                return Err(error(format!("pixel_offsets: {path:?} is not a type path")));
+            }
+            if let Some(dir) = rule
+                .offsets
+                .keys()
+                .find(|dir| !DIR_NAMES.iter().any(|(name, _)| name == dir))
+            {
+                return Err(error(format!("pixel_offsets: {dir:?} is not a dir")));
             }
         }
         if let Some(paint) = &config.door_paint {

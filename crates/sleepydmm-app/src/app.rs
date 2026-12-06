@@ -1517,7 +1517,7 @@ impl SleepyApp {
                 }
                 if ui
                     .add(check_item("Draw as in Game", self.settings.smooth_walls))
-                    .on_hover_text("Draw walls, windows and tables joined to their neighbours, window spawners as the windows they make, and airlocks in their paint colours, as in game")
+                    .on_hover_text("Draw walls, windows and tables joined to their neighbours, window spawners as the windows they make, airlocks in their paint colours, and lights on their walls, as in game")
                     .clicked()
                 {
                     self.settings.smooth_walls = !self.settings.smooth_walls;
