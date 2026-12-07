@@ -1,7 +1,8 @@
 //! The environment panel: the atom type tree.
 //!
 //! It shows `/area`, `/turf`, `/obj` and `/mob`, each type with its icon. Typing in the filter box
-//! turns it into a flat list of paths containing the text. In visibility mode each type has a
+//! prunes the tree to the types whose path contains the text, and their ancestors, all expanded
+//! (but collapsible); the matching types are drawn bright. In visibility mode each type has a
 //! checkbox that hides it (and its subtypes) on the map; a partly checked box means some subtype
 //! is hidden. Right click on a type: find it (or its subtypes too) on the map, replace it as a
 //! base type, copy its path, or open its definition in VS Code. Abstract types are greyed out:
@@ -10,6 +11,7 @@
 //! The tree is flattened into rows and drawn with `show_rows`, so only rows on screen are laid out.
 
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::path::PathBuf;
 
 use eframe::egui::{self, TextEdit};
@@ -48,14 +50,34 @@ pub struct EnvTree {
     /// Checkbox mode: toggle visibility instead of showing icons.
     pub visibility_mode: bool,
     expanded: HashSet<TypeId>,
-    /// Rows of the tree as expanded now: type and depth. `None` when it must be rebuilt.
-    rows: Option<Vec<(TypeId, usize)>>,
-    /// Every type under the roots, in tree order, for filtering.
-    all: Option<Vec<TypeId>>,
-    /// The filter text the `filtered` rows are for.
-    filtered: Option<(String, Vec<TypeId>)>,
+    /// Rows of the tree as expanded now. `None` when it must be rebuilt.
+    rows: Option<Vec<Row<TypeId>>>,
+    /// The pruned tree for the filter text, when there is one.
+    filtered: Option<Filtered>,
     /// A type to scroll to on the next frame.
     scroll_to: Option<TypeId>,
+}
+
+/// The tree pruned to a filter's matches.
+struct Filtered {
+    /// The filter text this is for.
+    text: String,
+    matches: HashSet<TypeId>,
+    /// The matches and their ancestors.
+    shown: HashSet<TypeId>,
+    /// Types collapsed by hand; the pruned tree starts fully expanded.
+    collapsed: HashSet<TypeId>,
+    /// `None` when it must be rebuilt.
+    rows: Option<Vec<Row<TypeId>>>,
+}
+
+/// A row of the flattened tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Row<T> {
+    id: T,
+    depth: usize,
+    /// `None` if the type has no subtypes to show, else whether they are shown.
+    open: Option<bool>,
 }
 
 impl EnvTree {
@@ -105,8 +127,13 @@ impl EnvTree {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("⊟").on_hover_text("Collapse all").clicked() {
-                    self.expanded.clear();
-                    self.rows = None;
+                    if self.filter.trim().is_empty() {
+                        self.expanded.clear();
+                        self.rows = None;
+                    } else if let Some(filtered) = &mut self.filtered {
+                        filtered.collapsed = filtered.shown.clone();
+                        filtered.rows = None;
+                    }
                 }
                 ui.toggle_value(&mut self.visibility_mode, "👁")
                     .on_hover_text("Visibility: check types to show on the map (F)");
@@ -121,68 +148,77 @@ impl EnvTree {
 
         let filter = self.filter.trim().to_owned();
         let row_height = ui.spacing().interact_size.y.max(ICON * scale + 2.0);
-        if filter.is_empty() {
+        let roots: Vec<TypeId> = ROOTS.iter().filter_map(|root| env.env.find(root)).collect();
+        let children = |id| env.env.children(id);
+        let (rows, matches) = if filter.is_empty() {
             let rows = self.rows.get_or_insert_with(|| {
-                let mut rows = Vec::new();
-                for root in ROOTS {
-                    if let Some(id) = env.env.find(root) {
-                        flatten(env, &self.expanded, id, 0, &mut rows);
-                    }
-                }
-                rows
+                flatten(&roots, &children, &|id| self.expanded.contains(&id), None)
             });
-            let rows = rows.clone();
-            let mut scroll = egui::ScrollArea::both().auto_shrink(false);
-            if let Some(target) = self.scroll_to.take()
-                && let Some(index) = rows.iter().position(|&(id, _)| id == target)
-            {
-                let spaced = row_height + ui.spacing().item_spacing.y;
-                let offset = index as f32 * spaced - ui.available_height() / 2.0;
-                scroll = scroll.vertical_scroll_offset(offset.max(0.0));
-            }
-            scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
-                for &(id, depth) in &rows[range] {
-                    self.row(ui, env, visibility, selected, scale, id, depth, false);
-                }
-            });
+            (rows.clone(), None)
         } else {
             if self
                 .filtered
                 .as_ref()
-                .is_none_or(|(text, _)| *text != filter)
+                .is_none_or(|filtered| filtered.text != filter)
             {
-                let all = self.all.get_or_insert_with(|| {
-                    let mut all = Vec::new();
-                    for root in ROOTS {
-                        if let Some(id) = env.env.find(root) {
-                            descendants(env, id, &mut all);
-                        }
-                    }
-                    all
-                });
-                let matches = all
+                let mut filtered = Filtered {
+                    text: filter.clone(),
+                    matches: HashSet::new(),
+                    shown: HashSet::new(),
+                    collapsed: HashSet::new(),
+                    rows: None,
+                };
+                let is_match = |id| env.env.path(id).contains(filter.as_str());
+                prune(&roots, &children, &is_match, &mut filtered.shown);
+                filtered.matches = filtered
+                    .shown
                     .iter()
                     .copied()
-                    .filter(|&id| env.env.path(id).contains(filter.as_str()))
+                    .filter(|&id| is_match(id))
                     .collect();
-                self.filtered = Some((filter, matches));
+                self.filtered = Some(filtered);
             }
-            let rows = self
-                .filtered
-                .as_ref()
-                .map(|(_, rows)| rows.clone())
-                .unwrap_or_default();
-            ui.weak(format!("{} types", rows.len()));
-            egui::ScrollArea::both().auto_shrink(false).show_rows(
-                ui,
-                row_height,
-                rows.len(),
-                |ui, range| {
-                    for &id in &rows[range] {
-                        self.row(ui, env, visibility, selected, scale, id, 0, true);
+            let filtered = self.filtered.as_mut().expect("just set");
+            let rows = filtered.rows.get_or_insert_with(|| {
+                flatten(
+                    &roots,
+                    &children,
+                    &|id| !filtered.collapsed.contains(&id),
+                    Some(&filtered.shown),
+                )
+            });
+            let rows = rows.clone();
+            ui.weak(format!("{} types", filtered.matches.len()));
+            (rows, Some(filtered.matches.clone()))
+        };
+
+        let mut scroll = egui::ScrollArea::both().auto_shrink(false);
+        if let Some(target) = self.scroll_to.take()
+            && let Some(index) = rows.iter().position(|row| row.id == target)
+        {
+            let spaced = row_height + ui.spacing().item_spacing.y;
+            let offset = index as f32 * spaced - ui.available_height() / 2.0;
+            scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+        }
+        let mut toggled = None;
+        scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                let strong = matches.as_ref().is_some_and(|m| m.contains(&row.id));
+                if self.row(ui, env, visibility, selected, scale, *row, strong) {
+                    toggled = Some(row.id);
+                }
+            }
+        });
+        if let Some(id) = toggled {
+            match &mut self.filtered {
+                Some(filtered) if matches.is_some() => {
+                    if !filtered.collapsed.remove(&id) {
+                        filtered.collapsed.insert(id);
                     }
-                },
-            );
+                    filtered.rows = None;
+                }
+                _ => self.toggle(id),
+            }
         }
     }
 
@@ -194,10 +230,11 @@ impl EnvTree {
         visibility: &mut Visibility,
         selected: &mut Option<String>,
         scale: f32,
-        id: TypeId,
-        depth: usize,
-        full_path: bool,
-    ) {
+        row: Row<TypeId>,
+        strong: bool,
+    ) -> bool {
+        let Row { id, depth, open } = row;
+        let mut toggle = false;
         let path = env.env.path(id).to_owned();
         let icon = ICON * scale;
         let is_abstract = env.env.is_abstract(&path);
@@ -226,26 +263,21 @@ impl EnvTree {
                 }
             }
             let has_children = !env.env.children(id).is_empty();
-            if !full_path {
-                let arrow_size = egui::vec2(ARROW * scale, ui.spacing().interact_size.y);
-                if has_children {
-                    let open = self.expanded.contains(&id);
-                    let arrow = if open { "⏷" } else { "⏵" };
-                    let button = egui::Button::new(arrow).frame(false).small();
-                    if ui.add_sized(arrow_size, button).clicked() {
-                        self.toggle(id);
-                    }
-                } else {
-                    ui.add_space(arrow_size.x);
+            let arrow_size = egui::vec2(ARROW * scale, ui.spacing().interact_size.y);
+            if let Some(open) = open {
+                let arrow = if open { "⏷" } else { "⏵" };
+                let button = egui::Button::new(arrow).frame(false).small();
+                if ui.add_sized(arrow_size, button).clicked() {
+                    toggle = true;
                 }
-            }
-            let text = if full_path {
-                path.clone()
             } else {
-                env.env.name(id).to_owned()
-            };
+                ui.add_space(arrow_size.x);
+            }
             let is_selected = selected.as_deref() == Some(path.as_str());
-            let mut text = egui::RichText::new(text);
+            let mut text = egui::RichText::new(env.env.name(id));
+            if strong {
+                text = text.strong();
+            }
             if is_abstract {
                 text = text.weak();
             }
@@ -256,8 +288,8 @@ impl EnvTree {
             if label.clicked() {
                 *selected = Some(path.clone());
             }
-            if label.double_clicked() && has_children && !full_path {
-                self.toggle(id);
+            if label.double_clicked() && open.is_some() {
+                toggle = true;
             }
             label.context_menu(|ui| {
                 ui.label(egui::RichText::new(&path).monospace().weak());
@@ -294,6 +326,7 @@ impl EnvTree {
                 }
             });
         });
+        toggle
     }
 
     fn toggle(&mut self, id: TypeId) {
@@ -320,24 +353,126 @@ pub fn definition_button(ui: &mut egui::Ui, env: &EnvState, path: &str) -> Optio
     button.clicked().then_some((file, line))
 }
 
-fn flatten(
-    env: &EnvState,
-    expanded: &HashSet<TypeId>,
-    id: TypeId,
-    depth: usize,
-    rows: &mut Vec<(TypeId, usize)>,
-) {
-    rows.push((id, depth));
-    if expanded.contains(&id) {
-        for &child in env.env.children(id) {
-            flatten(env, expanded, child, depth + 1, rows);
+/// Flattens the tree under `roots` into rows, descending into a type when `open` says so. With
+/// `shown`, only those types are included.
+fn flatten<'a, T: Copy + Eq + Hash + 'a>(
+    roots: &[T],
+    children: &impl Fn(T) -> &'a [T],
+    open: &impl Fn(T) -> bool,
+    shown: Option<&HashSet<T>>,
+) -> Vec<Row<T>> {
+    fn walk<'a, T: Copy + Eq + Hash + 'a>(
+        id: T,
+        depth: usize,
+        children: &impl Fn(T) -> &'a [T],
+        open: &impl Fn(T) -> bool,
+        shown: Option<&HashSet<T>>,
+        rows: &mut Vec<Row<T>>,
+    ) {
+        let is_shown = |id: &&T| shown.is_none_or(|shown| shown.contains(*id));
+        let has_children = children(id).iter().any(|c| is_shown(&c));
+        let is_open = has_children && open(id);
+        rows.push(Row {
+            id,
+            depth,
+            open: has_children.then_some(is_open),
+        });
+        if is_open {
+            for child in children(id).iter().filter(is_shown) {
+                walk(*child, depth + 1, children, open, shown, rows);
+            }
         }
+    }
+    let mut rows = Vec::new();
+    for &root in roots {
+        if shown.is_none_or(|shown| shown.contains(&root)) {
+            walk(root, 0, children, open, shown, &mut rows);
+        }
+    }
+    rows
+}
+
+/// Adds to `shown` every type under `roots` that matches, and its ancestors.
+fn prune<'a, T: Copy + Eq + Hash + 'a>(
+    roots: &[T],
+    children: &impl Fn(T) -> &'a [T],
+    is_match: &impl Fn(T) -> bool,
+    shown: &mut HashSet<T>,
+) {
+    fn walk<'a, T: Copy + Eq + Hash + 'a>(
+        id: T,
+        children: &impl Fn(T) -> &'a [T],
+        is_match: &impl Fn(T) -> bool,
+        shown: &mut HashSet<T>,
+    ) -> bool {
+        let mut any = is_match(id);
+        for &child in children(id) {
+            any |= walk(child, children, is_match, shown);
+        }
+        if any {
+            shown.insert(id);
+        }
+        any
+    }
+    for &root in roots {
+        walk(root, children, is_match, shown);
     }
 }
 
-fn descendants(env: &EnvState, id: TypeId, out: &mut Vec<TypeId>) {
-    out.push(id);
-    for &child in env.env.children(id) {
-        descendants(env, child, out);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 0 has children 1 and 2; 1 has 3 and 4; 2 has 5.
+    const TREE: [&[u32]; 6] = [&[1, 2], &[3, 4], &[5], &[], &[], &[]];
+
+    fn children(id: u32) -> &'static [u32] {
+        TREE[id as usize]
+    }
+
+    #[test]
+    fn prune_keeps_matches_and_ancestors() {
+        let mut shown = HashSet::new();
+        prune(&[0], &children, &|id| id == 4, &mut shown);
+        assert_eq!(shown, HashSet::from([0, 1, 4]));
+    }
+
+    #[test]
+    fn prune_without_matches_is_empty() {
+        let mut shown = HashSet::new();
+        prune(&[0], &children, &|_| false, &mut shown);
+        assert!(shown.is_empty());
+    }
+
+    #[test]
+    fn flatten_pruned_tree() {
+        let shown = HashSet::from([0, 1, 4, 2, 5]);
+        let rows = flatten(&[0], &children, &|_| true, Some(&shown));
+        let ids: Vec<_> = rows.iter().map(|r| (r.id, r.depth, r.open)).collect();
+        assert_eq!(
+            ids,
+            [
+                (0, 0, Some(true)),
+                (1, 1, Some(true)),
+                (4, 2, None),
+                (2, 1, Some(true)),
+                (5, 2, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn flatten_collapsed() {
+        let shown = HashSet::from([0, 1, 4]);
+        let rows = flatten(&[0], &children, &|id| id != 1, Some(&shown));
+        let ids: Vec<_> = rows.iter().map(|r| (r.id, r.open)).collect();
+        assert_eq!(ids, [(0, Some(true)), (1, Some(false))]);
+    }
+
+    #[test]
+    fn flatten_unfiltered() {
+        let rows = flatten(&[0], &children, &|id| id == 0, None);
+        let ids: Vec<_> = rows.iter().map(|r| (r.id, r.open)).collect();
+        assert_eq!(ids, [(0, Some(true)), (1, Some(false)), (2, Some(false))]);
     }
 }
