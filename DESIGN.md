@@ -638,7 +638,8 @@ Only cardinal smoothing: the diagonal kind is unused on modern maps.
   untouched; `Visibility::show_only`), Show All (all but areas: `Visibility::show_all_except`) and Show All
   (incl. Areas). Areas start hidden: they are usually placed last, and most mapping is objects,
   then turfs and mobs. The View menu has the same two Show Alls.
-- **Top right:** prefabs (variants of the selected type) and search. Prefabs are listed by where
+- **Top right:** prefabs (variants of the selected type), search, and the tile inspector (Tile:
+  the tile last chosen with Inspect in the tile menu). Prefabs are listed by where
   they are used: the plain type, then those on the current map (most used first),
   a line, then those only on other open maps or on none.
 - **Bottom right:** variables of the selected instance or prefab. Its toggles (modified only,
@@ -1067,12 +1068,13 @@ See [Smoothing](#smoothing).
 ### Stage 15 — small things
 - [x] Focus blocks editing, always: while a focus is on, the tools, paste, delete and Move change
   only tiles in focus; whatever would land outside it is dropped (6b left it view-only)
-- [ ] Tile inspector: a tab beside Prefabs and Search, a better tile menu for one tile, chosen
+- [x] Tile inspector: a tab beside Prefabs and Search, a better tile menu for one tile, chosen
   with Inspect in the tile menu and kept until another is inspected. Every atom of the tile
   (hidden ones greyed out), ordered as in the tile menu (objs and mobs topmost first, then turf
   and area), with its icon, type and the vars set on it, editable as in the variables panel; ▲▼
   to reorder objs and mobs (as 9c). Clicking an atom selects it for the variables panel, where
-  other vars can be set
+  other vars can be set, and the dir, colour and pixel inputs are (`tile_inspector.rs`,
+  `inspect::instance_vars`)
 - [x] Scroll wheel over the z-level ⏶⏷ arrows changes the z-level
 - [x] F with the mouse over the types tree toggles its visibility mode (the 👁 button): F, hide a
   type or two, F again

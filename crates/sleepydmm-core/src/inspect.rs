@@ -45,28 +45,41 @@ pub fn prefab_vars(env: &Environment, prefab: &Prefab) -> Vec<VarRow> {
             names.push(name);
         }
     }
+    names
+        .into_iter()
+        .filter(|name| !BUILT_IN_VARS.contains(name) || prefab.vars.contains_key(*name))
+        .map(|name| var_row(env, prefab, name))
+        .collect()
+}
+
+/// The vars set on a prefab (its instance vars), in its order: what the tile inspector lists.
+pub fn instance_vars(env: &Environment, prefab: &Prefab) -> Vec<VarRow> {
+    (prefab.vars.keys())
+        .map(|name| var_row(env, prefab, name))
+        .collect()
+}
+
+/// The row of the var `name` of `prefab`.
+fn var_row(env: &Environment, prefab: &Prefab, name: &str) -> VarRow {
+    let id = env.find(&prefab.path);
     let text = |value: VarValue| match value {
         VarValue::Value(value) => format_value(value),
         VarValue::NotConstant => NOT_CONSTANT.to_owned(),
         VarValue::Missing => "null".to_owned(),
     };
-    names
-        .into_iter()
-        .filter(|name| !BUILT_IN_VARS.contains(name) || prefab.vars.contains_key(*name))
-        .map(|name| VarRow {
-            name: name.to_owned(),
-            value: text(env.instance_var(prefab, name)),
-            default: text(id.map_or(VarValue::Missing, |id| env.type_var(id, name))),
-            instance: prefab.vars.contains_key(name),
-            modified: is_modified(env, prefab, name),
-            type_sets: id.is_some_and(|id| env.sets_var(id, name)),
-            tmp_const_static: id.is_some_and(|id| env.is_tmp_const_or_static(id, name)),
-            read_only: id.is_some_and(|id| env.is_read_only(id, name)),
-            declared_by: id
-                .and_then(|id| env.declared_in(id, name))
-                .map(|ty| env.path(ty).to_owned()),
-        })
-        .collect()
+    VarRow {
+        name: name.to_owned(),
+        value: text(env.instance_var(prefab, name)),
+        default: text(id.map_or(VarValue::Missing, |id| env.type_var(id, name))),
+        instance: prefab.vars.contains_key(name),
+        modified: is_modified(env, prefab, name),
+        type_sets: id.is_some_and(|id| env.sets_var(id, name)),
+        tmp_const_static: id.is_some_and(|id| env.is_tmp_const_or_static(id, name)),
+        read_only: id.is_some_and(|id| env.is_read_only(id, name)),
+        declared_by: id
+            .and_then(|id| env.declared_in(id, name))
+            .map(|ty| env.path(ty).to_owned()),
+    }
 }
 
 /// What the variables panel lists, and how.

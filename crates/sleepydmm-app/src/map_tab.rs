@@ -118,6 +118,8 @@ pub struct TabOutput {
     pub connect: Option<Connect>,
     /// Open Autodecals (tile menu).
     pub autodecals: bool,
+    /// A tile to show in the tile inspector (tile menu).
+    pub inspect: Option<Coord3>,
 }
 
 impl TabOutput {
@@ -131,6 +133,7 @@ impl TabOutput {
         self.definition = other.definition.or(self.definition.take());
         self.connect = other.connect.or(self.connect.take());
         self.autodecals |= other.autodecals;
+        self.inspect = other.inspect.or(self.inspect.take());
     }
 }
 

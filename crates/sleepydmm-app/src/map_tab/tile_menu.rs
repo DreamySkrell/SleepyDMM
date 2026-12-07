@@ -195,6 +195,14 @@ impl MapTab<'_> {
             false,
             egui::Button::new(format!("X:{:03} Y:{:03} Z:{}", coord.x, coord.y, coord.z)),
         );
+        if ui
+            .button("Inspect")
+            .on_hover_text("Show this tile in the tile inspector, beside Prefabs and Search")
+            .clicked()
+        {
+            output.inspect = Some(coord);
+            ui.close();
+        }
         ui.separator();
         if ui
             .add_enabled(

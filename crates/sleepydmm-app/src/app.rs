@@ -42,6 +42,7 @@ use crate::replace_base::ReplaceBaseDialog;
 use crate::search_panel::SearchPanel;
 use crate::settings::{MENU_MAPS, RECENT_ENVS, RECENT_MAPS, Settings, push_recent};
 use crate::shell::{open_in_vscode, show_in_explorer};
+use crate::tile_inspector::TileInspector;
 use crate::tree::{ABSTRACT_HINT, EnvTree, TreeAction};
 use crate::update::{self, UpdateCheck};
 
@@ -142,6 +143,7 @@ const HOLD_KEYS: [(Key, Tool); 2] = [(Key::S, Tool::Pick), (Key::D, Tool::Delete
 enum TopRight {
     Prefabs,
     Search,
+    Tile,
 }
 
 /// The Open Available Map window.
@@ -287,6 +289,7 @@ pub struct SleepyApp {
     ellipse: Ellipse,
     tree: EnvTree,
     inspector: Inspector,
+    tile_inspector: TileInspector,
     search: SearchPanel,
     top_right: TopRight,
     selected_type: Option<String>,
@@ -370,6 +373,7 @@ impl SleepyApp {
             },
             tree: EnvTree::default(),
             inspector: Inspector::default(),
+            tile_inspector: TileInspector::default(),
             search: SearchPanel::default(),
             top_right: TopRight::Prefabs,
             selected_type: None,
@@ -492,6 +496,7 @@ impl SleepyApp {
         self.tree = EnvTree::default();
         self.tree.visibility_mode = checkboxes;
         self.inspector.reset();
+        self.tile_inspector.reset();
         self.search = SearchPanel::default();
         self.search.by_area = by_area;
         self.search.by_type = by_type;
@@ -1198,6 +1203,12 @@ impl SleepyApp {
 
     /// Acts on what a map tab did: picked atoms, copied tiles, tool changes, errors.
     fn take_output(&mut self, ctx: &egui::Context, output: TabOutput) {
+        if let Some(coord) = output.inspect
+            && let Some((view, _)) = self.workspace.current()
+        {
+            self.tile_inspector.inspect(view.doc, coord);
+            self.top_right = TopRight::Tile;
+        }
         if let Some(atom) = output.picked {
             if let Some(env) = &self.env {
                 self.tree.reveal(env, &atom.prefab.path);
@@ -2918,6 +2929,7 @@ impl eframe::App for SleepyApp {
                                     for (tab, label) in [
                                         (TopRight::Prefabs, "Prefabs"),
                                         (TopRight::Search, "Search"),
+                                        (TopRight::Tile, "Tile"),
                                     ] {
                                         let selected = self.top_right == tab;
                                         let text = egui::RichText::new(label).strong();
@@ -2948,6 +2960,15 @@ impl eframe::App for SleepyApp {
                                                 .placeable(self.inspector.selected_prefab.as_ref()),
                                             &env.env,
                                             &env.defaults,
+                                        );
+                                    }
+                                    TopRight::Tile => {
+                                        output = self.tile_inspector.show(
+                                            ui,
+                                            env,
+                                            &mut self.workspace,
+                                            &self.visibility,
+                                            scale,
                                         );
                                     }
                                 }

@@ -21,6 +21,7 @@ mod replace_base;
 mod search_panel;
 mod settings;
 mod shell;
+mod tile_inspector;
 mod tree;
 mod update;
 

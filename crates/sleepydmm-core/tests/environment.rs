@@ -3,7 +3,7 @@
 use sleepydmm_core::Document;
 use sleepydmm_core::doc_comments::doc_comments;
 use sleepydmm_core::env::{DocComments, Environment, PLACEHOLDER_SIZE};
-use sleepydmm_core::inspect::{NOT_CONSTANT, prefab_vars};
+use sleepydmm_core::inspect::{NOT_CONSTANT, instance_vars, prefab_vars};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::map_size::new_map;
 use sleepydmm_core::prefabs::{dir_variants, icon_state_variants};
@@ -163,6 +163,28 @@ fn var_rows() {
     assert_eq!(rows[0].value, "4");
     assert!(rows[0].instance && !rows[0].type_sets && rows[0].modified);
     assert_eq!(rows[0].declared_by, None);
+}
+
+#[test]
+fn instance_vars_are_the_set_ones_in_order() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let mut lamp = Prefab::from_path("/obj/lamp/bright");
+    assert!(instance_vars(env, &lamp).is_empty());
+    lamp.vars
+        .insert("name".to_owned(), Constant::string("desk lamp"));
+    lamp.vars
+        .insert("brightness".to_owned(), Constant::Float(8.0));
+    let rows = instance_vars(env, &lamp);
+    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["name", "brightness"]);
+    // Rows as the variables panel has them.
+    for row in rows {
+        assert_eq!(
+            Some(&row),
+            prefab_vars(env, &lamp).iter().find(|r| r.name == row.name)
+        );
+    }
 }
 
 fn lamp_with(name: &str, value: Constant) -> Prefab {
