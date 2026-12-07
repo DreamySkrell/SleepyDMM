@@ -175,6 +175,8 @@ pub struct Inspector {
     live: Option<Live>,
     /// Vars set on the instance or prefab listed after the pinned ones, in a section of their own.
     modified_first: bool,
+    /// Vars not set on the instance or prefab left out (pinned ones are listed anyway).
+    hide_unmodified: bool,
     /// Pinned vars listed first, in a section of their own.
     pins_first: bool,
     /// Also list `tmp`, `const` and `static` vars (StrongDMM hides them by default too).
@@ -211,6 +213,7 @@ impl Default for Inspector {
             error: None,
             live: None,
             modified_first: false,
+            hide_unmodified: false,
             pins_first: true,
             show_tmp: false,
             by_type: false,
@@ -235,6 +238,7 @@ impl Inspector {
     pub fn vars_view(&self) -> VarsView {
         VarsView {
             modified_first: self.modified_first,
+            hide_unmodified: self.hide_unmodified,
             pins_first: self.pins_first,
             show_tmp: self.show_tmp,
             by_type: self.by_type,
@@ -246,6 +250,7 @@ impl Inspector {
 
     pub fn set_vars_view(&mut self, view: VarsView) {
         self.modified_first = view.modified_first;
+        self.hide_unmodified = view.hide_unmodified;
         self.pins_first = view.pins_first;
         self.show_tmp = view.show_tmp;
         self.by_type = view.by_type;
@@ -509,6 +514,10 @@ impl Inspector {
                     ui.checkbox(&mut self.modified_first, "Modified first").on_hover_text(
                         "List vars set on the instance or prefab next, in a section of their own",
                     );
+                    ui.checkbox(&mut self.hide_unmodified, "Hide unmodified")
+                        .on_hover_text(
+                            "Leave out vars not set on the instance or prefab (pinned ones stay)",
+                        );
                     ui.checkbox(&mut self.by_type, "Types")
                         .on_hover_text("Group vars by the type that declares them");
                     ui.checkbox(&mut self.show_pins, "Pins")
@@ -596,6 +605,7 @@ impl Inspector {
             &VarListing {
                 pins_first: self.pins_first,
                 modified_first: self.modified_first,
+                hide_unmodified: self.hide_unmodified,
                 show_tmp: self.show_tmp,
                 by_type: self.by_type,
                 pins: &self.pins,

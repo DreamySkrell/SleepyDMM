@@ -147,6 +147,7 @@ impl Settings {
 #[serde(default)]
 pub struct VarsView {
     pub modified_first: bool,
+    pub hide_unmodified: bool,
     pub pins_first: bool,
     pub show_tmp: bool,
     pub by_type: bool,
@@ -161,6 +162,7 @@ impl Default for VarsView {
     fn default() -> VarsView {
         VarsView {
             modified_first: false,
+            hide_unmodified: false,
             pins_first: true,
             show_tmp: false,
             by_type: false,

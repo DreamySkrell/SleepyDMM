@@ -701,7 +701,8 @@ colours. Hybrid and movable lights, emissives and light between z-levels aren't 
   among them, greyed out; without it, pinned vars stay in their place (still listed if tmp). With
   modified first, the vars set on the instance or prefab come next in a section of their own.
   The rest come last, under "Unmodified" ("Other" without modified first), grouped by type if
-  asked. Sections are titled in bold, with a gap before each, a bigger one before the last.
+  asked; "Hide unmodified" leaves them out (pinned vars stay). Sections are titled in bold, with
+  a gap before each, a bigger one before the last.
 
 ### Mapmanip
 
@@ -1238,8 +1239,11 @@ See [Smoothing](#smoothing).
   box types it as written instead; a value that isn't text (null, a number, from another editor)
   is shown as written with a ⚠
 - [x] Variables panel: "Modified only" became "Modified first" (pinned vars, then a Modified
-  section of the vars set, then a bigger gap and Unmodified), and "Pins first" (on by default) turns off listing
-  pinned vars in a section on top, apart from the Pins toggle that shows the pin buttons
+  section of the vars set, then a bigger gap and Unmodified), and "Pins first" (on by default)
+  turns off listing pinned vars in a section on top, apart from the Pins toggle that shows the
+  pin buttons
+- [x] Variables panel: "Hide unmodified" leaves out the vars not set on the instance or prefab
+  (pinned vars stay)
 - [x] Typing in a text box ends (taking what was typed) when the mouse comes onto the map or
   presses any button on it, so middle-drag, Space and the tool hotkeys go to the map
 

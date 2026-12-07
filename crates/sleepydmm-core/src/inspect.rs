@@ -90,6 +90,8 @@ pub struct VarListing<'a> {
     pub pins_first: bool,
     /// Vars set on the instance or prefab in a section of their own, after the pinned ones.
     pub modified_first: bool,
+    /// Leave out vars not set on the instance or prefab (pinned ones are listed anyway).
+    pub hide_unmodified: bool,
     /// Also `tmp`, `const` and `static` vars (pinned or set ones are listed anyway).
     pub show_tmp: bool,
     /// Group vars by the type that declares them.
@@ -107,6 +109,7 @@ impl Default for VarListing<'_> {
         VarListing {
             pins_first: true,
             modified_first: false,
+            hide_unmodified: false,
             show_tmp: false,
             by_type: false,
             pins: &[],
@@ -156,6 +159,7 @@ pub fn var_lines(rows: &[VarRow], listing: &VarListing) -> Vec<VarLine> {
             let pin = listing.pins.contains(&row.name);
             !pinned.contains(&i)
                 && (listing.show_tmp || !row.tmp_const_static || row.instance || pin)
+                && (!listing.hide_unmodified || row.instance || pin)
                 && named(&row.name)
         })
         .partition(|&i| listing.modified_first && rows[i].instance);
@@ -410,6 +414,29 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(lines, ["## Pinned", "secret", "absent?"]);
+    }
+
+    #[test]
+    fn unmodified_hidden() {
+        let pins = pins(&["color"]);
+        let lines = listed(VarListing {
+            modified_first: true,
+            hide_unmodified: true,
+            pins: &pins,
+            ..Default::default()
+        });
+        assert_eq!(
+            lines,
+            ["## Pinned", "color", "-", "## Modified", "dir", "extra"]
+        );
+        // Pinned vars in their place are still listed.
+        let lines = listed(VarListing {
+            pins_first: false,
+            hide_unmodified: true,
+            pins: &pins,
+            ..Default::default()
+        });
+        assert_eq!(lines, ["color", "dir", "extra"]);
     }
 
     #[test]
