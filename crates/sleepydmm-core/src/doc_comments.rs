@@ -10,6 +10,18 @@ use crate::view::{AtomFilter, Point, Visibility, tile_rect};
 const DEFAULT_SIZE: f32 = 16.0;
 const MAX_SIZE: f32 = 512.0;
 
+// How comments look, in the map view and in screenshots alike.
+
+/// The name's height, as a multiple of the desc's.
+pub const TITLE_SCALE: f32 = 1.25;
+pub const TITLE_COLOR: [u8; 3] = [255, 215, 0];
+pub const TEXT_COLOR: [u8; 3] = [255, 255, 255];
+/// The opacity of the black box behind the text.
+pub const BOX_ALPHA: u8 = 225;
+/// The box's margin around the text, and the rounding of its corners, as a share of the desc's
+/// height.
+pub const MARGIN: f32 = 0.25;
+
 /// One comment to write on the map.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocComment {

@@ -3896,6 +3896,8 @@ dependencies = [
 name = "sleepydmm-core"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
+ "epaint_default_fonts",
  "eyre",
  "lodepng",
  "png",

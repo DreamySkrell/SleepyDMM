@@ -1,7 +1,7 @@
 //! Pictures of maps. The codebase's only icon is missing, so atoms draw the placeholder: a 32×32
 //! checkerboard of magenta and black 8-pixel squares, magenta at the top left.
 
-use sleepydmm_core::env::Environment;
+use sleepydmm_core::env::{DocComments, Environment};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::screenshot::{Levels, Picture, ScreenshotError, Shot, render};
 use sleepydmm_core::selection::Selection;
@@ -11,6 +11,10 @@ const CODE: &str = r#"
 /obj/box
 	icon = 'icons/missing.dmi'
 /obj/box/noop
+/obj/note
+	name = "Note"
+	desc = "Hello."
+	var/text_pixel_size = 12
 "#;
 
 const MAGENTA: [u8; 4] = [255, 0, 255, 255];
@@ -61,6 +65,7 @@ struct Options {
     visibility: Visibility,
     tiles: Option<Selection>,
     blank: Vec<String>,
+    comments: Option<DocComments>,
 }
 
 impl Default for Options {
@@ -73,6 +78,7 @@ impl Default for Options {
             visibility: Visibility::new(),
             tiles: None,
             blank: Vec::new(),
+            comments: None,
         }
     }
 }
@@ -88,6 +94,7 @@ fn picture(fixture: &Fixture, map: &GridMap, options: Options) -> Picture {
         atom_filter: &AtomFilter::Off,
         tiles: options.tiles.as_ref(),
         blank: &options.blank,
+        comments: options.comments.as_ref(),
     };
     render(map, &shot, &fixture.env, &mut looks).unwrap()
 }
@@ -207,6 +214,7 @@ fn nothing_selected_is_an_error() {
         atom_filter: &AtomFilter::Off,
         tiles: Some(&tiles),
         blank: &[],
+        comments: None,
     };
     let result = render(&map, &shot, &fixture.env, &mut looks);
     assert!(matches!(result, Err(ScreenshotError::Empty)));
@@ -429,7 +437,108 @@ fn too_big_counts_all_the_panels() {
         atom_filter: &AtomFilter::Off,
         tiles: None,
         blank: &[],
+        comments: None,
     };
     let result = render(&map, &shot, &fixture.env, &mut looks);
     assert!(matches!(result, Err(ScreenshotError::TooBig { .. })));
+}
+
+fn is_gold(pixel: &[u8]) -> bool {
+    pixel[0] > 150 && pixel[1] > 100 && pixel[2] < 40
+}
+
+/// The panels (one level's width apart) with gold text in them.
+fn gold_panels(picture: &Picture, panel_width: u32) -> Vec<u32> {
+    let mut panels: Vec<u32> = (0..picture.height)
+        .flat_map(|y| (0..picture.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| is_gold(&picture.pixel(x, y)))
+        .map(|(x, _)| x / panel_width)
+        .collect();
+    panels.dedup();
+    panels.sort_unstable();
+    panels.dedup();
+    panels
+}
+
+#[test]
+fn comments_are_written_on_their_level() {
+    let fixture = fixture();
+    let config = DocComments {
+        types: vec!["/obj/note".to_owned()],
+        size_var: "text_pixel_size".to_owned(),
+        // The top left of the tile.
+        offset: [0, 32],
+    };
+    let note = || Prefab::from_path("/obj/note");
+    let map = map(
+        Coord3::new(3, 4, 2),
+        &[
+            (Coord3::new(1, 4, 1), note()),
+            (Coord3::new(2, 4, 2), note()),
+        ],
+    );
+    let with = |options: Options| Options {
+        comments: Some(config.clone()),
+        ..options
+    };
+    // Without the config, no comments.
+    let plain = picture(&fixture, &map, Options::default());
+    assert_eq!(gold_panels(&plain, 96), Vec::<u32>::new());
+    let shown = picture(&fixture, &map, with(Options::default()));
+    assert_eq!(gold_panels(&shown, 96), [0]);
+    // The name starts in the tile's top left corner, inside the box's margin.
+    let near_corner = (0..32).flat_map(|y| (0..64).map(move |x| (x, y)));
+    assert!(
+        near_corner
+            .clone()
+            .any(|(x, y)| is_gold(&shown.pixel(x, y)))
+    );
+    assert!(!(0..3).any(|y| is_gold(&shown.pixel(4, y))));
+
+    // Each panel writes its own level's comments, below or not; lower levels' aren't repeated.
+    let stacked = picture(
+        &fixture,
+        &map,
+        with(Options {
+            z: 2,
+            levels: Levels::Stacked,
+            ..Options::default()
+        }),
+    );
+    // Two 96-pixel panels in a row, a 32-pixel gap between.
+    assert_eq!(gold_panels(&stacked, 128), [0, 1]);
+    let multi_z = picture(
+        &fixture,
+        &map,
+        with(Options {
+            z: 2,
+            multi_z: true,
+            ..Options::default()
+        }),
+    );
+    // Level 2's note is a tile right of level 1's, whose comment would start left of it.
+    assert_eq!(gold_panels(&multi_z, 32)[0], 1);
+
+    // Hidden notes, and notes outside the selected tiles, aren't written.
+    let mut visibility = Visibility::new();
+    visibility.toggle("/obj/note");
+    let hidden = picture(
+        &fixture,
+        &map,
+        with(Options {
+            visibility,
+            ..Options::default()
+        }),
+    );
+    assert_eq!(gold_panels(&hidden, 96), Vec::<u32>::new());
+    let tiles = Selection::from_tiles([Coord3::new(3, 4, 1), Coord3::new(1, 1, 1)]);
+    let elsewhere = picture(
+        &fixture,
+        &map,
+        with(Options {
+            tiles: Some(tiles),
+            ..Options::default()
+        }),
+    );
+    assert_eq!(gold_panels(&elsewhere, 96), Vec::<u32>::new());
 }

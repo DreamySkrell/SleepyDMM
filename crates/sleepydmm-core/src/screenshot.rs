@@ -1,6 +1,7 @@
 //! Pictures of a map, drawn on the CPU at 1 pixel per sprite pixel on a black background.
 //!
-//! It draws what a view shows (type filters, atom filter, multi-Z) but none of its overlays. A
+//! It draws what a view shows (type filters, atom filter, multi-Z) and the map comments of each
+//! panel's level ([`crate::doc_comments`]), but none of its other overlays. A
 //! picture of some tiles is the map cut along them: the smallest rectangle holding them, black
 //! outside them. A picture of several z-levels ([`Levels`]) has one panel per level, from the
 //! first up to the one shown: in a row if the pictured rectangle is no wider than tall, otherwise
@@ -11,9 +12,11 @@ use std::io::BufWriter;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use sleepydmm_env::Environment;
+use sleepydmm_env::{DocComments, Environment};
 use sleepydmm_map::{Coord3, GridMap, is_subtype};
 
+use crate::comment_text::{self, Writing};
+use crate::doc_comments::doc_comments;
 use crate::selection::Selection;
 use crate::view::{
     AtomFilter, LookCache, Point, Quad, TILE_SIZE, Visibility, level_quads, tile_rect,
@@ -48,6 +51,8 @@ pub struct Shot<'a> {
     pub tiles: Option<&'a Selection>,
     /// Types, with their subtypes, that aren't drawn, so that what is behind them shows.
     pub blank: &'a [String],
+    /// Which atoms are map comments, to write them over the picture as the view does.
+    pub comments: Option<&'a DocComments>,
 }
 
 /// Which z-levels a picture is of.
@@ -179,8 +184,26 @@ pub fn render(
         })
         .collect();
 
+    let font = shot.comments.map(|_| comment_text::font());
     let mut picture = Picture::filled(total_width as u32, total_height as u32, GAP_COLOR);
     for (index, panel) in (0..count).zip(&panels) {
+        // The comments of the panel's level, as the view shows those of the level on show; with
+        // `tiles`, those on them.
+        let level = *panel.end();
+        let writings: Vec<Writing> = match (shot.comments, &font) {
+            (Some(config), Some(font)) => {
+                doc_comments(map, level, env, config, shot.visibility, shot.atom_filter)
+                    .iter()
+                    .filter(|comment| {
+                        let c = comment.coord;
+                        shot.tiles
+                            .is_none_or(|tiles| tiles.contains(Coord3::new(c.x, c.y, z)))
+                    })
+                    .filter_map(|comment| comment_text::write(font, comment))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         let (left, top) = if row {
             (index * (panel_width + gap), 0)
         } else {
@@ -208,6 +231,9 @@ pub fn render(
                         }
                     }
                 }
+            }
+            for writing in &writings {
+                band.lay(writing, origin);
             }
             if shot.half {
                 band = band.halved();
@@ -268,6 +294,27 @@ impl Picture {
                     let color = mul(source[from + channel], quad.color[channel]);
                     let under = self.rgba[to + channel];
                     self.rgba[to + channel] = mix(color, under, alpha);
+                }
+            }
+        }
+    }
+
+    /// Lays a comment over the picture, whose top left is at `origin` in world pixels.
+    fn lay(&mut self, writing: &Writing, origin: Point) {
+        let left = writing.left - origin.x as i64;
+        let top = writing.top - origin.y as i64;
+        let columns = (-left).max(0)..(writing.width as i64).min(i64::from(self.width) - left);
+        let rows = (-top).max(0)..(writing.height as i64).min(i64::from(self.height) - top);
+        for row in rows {
+            for column in columns.clone() {
+                let from = (row as usize * writing.width + column as usize) * 4;
+                let over = &writing.rgba[from..from + 4];
+                let to =
+                    ((top + row) as usize * self.width as usize + (left + column) as usize) * 4;
+                for channel in 0..3 {
+                    // `over` is premultiplied.
+                    let under = mul(self.rgba[to + channel], 255 - over[3]);
+                    self.rgba[to + channel] = over[channel].saturating_add(under);
                 }
             }
         }

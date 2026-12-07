@@ -483,6 +483,7 @@ impl MapTab<'_> {
             atom_filter: self.view.chunks.atom_filter(),
             tiles: options.selection.then(|| self.view.tools.selection()),
             blank: config.map_or(&[], |config| config.screenshot.blank.as_slice()),
+            comments: config.and_then(|config| config.doc_comments.as_ref()),
         };
         screenshot::render(self.doc.map(), &shot, &env.env, &mut env.looks)
             .map_err(|error| format!("Screenshot: {error}"))

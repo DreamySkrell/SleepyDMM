@@ -2,23 +2,24 @@
 //! above the desc, on a dark box. They scale with the map.
 //!
 //! Text is laid out at the size it has on screen, so it is sharp, and the shape is then scaled to
-//! the map layer's world pixels.
+//! the map layer's world pixels. Screenshots write them the same way, without egui
+//! (`sleepydmm_core::screenshot`), so the look is shared through `sleepydmm_core::doc_comments`.
 
 use eframe::egui::{
     self, Color32, FontId, Pos2, Rect, Shape, TextFormat, Vec2, emath::TSTransform,
     epaint::TextShape, text::LayoutJob,
 };
-use sleepydmm_core::doc_comments::{DocComment, doc_comments};
+use sleepydmm_core::doc_comments::{
+    BOX_ALPHA, DocComment, MARGIN, TEXT_COLOR, TITLE_COLOR, TITLE_SCALE, doc_comments,
+};
 use sleepydmm_core::view::{AtomFilter, Visibility};
 
-use super::{GOLD, MapTab};
+use super::MapTab;
 use crate::env_state::EnvState;
 
-/// The name's height, as a multiple of the desc's.
-const TITLE_SCALE: f32 = 1.25;
-const BOX: Color32 = Color32::from_black_alpha(225);
-/// The box's margin around the text, as a share of the desc's height.
-const MARGIN: f32 = 0.25;
+const BOX: Color32 = Color32::from_black_alpha(BOX_ALPHA);
+const TITLE: Color32 = Color32::from_rgb(TITLE_COLOR[0], TITLE_COLOR[1], TITLE_COLOR[2]);
+const TEXT: Color32 = Color32::from_rgb(TEXT_COLOR[0], TEXT_COLOR[1], TEXT_COLOR[2]);
 /// Text smaller than this on screen, in points, is left out: it couldn't be read.
 const SMALLEST: f32 = 3.0;
 /// The biggest text is laid out at, in points; beyond it the shape is stretched.
@@ -88,12 +89,12 @@ impl MapTab<'_> {
                 job.append(text, 0.0, format);
             };
             if !comment.title.is_empty() {
-                add(&comment.title, points * TITLE_SCALE, GOLD);
+                add(&comment.title, points * TITLE_SCALE, TITLE);
                 if !comment.text.is_empty() {
-                    add("\n", points * TITLE_SCALE, GOLD);
+                    add("\n", points * TITLE_SCALE, TITLE);
                 }
             }
-            add(&comment.text, points, Color32::WHITE);
+            add(&comment.text, points, TEXT);
             if job.is_empty() {
                 continue;
             }

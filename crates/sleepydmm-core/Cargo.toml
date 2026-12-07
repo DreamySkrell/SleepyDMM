@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ab_glyph.workspace = true
+epaint_default_fonts.workspace = true
 eyre.workspace = true
 png.workspace = true
 sleepydmm-map.workspace = true

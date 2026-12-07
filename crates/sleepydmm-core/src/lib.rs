@@ -13,6 +13,7 @@ pub mod autodecal;
 pub mod bulk;
 pub mod clipboard;
 pub mod closed_tabs;
+mod comment_text;
 pub mod doc_comments;
 mod document;
 pub mod inspect;

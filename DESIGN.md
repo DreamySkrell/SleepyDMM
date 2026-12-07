@@ -538,6 +538,12 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   and its shape is cut out of each. Types in the config's `[screenshot] blank` (Aurora:
   `/turf/template_noop`) aren't drawn, so they are background, or show the levels below. Panels
   are drawn in bands, so half resolution takes little memory beyond the finished picture's.
+- Map comments in screenshots: each panel writes those of its own level (as the view writes only
+  the level on show), with Selection Only only those on selected tiles, over the cut. They look as
+  in the view: `comment_text` draws them with `ab_glyph` in egui's own font (Ubuntu Light, from
+  `epaint_default_fonts`, whose version follows egui's) at egui's sizes, and the colours, box and
+  margin are constants in `doc_comments` that the view uses too. Half resolution halves them with
+  the rest.
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
@@ -1107,7 +1113,7 @@ they get.
 - [x] Holding D deletes, as S picks; Ctrl+Shift+T (File > Reopen Closed Map) reopens the last tab
   closed
 - [x] Map comments: the `name` and `desc` of the types in the config's `[doc_comments]` are written
-  on the map, `\n` breaking lines, the desc `text_pixel_size` map pixels high. Not in screenshots
+  on the map, `\n` breaking lines, the desc `text_pixel_size` map pixels high. In screenshots since stage 15
 - [x] Abstract types (config `abstract_var`, Aurora's `ABSTRACT_TYPE()`) are greyed out in the
   tree and can't be placed: not by the tools, Replace, or as a new base. Their menu works, and
   atoms of them already on a map can still be moved, copied and pasted
@@ -1168,6 +1174,8 @@ See [Smoothing](#smoothing).
   the base type and its id var are in the codebase config. The tile inspector shows the list
   under the var; the variables panel shows it above the vars when the var's 🔑 is clicked, and on
   hover of the value (`access_view.rs`, `core::access`)
+- [x] Map comments in screenshots, as the view writes them (`comment_text`; see
+  [Rendering](#rendering))
 
 ### Stage 16 — mapmanip (done)
 See [Mapmanip](#mapmanip). Example: `maps/away/scenarios/modular_freelancer_ship` (seven

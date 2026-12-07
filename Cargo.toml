@@ -18,10 +18,13 @@ sleepydmm-env = { path = "crates/sleepydmm-env" }
 sleepydmm-core = { path = "crates/sleepydmm-core" }
 sleepydmm-mapmanip = { path = "crates/sleepydmm-mapmanip" }
 
+ab_glyph = "0.2"
 clap = { version = "4.6", features = ["derive"] }
 eframe = "0.38"
 # Monochrome emoji fonts: the symbols used as icons (tree arrows, z-level buttons) need them.
 egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+# egui's own fonts, for screenshots to write text as the map view does. Keep it at egui's version.
+epaint_default_fonts = "0.38"
 eyre = "0.6"
 fxhash = "0.2"
 itertools = "0.15"
