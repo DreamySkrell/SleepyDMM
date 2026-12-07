@@ -413,7 +413,10 @@ impl MapTab<'_> {
                 self.can_act_on_selection(at),
                 egui::Button::new("Focus on Selection"),
             )
-            .on_hover_text("Dim everything outside the selected tiles; the focus stays on them")
+            .on_hover_text(
+                "Dim everything outside the selected tiles and keep the tools to them; the focus \
+                 stays on them",
+            )
             .on_disabled_hover_text("Needs a selection of several tiles")
             .clicked()
         {

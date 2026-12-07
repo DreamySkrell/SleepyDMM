@@ -24,6 +24,7 @@ pub mod scratchpad;
 pub mod screenshot;
 pub mod search;
 pub mod selection;
+pub mod shapes;
 pub mod tile_edit;
 pub mod tools;
 pub mod var_edit;

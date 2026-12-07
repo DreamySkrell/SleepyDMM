@@ -21,6 +21,7 @@ use sleepydmm_core::map_size::{new_map, resize};
 use sleepydmm_core::scratchpad::{self, Autosave, Due};
 use sleepydmm_core::screenshot::Levels;
 use sleepydmm_core::search::{AtomQuery, Query};
+use sleepydmm_core::shapes::Ellipse;
 use sleepydmm_core::tools::{Tool, ToolChoice};
 use sleepydmm_core::var_edit::sanitize_document;
 use sleepydmm_core::view::{AtomFilter, Visibility};
@@ -121,7 +122,7 @@ fn presets(env: &EnvState) -> (Vec<Preset>, Vec<Preset>) {
 
 /// Tool hotkeys: StrongDMM's 1 Add, 2 Fill, 3 Select, 4 Move, and ours for the tools it has none
 /// for.
-const TOOL_KEYS: [(Tool, Key, &str); 7] = [
+const TOOL_KEYS: [(Tool, Key, &str); 9] = [
     (Tool::Add, Key::Num1, "1"),
     (Tool::Fill, Key::Num2, "2"),
     (Tool::Select, Key::Num3, "3"),
@@ -129,6 +130,8 @@ const TOOL_KEYS: [(Tool, Key, &str); 7] = [
     (Tool::Pick, Key::Num5, "5"),
     (Tool::Delete, Key::Num6, "6"),
     (Tool::Replace, Key::Num7, "7"),
+    (Tool::FloodFill, Key::Num8, "8"),
+    (Tool::Circle, Key::Num9, "9"),
 ];
 
 /// Keys that switch to a tool while held down, as in StrongDMM: S to Pick, D to Delete.
@@ -280,6 +283,8 @@ pub struct SleepyApp {
     multi_z: bool,
     /// Add picks the dir by the mouse's place in the tile.
     aim_dir: bool,
+    /// What the Circle tool places.
+    ellipse: Ellipse,
     tree: EnvTree,
     inspector: Inspector,
     search: SearchPanel,
@@ -358,6 +363,11 @@ impl SleepyApp {
             visibility: start_visibility(),
             multi_z: settings.multi_z,
             aim_dir: settings.aim_dir,
+            ellipse: Ellipse {
+                width: settings.ellipse[0],
+                height: settings.ellipse[1],
+                band: settings.ellipse[2],
+            },
             tree: EnvTree::default(),
             inspector: Inspector::default(),
             search: SearchPanel::default(),
@@ -444,6 +454,7 @@ impl SleepyApp {
         settings.sanitize = self.sanitize;
         settings.multi_z = self.multi_z;
         settings.aim_dir = self.aim_dir;
+        settings.ellipse = [self.ellipse.width, self.ellipse.height, self.ellipse.band];
         settings.screenshot_selection = self.screenshot.selection;
         settings.screenshot_half = self.screenshot.half;
         settings.screenshot_levels = self.screenshot.levels.id().to_owned();
@@ -1174,6 +1185,7 @@ impl SleepyApp {
             visibility: &self.visibility,
             multi_z: self.multi_z,
             aim: self.aim_dir,
+            ellipse: self.ellipse,
             prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),
             clipboard: self.clipboard.as_ref(),
             focused: true,
@@ -2344,6 +2356,7 @@ impl SleepyApp {
                 visibility: &self.visibility,
                 multi_z: self.multi_z,
                 aim: self.aim_dir,
+                ellipse: self.ellipse,
                 prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),
                 clipboard: self.clipboard.as_ref(),
                 focused,
@@ -2412,6 +2425,21 @@ impl SleepyApp {
                      icon with 4 dirs, a 3×3 grid for one with 8 (its middle keeps the prefab's \
                      dir).\nHolding Ctrl does the same.",
                 );
+                ui.separator();
+            }
+            // The Circle tool's ellipse.
+            if self.tool.current() == Tool::Circle {
+                let max = Ellipse::MAX_SIZE;
+                let ellipse = &mut self.ellipse;
+                ui.weak("W");
+                ui.add(egui::DragValue::new(&mut ellipse.width).range(1..=max))
+                    .on_hover_text("Width in tiles");
+                ui.weak("H");
+                ui.add(egui::DragValue::new(&mut ellipse.height).range(1..=max))
+                    .on_hover_text("Height in tiles");
+                ui.weak("Band");
+                ui.add(egui::DragValue::new(&mut ellipse.band).range(0..=max))
+                    .on_hover_text("How many tiles thick the ring is; 0 fills it");
                 ui.separator();
             }
             let env = self.env.as_ref();

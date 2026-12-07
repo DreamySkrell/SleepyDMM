@@ -510,8 +510,10 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   Rules are stored only for toggled paths, and a lookup walks up the path to the nearest rule.
 - Focus (per tab): Focus on Selection (View menu, tile menu) keeps the selected tiles; the map
   outside them is drawn under a dark overlay (`Selection::outside_runs`, cached per map size),
-  and other z-levels entirely. It is view only: hit tests and tools work as without it. The
-  status bar shows the tiles in focus; clicking that clears it.
+  and other z-levels entirely. The tools (`ToolState::set_focus`), paste, delete and Move change
+  only tiles in focus: what would land outside is dropped, and an atom isn't moved out. Picking,
+  selecting and the tile menu work as without it. The status bar shows the tiles in focus;
+  clicking that clears it.
 - Atom filter (`AtomFilter`): hides single atoms by place (tile, index), on top of the type
   filters. The search panel's "Show only found" hides the objs and mobs it didn't find (turfs and
   areas as the type filters say), "Hide found" hides what it found. It is set on the current tab
@@ -1063,7 +1065,7 @@ See [Smoothing](#smoothing).
 - [x] The menu item is View > Draw as in Game
 
 ### Stage 15 — small things
-- [ ] Focus blocks editing, always: while a focus is on, the tools, paste, delete and Move change
+- [x] Focus blocks editing, always: while a focus is on, the tools, paste, delete and Move change
   only tiles in focus; whatever would land outside it is dropped (6b left it view-only)
 - [ ] Tile inspector: a tab beside Prefabs and Search, a better tile menu for one tile, chosen
   with Inspect in the tile menu and kept until another is inspected. Every atom of the tile
@@ -1071,17 +1073,19 @@ See [Smoothing](#smoothing).
   and area), with its icon, type and the vars set on it, editable as in the variables panel; ▲▼
   to reorder objs and mobs (as 9c). Clicking an atom selects it for the variables panel, where
   other vars can be set
-- [ ] Scroll wheel over the z-level ⏶⏷ arrows changes the z-level
-- [ ] F with the mouse over the types tree toggles its visibility mode (the 👁 button): F, hide a
+- [x] Scroll wheel over the z-level ⏶⏷ arrows changes the z-level
+- [x] F with the mouse over the types tree toggles its visibility mode (the 👁 button): F, hide a
   type or two, F again
-- [ ] Autocircle tool (in the toolbar): width, height and band width (0: filled) in boxes beside
+- [x] Autocircle tool (in the toolbar): width, height and band width (0: filled) in boxes beside
   the tools; a click places the selected type (or prefab) as an ellipse centred on the hovered
   tile (on the corner between tiles for even sizes). A ghost shows it first; turfs and areas are
-  replaced as Add does, objs and mobs added; one undo step
-- [ ] Flood fill tool: from the clicked tile, every connected tile (4-way, one z-level) with the
+  replaced as Add does, objs and mobs added; one undo step. Hotkey 9 (`shapes::Ellipse`). A band
+  is the tiles within that many of the outside, diagonals included, so a ring of walls joins up
+- [x] Flood fill tool: from the clicked tile, every connected tile (4-way, one z-level) with the
   same turf prefab (the same area prefab while areas are shown), stopping at the edge of the
   selection or focus if there is one. Each gets the selected type: a turf or area replaces, an obj
-  or mob is added. A ghost shows the fill first; one undo step
+  or mob is added. A ghost shows the fill first; one undo step. Hotkey 8; switching between
+  Select and Flood Fill keeps the selection (`selection::flood_region`)
 - [ ] Access lists in the variables panel (and the tile inspector): the ids of `req_access` and
   `req_one_access` shown one per line (also a single id) as the access datums they are
   (`…/horizon/paramedic (67)`, the datum's `desc` on hover), each with Go to Definition and an ✕

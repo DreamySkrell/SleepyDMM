@@ -30,6 +30,7 @@ use sleepydmm_core::map::{Coord3, EditError, Prefab};
 use sleepydmm_core::screenshot::{self, Levels, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
+use sleepydmm_core::shapes::Ellipse;
 use sleepydmm_core::tools::{AtomRef, Mark, Preview, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
     self, AtomFilter, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
@@ -85,6 +86,8 @@ pub struct EditInput<'a> {
     pub prefab: Option<&'a Prefab>,
     /// The toolbar's Aim Dir toggle.
     pub aim: bool,
+    /// What the Circle tool places.
+    pub ellipse: Ellipse,
     /// The clipboard, shared by all maps.
     pub clipboard: Option<&'a Clipboard>,
     /// This view is in the focused pane, so it takes the keyboard.
@@ -151,6 +154,8 @@ pub struct MapView {
     needs_fit: bool,
     /// Wheel movement not yet turned into zoom steps.
     wheel: f32,
+    /// Wheel movement over the z-level arrows not yet turned into z-level steps.
+    z_wheel: f32,
     /// The tile under the mouse.
     pub hovered: Option<(i32, i32)>,
     /// The tile last under the mouse: what copy, paste and delete act on when the mouse is
@@ -195,6 +200,7 @@ impl MapView {
             meshes: HashMap::new(),
             needs_fit: true,
             wheel: 0.0,
+            z_wheel: 0.0,
             hovered: None,
             last_hovered: None,
             menu_tile: None,
@@ -358,6 +364,9 @@ impl MapTab<'_> {
     /// [`clear_focus`]: Self::clear_focus
     pub fn focus_on_selection(&mut self) {
         let tiles = self.view.tools.selection().clone();
+        self.view
+            .tools
+            .set_focus((!tiles.is_empty()).then(|| tiles.clone()));
         self.view.focus_tiles = (!tiles.is_empty()).then(|| Focus {
             tiles,
             size: Coord3::new(0, 0, 0),
@@ -366,6 +375,7 @@ impl MapTab<'_> {
     }
 
     pub fn clear_focus(&mut self) {
+        self.view.tools.set_focus(None);
         self.view.focus_tiles = None;
     }
 
@@ -478,17 +488,36 @@ impl MapTab<'_> {
                 }
                 let up = ui
                     .add_enabled(self.view.z < self.z_levels(), egui::Button::new("⏶"))
-                    .on_hover_text("Next z-level (Ctrl+Up)");
+                    .on_hover_text("Next z-level (Ctrl+Up, or the wheel)");
                 let down = ui
                     .add_enabled(self.view.z > 1, egui::Button::new("⏷"))
-                    .on_hover_text("Previous z-level (Ctrl+Down)");
-                ui.monospace(format!("Z:{}", self.view.z))
-                    .on_hover_text("Current z-level");
+                    .on_hover_text("Previous z-level (Ctrl+Down, or the wheel)");
+                let label = ui
+                    .monospace(format!("Z:{}", self.view.z))
+                    .on_hover_text("Current z-level (the wheel changes it)");
                 if up.clicked() {
                     self.set_z(self.view.z + 1);
                 }
                 if down.clicked() {
                     self.set_z(self.view.z - 1);
+                }
+                // The wheel over the arrows (or the label) steps through the z-levels, a notch a
+                // level. `hover_pos` rather than `hovered`, as a disabled button isn't hovered.
+                let over = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .is_some_and(|pos| up.rect.union(down.rect).union(label.rect).contains(pos));
+                if over {
+                    self.view.z_wheel += wheel_points(ui);
+                    let steps = (self.view.z_wheel / POINTS_PER_NOTCH).trunc();
+                    if steps != 0.0 {
+                        self.view.z_wheel -= steps * POINTS_PER_NOTCH;
+                        let z = (self.view.z + steps as i32).clamp(1, self.z_levels());
+                        if z != self.view.z {
+                            self.set_z(z);
+                        }
+                    }
+                } else {
+                    self.view.z_wheel = 0.0;
                 }
             });
         });
@@ -573,7 +602,7 @@ impl MapTab<'_> {
         let preview = self
             .view
             .tools
-            .preview(self.tool_input(env, edit, mods, prefab_dirs));
+            .preview(self.doc, self.tool_input(env, edit, mods, prefab_dirs));
         // Before the textures are synced: a prefab not drawn yet is packed into the atlas here.
         let ghost_look = preview
             .ghost_prefab
@@ -689,6 +718,7 @@ impl MapTab<'_> {
             prefab: edit.prefab,
             mods,
             aim: edit.aim,
+            ellipse: edit.ellipse,
             prefab_dirs,
             visibility: edit.visibility,
             defaults: &env.defaults,
@@ -724,6 +754,7 @@ impl MapTab<'_> {
             prefab: edit.prefab,
             mods,
             aim: edit.aim,
+            ellipse: edit.ellipse,
             prefab_dirs,
             visibility: edit.visibility,
             defaults: &env.defaults,

@@ -204,7 +204,7 @@ impl RoomBounds {
 /// The room around `start`: the tiles reached from it going north, south, east and west without
 /// crossing a boundary tile, on its z-level. Empty if `start` is outside the map or a boundary.
 pub fn select_room(map: &GridMap, start: Coord3, bounds: &RoomBounds) -> Selection {
-    flood(map, start, |prefabs| !bounds.bounds_tile(prefabs))
+    flood(map, start, |_, prefabs| !bounds.bounds_tile(prefabs))
 }
 
 /// The tiles of `start`'s area reached from it going north, south, east and west: those with the
@@ -214,7 +214,53 @@ pub fn select_area(map: &GridMap, start: Coord3) -> Selection {
         return Selection::new();
     };
     let area = area.clone();
-    flood(map, start, |prefabs| area_of(prefabs) == Some(&area))
+    flood(map, start, |_, prefabs| area_of(prefabs) == Some(&area))
+}
+
+/// What the Flood Fill tool matches tiles by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloodBy {
+    /// The same turfs (the same turf prefabs, in the same order).
+    Turf,
+    /// The same area prefab.
+    Area,
+}
+
+/// The tiles reached from `start` going north, south, east and west through tiles with the same
+/// turfs or area as it (`by`), each one `within` the bounds (the selection, the focus). Empty if
+/// `start` is outside the map or the bounds, or (by area) has no area.
+pub fn flood_region(
+    map: &GridMap,
+    start: Coord3,
+    by: FloodBy,
+    within: impl Fn(Coord3) -> bool,
+) -> Selection {
+    let Some(tile) = map.grid().get(start) else {
+        return Selection::new();
+    };
+    match by {
+        FloodBy::Turf => {
+            let turfs: Vec<Prefab> = turfs_of(&tile.prefabs).cloned().collect();
+            flood(map, start, |c, prefabs| {
+                within(c) && turfs_of(prefabs).eq(turfs.iter())
+            })
+        }
+        FloodBy::Area => {
+            let Some(area) = area_of(&tile.prefabs).cloned() else {
+                return Selection::new();
+            };
+            flood(map, start, |c, prefabs| {
+                within(c) && area_of(prefabs) == Some(&area)
+            })
+        }
+    }
+}
+
+/// The turfs of a tile, bottom first.
+fn turfs_of(prefabs: &[Prefab]) -> impl Iterator<Item = &Prefab> {
+    prefabs
+        .iter()
+        .filter(|p| atom_kind(&p.path) == AtomKind::Turf)
 }
 
 /// The area of a tile: its last area prefab, as BYOND puts a tile in one area.
@@ -226,7 +272,7 @@ pub fn area_of(prefabs: &[Prefab]) -> Option<&Prefab> {
 }
 
 /// The tiles reached from `start` (included if `inside` it) through tiles that are `inside`.
-fn flood(map: &GridMap, start: Coord3, inside: impl Fn(&[Prefab]) -> bool) -> Selection {
+fn flood(map: &GridMap, start: Coord3, inside: impl Fn(Coord3, &[Prefab]) -> bool) -> Selection {
     let grid = map.grid();
     let mut tiles = BTreeSet::new();
     let mut todo = vec![start];
@@ -235,7 +281,7 @@ fn flood(map: &GridMap, start: Coord3, inside: impl Fn(&[Prefab]) -> bool) -> Se
             continue;
         }
         match grid.get(c) {
-            Some(tile) if inside(&tile.prefabs) => {}
+            Some(tile) if inside(c, &tile.prefabs) => {}
             _ => continue,
         }
         tiles.insert(c);
@@ -331,6 +377,32 @@ mod tests {
         assert_eq!(b.len(), 5);
         // Same area, not connected: the right column is apart from the top-left block.
         assert!(!a.contains(Coord3::new(4, 3, 1)));
+    }
+
+    #[test]
+    fn flood_region_matches_turfs_or_areas_within_bounds() {
+        let rows = [
+            "..#.", //
+            "..#.", //
+            "....",
+        ];
+        let areas = ["AABB", "AABB", "AAAB"];
+        let map = map(&rows, &areas);
+        let all = |_| true;
+        // Floor: every floor tile, around the wall.
+        let floor = flood_region(&map, Coord3::new(1, 3, 1), FloodBy::Turf, all);
+        assert_eq!(floor.len(), 10);
+        // The airlock doesn't matter, only the turfs do; areas don't stop it either.
+        let wall = flood_region(&map, Coord3::new(3, 3, 1), FloodBy::Turf, all);
+        assert_eq!(xy(&wall), [(3, 3), (3, 2)]);
+        let b = flood_region(&map, Coord3::new(4, 1, 1), FloodBy::Area, all);
+        assert_eq!(xy(&b), [(3, 3), (4, 3), (3, 2), (4, 2), (4, 1)]);
+        // Bounds: the bottom row only.
+        let bottom = |c: Coord3| c.y == 1;
+        let row = flood_region(&map, Coord3::new(1, 1, 1), FloodBy::Turf, bottom);
+        assert_eq!(xy(&row), [(1, 1), (2, 1), (3, 1), (4, 1)]);
+        assert!(flood_region(&map, Coord3::new(1, 3, 1), FloodBy::Turf, bottom).is_empty());
+        assert!(flood_region(&map, Coord3::new(9, 9, 1), FloodBy::Turf, all).is_empty());
     }
 
     #[test]

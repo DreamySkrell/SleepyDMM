@@ -1,4 +1,5 @@
 use super::*;
+use crate::shapes::Ellipse;
 
 fn prefabs(paths: &[&str]) -> Vec<Prefab> {
     paths.iter().map(|&p| Prefab::from_path(p)).collect()
@@ -38,6 +39,7 @@ struct Env {
     mods: ToolMods,
     aim: bool,
     prefab_dirs: u32,
+    ellipse: Ellipse,
 }
 
 impl Env {
@@ -49,6 +51,7 @@ impl Env {
             mods: ToolMods::default(),
             aim: false,
             prefab_dirs: 1,
+            ellipse: Ellipse::default(),
         }
     }
 
@@ -65,6 +68,7 @@ impl Env {
             mods: self.mods,
             aim: self.aim,
             prefab_dirs: self.prefab_dirs,
+            ellipse: self.ellipse,
             visibility: &self.visibility,
             defaults: &self.defaults,
             env: None,
@@ -153,7 +157,7 @@ fn fill_fills_the_rectangle_on_release() {
     // Nothing changes until release.
     assert_eq!(doc.map().grid(), before.grid());
     assert_eq!(
-        tools.preview(env.at(2, 2)).area,
+        tools.preview(&doc, env.at(2, 2)).area,
         Some((Coord3::new(3, 3, 1), Coord3::new(2, 2, 1), Mark::Normal))
     );
     let result = tools.release(&mut doc, env.at(2, 2)).unwrap();
@@ -240,7 +244,7 @@ fn alt_delete_clears_visible_atoms_while_dragging() {
     assert!(tools.is_active());
     tools.drag(&mut doc, env.at(2, 1)).unwrap();
     assert_eq!(
-        tools.preview(env.at(2, 1)).tiles.len(),
+        tools.preview(&doc, env.at(2, 1)).tiles.len(),
         3, // two cleared, plus the hovered tile
     );
     tools.release(&mut doc, env.at(2, 1)).unwrap();
@@ -287,8 +291,9 @@ fn preview_marks_follow_the_tool() {
     let doc = doc();
     let mut env = Env::new(None);
     let atom = AtomRef::at(doc.map(), Coord3::new(1, 1, 1), 0).unwrap();
-    let preview =
-        |tool, env: &Env| ToolState::new(tool).preview(env.input(Some(atom.coord), Some(&atom)));
+    let preview = |tool, env: &Env| {
+        ToolState::new(tool).preview(&doc, env.input(Some(atom.coord), Some(&atom)))
+    };
     assert_eq!(preview(Tool::Pick, &env).atom, Some(Mark::Pick));
     assert_eq!(preview(Tool::Replace, &env).atom, Some(Mark::Pick));
     assert_eq!(preview(Tool::Delete, &env).atom, Some(Mark::Erase));
@@ -856,7 +861,7 @@ fn ghost_shows_where_add_and_fill_would_place() {
     // The hovered tile, for Add and Fill only.
     for tool in [Tool::Add, Tool::Fill] {
         assert_eq!(
-            ToolState::new(tool).preview(env.at(2, 3)).ghost,
+            ToolState::new(tool).preview(&doc, env.at(2, 3)).ghost,
             [tile(2, 3)]
         );
     }
@@ -867,31 +872,41 @@ fn ghost_shows_where_add_and_fill_would_place() {
         Tool::Delete,
         Tool::Replace,
     ] {
-        assert!(ToolState::new(tool).preview(env.at(2, 3)).ghost.is_empty());
+        assert!(
+            ToolState::new(tool)
+                .preview(&doc, env.at(2, 3))
+                .ghost
+                .is_empty()
+        );
     }
     // Off the map, without a prefab, or with its type hidden: none.
     let tools = ToolState::new(Tool::Add);
-    assert!(tools.preview(env.input(None, None)).ghost.is_empty());
-    assert!(tools.preview(Env::new(None).at(2, 3)).ghost.is_empty());
+    assert!(tools.preview(&doc, env.input(None, None)).ghost.is_empty());
+    assert!(
+        tools
+            .preview(&doc, Env::new(None).at(2, 3))
+            .ghost
+            .is_empty()
+    );
     env.visibility.set_hidden("/obj", true);
-    assert!(tools.preview(env.at(2, 3)).ghost.is_empty());
+    assert!(tools.preview(&doc, env.at(2, 3)).ghost.is_empty());
     env.visibility.set_hidden("/obj", false);
 
     // While Add drags, tiles are placed on at once, so there is no ghost.
     let mut tools = ToolState::new(Tool::Add);
     tools.press(&mut doc, env.at(1, 1)).unwrap();
-    assert!(tools.preview(env.at(1, 1)).ghost.is_empty());
+    assert!(tools.preview(&doc, env.at(1, 1)).ghost.is_empty());
     tools.release(&mut doc, env.at(1, 1)).unwrap();
 
     // While Fill drags: the rectangle, or its border with Ctrl.
     let mut tools = ToolState::new(Tool::Fill);
     tools.press(&mut doc, env.at(1, 1)).unwrap();
     tools.drag(&mut doc, env.at(3, 3)).unwrap();
-    let mut ghost = tools.preview(env.at(3, 3)).ghost;
+    let mut ghost = tools.preview(&doc, env.at(3, 3)).ghost;
     ghost.sort_by_key(|c| (c.x, c.y));
     assert_eq!(ghost.len(), 9);
     env.mods.ctrl = true;
-    let ghost = tools.preview(env.at(3, 3)).ghost;
+    let ghost = tools.preview(&doc, env.at(3, 3)).ghost;
     assert_eq!(ghost.len(), 8);
     assert!(!ghost.contains(&tile(2, 2)));
 }
@@ -917,7 +932,10 @@ fn shift_add_places_one_movable_where_the_mouse_is() {
     }
     let mouse = Point::new(60.0, 35.0);
     let mut tools = ToolState::new(Tool::Add);
-    assert_eq!(tools.preview(at(&env, 2, 2, mouse)).ghost_offset, [12, 13]);
+    assert_eq!(
+        tools.preview(&doc, at(&env, 2, 2, mouse)).ghost_offset,
+        [12, 13]
+    );
 
     tools.press(&mut doc, at(&env, 2, 2, mouse)).unwrap();
     // One atom per click: dragging on places nothing more.
@@ -942,7 +960,10 @@ fn shift_add_places_one_movable_where_the_mouse_is() {
         ..Env::new(Some("/turf/wall"))
     };
     let mut tools = ToolState::new(Tool::Add);
-    assert_eq!(tools.preview(at(&env, 2, 2, mouse)).ghost_offset, [0, 0]);
+    assert_eq!(
+        tools.preview(&doc, at(&env, 2, 2, mouse)).ghost_offset,
+        [0, 0]
+    );
     tools.press(&mut doc, at(&env, 2, 2, mouse)).unwrap();
     tools
         .drag(&mut doc, at(&env, 3, 2, Point::new(70.0, 40.0)))
@@ -1013,7 +1034,7 @@ fn add_aims_with_the_toggle_or_ctrl() {
         env.mods.ctrl = ctrl;
         let mut tools = ToolState::new(Tool::Add);
         let input = aim_at(&env, 1, 1, 12.0, 1.0);
-        let preview = tools.preview(input);
+        let preview = tools.preview(&doc, input);
         let dir = (aim || ctrl).then_some(4.0);
         let ghost = preview.ghost_prefab.unwrap();
         assert_eq!(ghost.vars.contains_key("dir"), dir.is_some());
@@ -1083,8 +1104,260 @@ fn fill_does_not_aim() {
     env.aim = true;
     let mut tools = ToolState::new(Tool::Fill);
     let input = aim_at(&env, 1, 1, 12.0, 0.0);
-    assert_eq!(tools.preview(input).ghost_prefab, env.prefab);
+    assert_eq!(tools.preview(&doc, input).ghost_prefab, env.prefab);
     tools.press(&mut doc, input).unwrap();
     tools.release(&mut doc, input).unwrap();
     assert_eq!(dir_of(&doc, 1, 1), None);
+}
+
+/// The focus for the focus tests: the bottom row, (1, 1) to (3, 1).
+fn bottom_row() -> Option<Selection> {
+    Some(Selection::rect(tile(1, 1), tile(3, 1)))
+}
+
+#[test]
+fn add_fill_and_alt_delete_skip_tiles_outside_the_focus() {
+    let mut doc = doc();
+    let before = doc.map().clone();
+    let mut env = Env::new(Some("/obj/lamp"));
+    let mut tools = ToolState::new(Tool::Add);
+    tools.set_focus(bottom_row());
+    tools.press(&mut doc, env.at(1, 2)).unwrap();
+    tools.drag(&mut doc, env.at(1, 1)).unwrap();
+    tools.release(&mut doc, env.at(1, 1)).unwrap();
+    assert_eq!(paths_at(&doc, 1, 2), ["/turf/floor", "/area/hall"]);
+    assert_eq!(
+        paths_at(&doc, 1, 1),
+        ["/obj/lamp", "/turf/floor", "/area/hall"]
+    );
+
+    tools.set_tool(&mut doc, Tool::Fill);
+    tools.press(&mut doc, env.at(2, 1)).unwrap();
+    tools.drag(&mut doc, env.at(3, 3)).unwrap();
+    // The ghost shows only what would be placed.
+    let ghost = tools.preview(&doc, env.at(3, 3)).ghost;
+    assert_eq!(ghost.len(), 2);
+    tools.release(&mut doc, env.at(3, 3)).unwrap();
+    assert_eq!(
+        paths_at(&doc, 3, 1),
+        ["/obj/lamp", "/turf/floor", "/area/hall"]
+    );
+    assert_eq!(paths_at(&doc, 3, 3), ["/turf/floor", "/area/hall"]);
+
+    tools.set_tool(&mut doc, Tool::Delete);
+    env.mods.alt = true;
+    tools.press(&mut doc, env.at(2, 2)).unwrap();
+    tools.drag(&mut doc, env.at(2, 1)).unwrap();
+    tools.release(&mut doc, env.at(2, 1)).unwrap();
+    assert_eq!(paths_at(&doc, 2, 2), ["/turf/floor", "/area/hall"]);
+    assert_eq!(paths_at(&doc, 2, 1), ["/turf/space", "/area/space"]);
+    assert_undo_restores(&mut doc, &before);
+
+    // Without the focus, all of it may be edited again.
+    tools.set_focus(None);
+    assert!(tools.may_edit(tile(3, 3)));
+}
+
+#[test]
+fn delete_replace_and_move_leave_atoms_outside_the_focus() {
+    let mut doc = doc();
+    put(&mut doc, 1, 2, &["/obj/lamp", "/turf/floor", "/area/hall"]);
+    put(&mut doc, 1, 1, &["/obj/box", "/turf/floor", "/area/hall"]);
+    let before = doc.map().clone();
+    let env = Env::new(Some("/obj/table"));
+    let outside = AtomRef::at(doc.map(), tile(1, 2), 0).unwrap();
+    let inside = AtomRef::at(doc.map(), tile(1, 1), 0).unwrap();
+    for tool in [Tool::Delete, Tool::Replace, Tool::Move] {
+        let mut tools = ToolState::new(tool);
+        tools.set_focus(bottom_row());
+        tools
+            .press(&mut doc, env.input(Some(tile(1, 2)), Some(&outside)))
+            .unwrap();
+        tools.drag(&mut doc, env.at(2, 1)).unwrap();
+        tools.release(&mut doc, env.at(2, 1)).unwrap();
+        assert_eq!(doc.map().grid(), before.grid(), "{tool:?}");
+    }
+
+    // An atom in focus isn't moved out of it.
+    let mut tools = ToolState::new(Tool::Move);
+    tools.set_focus(bottom_row());
+    tools
+        .press(&mut doc, env.input(Some(tile(1, 1)), Some(&inside)))
+        .unwrap();
+    tools.drag(&mut doc, env.at(1, 2)).unwrap();
+    tools.drag(&mut doc, env.at(2, 3)).unwrap();
+    tools.release(&mut doc, env.at(2, 3)).unwrap();
+    assert_eq!(doc.map().grid(), before.grid());
+}
+
+#[test]
+fn paste_and_moving_the_selection_drop_what_lands_outside_the_focus() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/obj/lamp", "/turf/wall", "/area/hall"]);
+    put(&mut doc, 2, 1, &["/obj/box", "/turf/wall", "/area/hall"]);
+    let before = doc.map().clone();
+    let env = Env::new(None);
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (2, 1));
+    let clip = tools.copy(&doc, None, &env.visibility).unwrap();
+    tools.set_focus(bottom_row());
+
+    // Pasted at (2, 2): nothing lands in focus.
+    tools
+        .paste(&mut doc, &clip, tile(2, 2), &env.defaults)
+        .unwrap();
+    assert_eq!(doc.map().grid(), before.grid());
+    // Pasted at (3, 1): (3, 1) is in focus, (4, 1) is off the map.
+    tools
+        .paste(&mut doc, &clip, tile(3, 1), &env.defaults)
+        .unwrap();
+    assert_eq!(
+        paths_at(&doc, 3, 1),
+        ["/obj/lamp", "/turf/wall", "/area/hall"]
+    );
+    assert_eq!(tools.selection().tiles().collect::<Vec<_>>(), [tile(3, 1)]);
+    undo_to_setup(&mut doc, &before);
+
+    // Moving (1, 1)..(2, 1) up a row: they are cleared, and what moves out is dropped.
+    tools.deselect(&mut doc);
+    select(&mut tools, &mut doc, &env, (1, 1), (2, 1));
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.drag(&mut doc, env.at(1, 2)).unwrap();
+    tools.release(&mut doc, env.at(1, 2)).unwrap();
+    assert_eq!(paths_at(&doc, 1, 1), ["/turf/space", "/area/space"]);
+    assert_eq!(paths_at(&doc, 1, 2), ["/turf/floor", "/area/hall"]);
+    undo_to_setup(&mut doc, &before);
+
+    // Cut copies and deletes only what is in focus.
+    tools.deselect(&mut doc);
+    select(&mut tools, &mut doc, &env, (1, 1), (2, 1));
+    tools.set_focus(Some(Selection::rect(tile(1, 1), tile(1, 1))));
+    let (cut, _) = tools
+        .cut(&mut doc, None, &env.visibility, &env.defaults)
+        .unwrap();
+    assert_eq!(cut.unwrap().len(), 1);
+    assert_eq!(
+        paths_at(&doc, 2, 1),
+        ["/obj/box", "/turf/wall", "/area/hall"]
+    );
+    undo_to_setup(&mut doc, &before);
+}
+
+#[test]
+fn flood_fill_places_on_joined_tiles_with_the_same_turfs() {
+    let mut doc = doc();
+    // A wall across the middle row but for (3, 2): the floor stays joined.
+    put(&mut doc, 1, 2, &["/turf/wall", "/area/hall"]);
+    put(&mut doc, 2, 2, &["/obj/lamp", "/turf/wall", "/area/hall"]);
+    let before = doc.map().clone();
+    let mut env = Env::new(Some("/turf/grass"));
+    // Areas hidden: by turfs.
+    env.visibility.toggle("/area");
+    let mut tools = ToolState::new(Tool::FloodFill);
+    let ghost = tools.preview(&doc, env.at(1, 1)).ghost;
+    assert_eq!(ghost.len(), 7);
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    tools.release(&mut doc, env.at(1, 1)).unwrap();
+    assert_eq!(paths_at(&doc, 1, 1), ["/turf/grass", "/area/hall"]);
+    assert_eq!(paths_at(&doc, 3, 3), ["/turf/grass", "/area/hall"]);
+    assert_eq!(
+        paths_at(&doc, 2, 2),
+        ["/obj/lamp", "/turf/wall", "/area/hall"]
+    );
+    assert_eq!(doc.undo_name(), Some("Flood Fill"));
+    // The walls: the lamp doesn't matter.
+    env.prefab = Some(Prefab::from_path("/obj/table"));
+    tools.press(&mut doc, env.at(1, 2)).unwrap();
+    assert_eq!(
+        paths_at(&doc, 1, 2),
+        ["/obj/table", "/turf/wall", "/area/hall"]
+    );
+    assert_eq!(
+        paths_at(&doc, 2, 2),
+        ["/obj/lamp", "/obj/table", "/turf/wall", "/area/hall"]
+    );
+    undo_to_setup(&mut doc, &before);
+}
+
+#[test]
+fn flood_fill_goes_by_area_while_areas_are_shown() {
+    let mut doc = doc();
+    put(&mut doc, 1, 1, &["/turf/wall", "/area/hall"]);
+    put(&mut doc, 3, 3, &["/turf/floor", "/area/office"]);
+    let before = doc.map().clone();
+    let env = Env::new(Some("/area/bar"));
+    let mut tools = ToolState::new(Tool::FloodFill);
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    assert_eq!(paths_at(&doc, 1, 1), ["/turf/wall", "/area/bar"]);
+    assert_eq!(paths_at(&doc, 2, 3), ["/turf/floor", "/area/bar"]);
+    assert_eq!(paths_at(&doc, 3, 3), ["/turf/floor", "/area/office"]);
+    undo_to_setup(&mut doc, &before);
+}
+
+#[test]
+fn flood_fill_stays_in_the_selection_and_the_focus() {
+    let mut doc = doc();
+    let before = doc.map().clone();
+    let mut env = Env::new(Some("/obj/lamp"));
+    env.visibility.toggle("/area");
+    let mut tools = ToolState::new(Tool::Select);
+    select(&mut tools, &mut doc, &env, (1, 1), (2, 2));
+    tools.set_tool(&mut doc, Tool::FloodFill);
+    assert_eq!(tools.selection().len(), 4);
+    tools.set_focus(bottom_row());
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    let lamps = |doc: &Document| {
+        (doc.map().grid().iter())
+            .filter(|(_, t)| t.prefabs[0].path == "/obj/lamp")
+            .count()
+    };
+    // The selection and the focus share (1, 1) and (2, 1).
+    assert_eq!(lamps(&doc), 2);
+    // Outside the focus, nothing.
+    tools.press(&mut doc, env.at(1, 2)).unwrap();
+    assert_eq!(lamps(&doc), 2);
+    assert_undo_restores(&mut doc, &before);
+    // Back to Select, the selection is still there; to any other tool, it is gone.
+    tools.set_tool(&mut doc, Tool::Select);
+    assert_eq!(tools.selection().len(), 4);
+    tools.set_tool(&mut doc, Tool::Add);
+    assert!(tools.selection().is_empty());
+}
+
+#[test]
+fn circle_places_an_ellipse_inside_the_map_and_the_focus() {
+    let mut doc = Document::new(GridMap::new(
+        Coord3::new(9, 9, 1),
+        prefabs(&["/turf/floor", "/area/hall"]),
+    ));
+    let before = doc.map().clone();
+    let mut env = Env::new(Some("/turf/wall"));
+    env.ellipse = Ellipse {
+        width: 5,
+        height: 5,
+        band: 1,
+    };
+    let mut tools = ToolState::new(Tool::Circle);
+    let walls = |doc: &Document| {
+        (doc.map().grid().iter())
+            .filter(|(_, t)| t.prefabs[0].path == "/turf/wall")
+            .count()
+    };
+    assert_eq!(tools.preview(&doc, env.at(5, 5)).ghost.len(), 16);
+    tools.press(&mut doc, env.at(5, 5)).unwrap();
+    tools.release(&mut doc, env.at(5, 5)).unwrap();
+    assert_eq!(walls(&doc), 16);
+    assert_eq!(paths_at(&doc, 5, 5), ["/turf/floor", "/area/hall"]);
+    assert_eq!(paths_at(&doc, 5, 7), ["/turf/wall", "/area/hall"]);
+    assert_eq!(doc.undo_name(), Some("Circle"));
+    doc.undo();
+    // At the corner, only the part on the map.
+    tools.press(&mut doc, env.at(1, 1)).unwrap();
+    assert!(walls(&doc) > 0 && walls(&doc) < 16);
+    doc.undo();
+    // In focus only.
+    tools.set_focus(Some(Selection::rect(tile(1, 1), tile(9, 5))));
+    tools.press(&mut doc, env.at(5, 5)).unwrap();
+    assert!((doc.map().grid().iter()).all(|(c, t)| c.y <= 5 || t.prefabs[0].path != "/turf/wall"));
+    assert_undo_restores(&mut doc, &before);
 }

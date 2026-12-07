@@ -11,24 +11,29 @@
 //! until a new selection is made or the map is changed some other way. Pasting makes a floating
 //! selection of the pasted tiles. Copy, cut and delete act on the selection, or on the hovered
 //! tile when there is none.
+//!
+//! With a focus ([`ToolState::set_focus`]) the tools change only tiles in it: what would land
+//! outside (a paste, a moved selection, a fill) is dropped there, and an atom isn't moved out.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use sleepydmm_env::Environment;
 use sleepydmm_map::{
-    AtomKind, Changes, Constant, Coord3, EditError, GridMap, Prefab, Transaction, atom_kind,
+    AtomKind, Changes, Constant, Coord3, EditError, GridMap, Op, Prefab, Transaction, atom_kind,
 };
 
 use crate::Document;
 use crate::clipboard::{Clipboard, delete_tiles};
-use crate::selection::Selection;
+use crate::selection::{FloodBy, Selection, area_of, flood_region};
+use crate::shapes::Ellipse;
 use crate::tile_edit::{
     TileDefaults, add_prefab, clear_visible, int_var, place_atom, remove_atom, replace_atom,
     replace_visible, set_var, type_default, visible_atoms,
 };
 use crate::view::{Point, TILE_SIZE, Visibility};
 
-/// StrongDMM's seven map tools.
+/// StrongDMM's seven map tools, and ours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     Add,
@@ -38,10 +43,12 @@ pub enum Tool {
     Pick,
     Delete,
     Replace,
+    FloodFill,
+    Circle,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 7] = [
+    pub const ALL: [Tool; 9] = [
         Tool::Add,
         Tool::Fill,
         Tool::Select,
@@ -49,6 +56,8 @@ impl Tool {
         Tool::Pick,
         Tool::Delete,
         Tool::Replace,
+        Tool::FloodFill,
+        Tool::Circle,
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +69,8 @@ impl Tool {
             Tool::Pick => "Pick",
             Tool::Delete => "Delete",
             Tool::Replace => "Replace",
+            Tool::FloodFill => "Flood Fill",
+            Tool::Circle => "Circle",
         }
     }
 
@@ -97,6 +108,17 @@ impl Tool {
                  Hold Alt: drag to delete every visible atom on the tiles."
             }
             Tool::Replace => "Replace the atom under the mouse with the selected prefab.",
+            Tool::FloodFill => {
+                "Click a tile to place the selected prefab, as by Add, on it and every tile \
+                 joined to it with the same turfs (the same area while areas are shown).\n\
+                 Stops at the edge of the selection (made with Select before) and the focus.\n\
+                 Hold Alt: place as Add with Alt."
+            }
+            Tool::Circle => {
+                "Click to place the selected prefab, as by Add, on an ellipse centred on the \
+                 tile: its width, height and band (0: filled) are beside the tools.\n\
+                 Hold Alt: place as Add with Alt."
+            }
         }
     }
 }
@@ -230,6 +252,8 @@ pub struct ToolInput<'a> {
     pub aim: bool,
     /// How many dirs (1, 4 or 8) the icon state of `prefab` has.
     pub prefab_dirs: u32,
+    /// The ellipse the Circle tool places.
+    pub ellipse: Ellipse,
     pub visibility: &'a Visibility,
     pub defaults: &'a TileDefaults,
     /// The codebase, for type defaults: a var set to its type's default is removed.
@@ -360,6 +384,20 @@ pub struct ToolState {
     stroke: Option<Stroke>,
     selection: Selection,
     floating: Option<Floating>,
+    /// The tiles edits are kept to, if there is a focus.
+    focus: Option<Selection>,
+    /// The Flood Fill tool's last region, for its preview while the mouse stays on a tile.
+    flood_cache: RefCell<Option<(FloodKey, Vec<Coord3>)>>,
+}
+
+/// What a flood fill region depends on, to know when it must be worked out again.
+#[derive(Debug, Clone, PartialEq)]
+struct FloodKey {
+    start: Coord3,
+    revision: u64,
+    by: FloodBy,
+    selection: Selection,
+    focus: Option<Selection>,
 }
 
 impl Default for ToolState {
@@ -375,7 +413,29 @@ impl ToolState {
             stroke: None,
             selection: Selection::new(),
             floating: None,
+            focus: None,
+            flood_cache: RefCell::new(None),
         }
+    }
+
+    /// Keeps edits to `focus` (all tiles when `None`).
+    pub fn set_focus(&mut self, focus: Option<Selection>) {
+        self.focus = focus;
+    }
+
+    /// The tiles edits are kept to, if there is a focus.
+    pub fn focus(&self) -> Option<&Selection> {
+        self.focus.as_ref()
+    }
+
+    /// True if the tools may change the tile at `coord`.
+    pub fn may_edit(&self, coord: Coord3) -> bool {
+        may_edit(self.focus.as_ref(), coord)
+    }
+
+    /// `tx` without its changes to tiles outside the focus.
+    fn restrict(&self, tx: Transaction) -> Transaction {
+        restrict(self.focus.as_ref(), tx)
     }
 
     pub fn tool(&self) -> Tool {
@@ -389,12 +449,18 @@ impl ToolState {
 
     /// Switches tool. A stroke in progress is finished: what it already changed stays, as one
     /// undo step; a Fill not yet released is dropped. Leaving the Select tool deselects, as in
-    /// StrongDMM.
+    /// StrongDMM, except for Flood Fill, which stays within the selection (and back).
     pub fn set_tool(&mut self, doc: &mut Document, tool: Tool) {
         if tool != self.tool {
             self.end_stroke(doc);
+            let keep = matches!(
+                (self.tool, tool),
+                (Tool::Select, Tool::FloodFill) | (Tool::FloodFill, Tool::Select)
+            );
             self.tool = tool;
-            self.selection = Selection::new();
+            if !keep {
+                self.selection = Selection::new();
+            }
             self.floating = None;
         }
     }
@@ -411,7 +477,7 @@ impl ToolState {
         }
     }
 
-    /// The selected tiles (empty unless the Select tool is in use).
+    /// The selected tiles (empty unless the Select or Flood Fill tool is in use).
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
@@ -452,7 +518,7 @@ impl ToolState {
     ) -> Result<Changes, EditError> {
         self.end_stroke(doc);
         let tx = delete_tiles(doc.map(), &self.target_tiles(hovered), visibility, defaults);
-        doc.apply("Delete Tiles", tx)
+        doc.apply("Delete Tiles", self.restrict(tx))
     }
 
     /// Copies, then deletes, the target tiles.
@@ -464,8 +530,12 @@ impl ToolState {
         defaults: &TileDefaults,
     ) -> Result<(Option<Clipboard>, Changes), EditError> {
         self.end_stroke(doc);
-        let clip = self.copy(doc, hovered, visibility);
-        let tx = delete_tiles(doc.map(), &self.target_tiles(hovered), visibility, defaults);
+        // Only what the cut deletes is copied.
+        let tiles: Vec<Coord3> = (self.target_tiles(hovered).into_iter())
+            .filter(|&c| self.may_edit(c))
+            .collect();
+        let clip = Clipboard::copy(doc.map(), &tiles, visibility);
+        let tx = delete_tiles(doc.map(), &tiles, visibility, defaults);
         Ok((clip, doc.apply("Cut Tiles", tx)?))
     }
 
@@ -487,11 +557,13 @@ impl ToolState {
     ) -> Result<Changes, EditError> {
         self.set_tool(doc, Tool::Select);
         self.deselect(doc);
-        let paste = clipboard.paste(doc.map(), at, defaults);
+        let mut paste = clipboard.paste(doc.map(), at, defaults);
+        paste.tiles.retain(|&c| self.may_edit(c));
+        paste.under.retain(|&c, _| self.may_edit(c));
         if paste.tiles.is_empty() {
             return Ok(Changes::default());
         }
-        let changes = doc.apply("Paste Tiles", paste.transaction)?;
+        let changes = doc.apply("Paste Tiles", self.restrict(paste.transaction))?;
         self.selection = Selection::from_tiles(paste.tiles);
         self.floating = Some(Floating {
             under: paste.under,
@@ -557,7 +629,7 @@ impl ToolState {
                 }
             }
             Tool::Move => {
-                if let Some(atom) = current_atom(doc, input) {
+                if let Some(atom) = current_atom(doc, input).filter(|a| self.may_edit(a.coord)) {
                     result.picked = Some(atom.clone());
                     doc.begin("Move Instance");
                     self.stroke = Some(Stroke::Move(Box::new(AtomMove {
@@ -578,22 +650,87 @@ impl ToolState {
                 }
             }
             Tool::Delete => {
-                if let Some(atom) = current_atom(doc, input) {
+                if let Some(atom) = current_atom(doc, input).filter(|a| self.may_edit(a.coord)) {
                     let tile = &doc.map().grid().get(atom.coord).expect("current").prefabs;
                     let prefabs = remove_atom(tile, atom.index, input.defaults);
                     result.changes = doc.apply("Delete Instance", one_tile(atom.coord, prefabs))?;
                 }
             }
             Tool::Replace => {
-                if let (Some(atom), Some(prefab)) = (current_atom(doc, input), input.prefab) {
+                let atom = current_atom(doc, input).filter(|a| self.may_edit(a.coord));
+                if let (Some(atom), Some(prefab)) = (atom, input.prefab) {
                     let tile = &doc.map().grid().get(atom.coord).expect("current").prefabs;
                     let prefabs = replace_atom(tile, atom.index, prefab, input.defaults);
                     result.changes =
                         doc.apply("Replace Instance", one_tile(atom.coord, prefabs))?;
                 }
             }
+            Tool::FloodFill | Tool::Circle => {
+                if let Some(prefab) = input.prefab {
+                    let tiles = self.shape_tiles(doc, &input);
+                    let mut tx = Transaction::new();
+                    for coord in tiles {
+                        let prefabs = add_prefab(tile_prefabs(doc, coord), prefab, input.mods.alt);
+                        tx.set_tile(coord, prefabs);
+                    }
+                    result.changes = doc.apply(self.tool.name(), tx)?;
+                }
+            }
         }
         Ok(result)
+    }
+
+    /// The tiles Flood Fill or Circle would place on if clicked now: inside the map and the
+    /// focus.
+    fn shape_tiles(&self, doc: &Document, input: &ToolInput) -> Vec<Coord3> {
+        let Some(start) = input.tile else {
+            return Vec::new();
+        };
+        match self.tool {
+            Tool::FloodFill => self.flood_tiles(doc, start, input.visibility),
+            Tool::Circle => {
+                let grid = doc.map().grid();
+                (input.ellipse.tiles(start).into_iter())
+                    .filter(|&c| grid.contains(c) && self.may_edit(c))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Flood Fill's region from `start`: by turfs, or by area if the start's area is shown;
+    /// within the selection if it is on that z-level, and within the focus.
+    fn flood_tiles(&self, doc: &Document, start: Coord3, visibility: &Visibility) -> Vec<Coord3> {
+        let area_shown = (doc.map().grid().get(start))
+            .and_then(|tile| area_of(&tile.prefabs))
+            .is_some_and(|area| !visibility.is_hidden(&area.path));
+        let by = if area_shown {
+            FloodBy::Area
+        } else {
+            FloodBy::Turf
+        };
+        let selection = if self.selection.z() == Some(start.z) {
+            self.selection.clone()
+        } else {
+            Selection::new()
+        };
+        let key = FloodKey {
+            start,
+            revision: doc.revision(),
+            by,
+            selection,
+            focus: self.focus.clone(),
+        };
+        if let Some((cached, tiles)) = &*self.flood_cache.borrow()
+            && *cached == key
+        {
+            return tiles.clone();
+        }
+        let within =
+            |c: Coord3| (key.selection.is_empty() || key.selection.contains(c)) && self.may_edit(c);
+        let tiles: Vec<Coord3> = flood_region(doc.map(), start, by, within).tiles().collect();
+        *self.flood_cache.borrow_mut() = Some((key, tiles.clone()));
+        tiles
     }
 
     /// The mouse moved with the button down. Call it when the hovered tile changes (calling it
@@ -611,18 +748,20 @@ impl ToolState {
         }
         // Nudging needs no tile.
         if let Some(Stroke::Move(atom_move)) = &mut self.stroke {
-            result.changes = drag_atom(doc, atom_move, input)?;
+            result.changes = drag_atom(doc, atom_move, input, self.focus.as_ref())?;
             return Ok(result);
         }
         let Some(tile) = input.tile else {
             return Ok(result);
         };
         let offset = add_offset(self.tool, &input);
+        let focus = self.focus.as_ref();
         match &mut self.stroke {
             // With Shift, one atom per click, put down exactly where the mouse is.
             Some(Stroke::Add { done, .. }) if offset.is_some() && !done.is_empty() => {}
             Some(Stroke::Add { done, dir }) => {
                 if let Some(prefab) = input.prefab
+                    && may_edit(focus, tile)
                     && done.insert(tile)
                 {
                     let prefab = with_dir(prefab, *dir, input.env);
@@ -656,10 +795,10 @@ impl ToolState {
                 };
             }
             Some(Stroke::MoveArea(area)) if tile.z == area.start.z => {
-                result.changes = move_area(doc, area, tile)?;
+                result.changes = move_area(doc, area, tile, focus)?;
             }
             Some(Stroke::Clear(done)) => {
-                if !done.insert(tile) {
+                if !may_edit(focus, tile) || !done.insert(tile) {
                     return Ok(result);
                 }
                 let prefabs =
@@ -684,6 +823,9 @@ impl ToolState {
                 if let Some(prefab) = input.prefab {
                     let mut tx = Transaction::new();
                     for coord in rect_tiles(start, end, input.mods.ctrl) {
+                        if !self.may_edit(coord) {
+                            continue;
+                        }
                         let prefabs = add_prefab(tile_prefabs(doc, coord), prefab, input.mods.alt);
                         tx.set_tile(coord, prefabs);
                     }
@@ -765,7 +907,7 @@ impl ToolState {
     }
 
     /// What to highlight now, as StrongDMM's tool overlays.
-    pub fn preview(&self, input: ToolInput) -> Preview {
+    pub fn preview(&self, doc: &Document, input: ToolInput) -> Preview {
         let input = without_abstract(input);
         let mut preview = Preview::default();
         let alt = input.mods.alt;
@@ -806,8 +948,10 @@ impl ToolState {
                 (Some(Stroke::Fill { start, end }), _) => rect_tiles(*start, *end, input.mods.ctrl),
                 // While Add drags, the tiles it passes over are placed on at once.
                 (None, Tool::Add | Tool::Fill) => input.tile.into_iter().collect(),
+                (None, Tool::FloodFill | Tool::Circle) => self.shape_tiles(doc, &input),
                 _ => Vec::new(),
             };
+            preview.ghost.retain(|&c| self.may_edit(c));
             let mut dir = None;
             if self.stroke.is_none() {
                 preview.ghost_offset = add_offset(self.tool, &input).unwrap_or_default();
@@ -829,8 +973,30 @@ fn without_abstract(mut input: ToolInput) -> ToolInput {
     input
 }
 
-/// Moves the selection's contents so they are `tile - start` away from where they were.
-fn move_area(doc: &mut Document, area: &mut AreaMove, tile: Coord3) -> Result<Changes, EditError> {
+/// True if a tile may be changed with this focus (any tile without one).
+fn may_edit(focus: Option<&Selection>, coord: Coord3) -> bool {
+    focus.is_none_or(|focus| focus.contains(coord))
+}
+
+/// `tx` without its changes to tiles outside the focus.
+fn restrict(focus: Option<&Selection>, mut tx: Transaction) -> Transaction {
+    if focus.is_some() {
+        tx.ops.retain(|op| match op {
+            Op::SetTile { coord, .. } => may_edit(focus, *coord),
+            Op::Resize { .. } | Op::SetGrid(_) => true,
+        });
+    }
+    tx
+}
+
+/// Moves the selection's contents so they are `tile - start` away from where they were. What
+/// would land outside the focus is dropped.
+fn move_area(
+    doc: &mut Document,
+    area: &mut AreaMove,
+    tile: Coord3,
+    focus: Option<&Selection>,
+) -> Result<Changes, EditError> {
     let (dx, dy) = (tile.x - area.start.x, tile.y - area.start.y);
     if (dx, dy) == area.offset {
         return Ok(Changes::default());
@@ -878,14 +1044,16 @@ fn move_area(doc: &mut Document, area: &mut AreaMove, tile: Coord3) -> Result<Ch
             .or_insert_with(|| tile_prefabs(doc, coord).to_vec());
         tx.set_tile(coord, target.remove(&coord).expect("listed above"));
     }
-    doc.edit(tx)
+    doc.edit(restrict(focus, tx))
 }
 
-/// Drags an atom with the Move tool: to the hovered tile, or by pixels while Shift is held.
+/// Drags an atom with the Move tool: to the hovered tile (not one outside the focus), or by pixels
+/// while Shift is held.
 fn drag_atom(
     doc: &mut Document,
     atom_move: &mut AtomMove,
     input: ToolInput,
+    focus: Option<&Selection>,
 ) -> Result<Changes, EditError> {
     let atom = &atom_move.atom;
     if !input.mods.shift {
@@ -893,7 +1061,7 @@ fn drag_atom(
         let Some(tile) = input.tile else {
             return Ok(Changes::default());
         };
-        if tile == atom.coord || tile.z != atom.coord.z {
+        if tile == atom.coord || tile.z != atom.coord.z || !may_edit(focus, tile) {
             return Ok(Changes::default());
         }
         let source = remove_atom(tile_prefabs(doc, atom.coord), atom.index, input.defaults);

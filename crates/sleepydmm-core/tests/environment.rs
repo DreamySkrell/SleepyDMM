@@ -738,6 +738,7 @@ fn aiming_at_the_default_dir_removes_the_var() {
         mods: ToolMods::default(),
         aim: true,
         prefab_dirs: 4,
+        ellipse: Default::default(),
         visibility: &visibility,
         defaults: &defaults,
         env: Some(&fixture.env),
@@ -816,12 +817,13 @@ fn abstract_types_are_not_placed() {
                 mods: ToolMods::default(),
                 aim: false,
                 prefab_dirs: 1,
+                ellipse: Default::default(),
                 visibility: &visibility,
                 defaults: &defaults,
                 env: Some(env),
             };
             assert_eq!(
-                tools.preview(input).ghost_prefab.is_some(),
+                tools.preview(&*doc, input).ghost_prefab.is_some(),
                 path != "/obj/base"
             );
             tools.press(doc, input).unwrap();

@@ -92,6 +92,15 @@ impl EnvTree {
         selected: &mut Option<String>,
         scale: f32,
     ) {
+        // F over the tree toggles visibility mode: F, hide a type or two, F again. Not while
+        // typing (in the filter box or anywhere else).
+        let pointer_over = ui.rect_contains_pointer(ui.max_rect());
+        if pointer_over
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none())
+        {
+            self.visibility_mode = !self.visibility_mode;
+        }
         // Buttons first, right to left, so the filter box takes exactly the width that is left.
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -100,7 +109,7 @@ impl EnvTree {
                     self.rows = None;
                 }
                 ui.toggle_value(&mut self.visibility_mode, "👁")
-                    .on_hover_text("Visibility: check types to show on the map");
+                    .on_hover_text("Visibility: check types to show on the map (F)");
                 ui.add(
                     TextEdit::singleline(&mut self.filter)
                         .hint_text("Filter types")

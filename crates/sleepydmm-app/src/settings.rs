@@ -46,6 +46,8 @@ pub struct Settings {
     pub smooth_walls: bool,
     /// Add picks the dir by the mouse's place in the tile.
     pub aim_dir: bool,
+    /// The Circle tool's width, height and band.
+    pub ellipse: [u32; 3],
     /// Screenshots are of the selection, not the whole z-level.
     pub screenshot_selection: bool,
     /// Screenshots are of 16 pixels a tile.
@@ -83,6 +85,7 @@ impl Default for Settings {
             multi_z: true,
             smooth_walls: true,
             aim_dir: false,
+            ellipse: [7, 7, 1],
             screenshot_selection: false,
             screenshot_half: false,
             screenshot_levels: String::new(),
