@@ -197,7 +197,8 @@ changes without rebuilding. Unknown keys are errors (typos don't silently do not
 `[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]`,
 `[autowire]`, `[autodecals]`, `[smoothing]`, `[door_paint]`, `[[pixel_offsets]]` and `[access]`
 (the vars holding access lists, and the datum type and vars that give the ids their meaning: the
-datums themselves are read from the code, `AccessIds`); more sections are added with the features
+datums themselves are read from the code, `AccessIds`), and `[lighting]` (see
+[Lighting](#lighting)); more sections are added with the features
 that use them.
 
 ### Operations and undo
@@ -611,6 +612,48 @@ Only cardinal smoothing: the diagonal kind is unused on modern maps.
   A `/obj/structure/table/steel` is plastic (`table_mat`), so in game, and here, it is a grey
   "solid" table, not the steel table of its preview.
 
+### Lighting
+
+View > Lighting (off by default, saved between runs) draws the map as dark or lit as it would be
+in game, so a mapper sees whether a room has enough light, or none at all. Core in
+`view::Lighting`; the rules in the codebase config's `[lighting]`. It models Aurora's static
+lighting (`code/modules/lighting/lighting_static/`) from what atoms have when they are made.
+Nothing that happens later is modelled: power, bulbs that break at random, emergency and alert
+colours. Hybrid and movable lights, emissives and light between z-levels aren't either.
+
+- Lights: light fixtures (`[[lighting.fixtures]]`) light from their own vars (`brightness_*`),
+  only with a working bulb (`status`). Those with `randomize_color` take a colour from their area's
+  `area_lighting`, picked by their place, so it is the same every time. Night mode, from the
+  fixture's `nightmode` or the area's `starts_with_nightmode`, uses the `night_brightness_*` vars.
+  Any other atom (but areas) of the static light system lights from `light_range`, `light_power`
+  and `light_color` if range and power aren't 0, as at init. A range under 1.4 is raised to it.
+- Starlight (`[lighting.starlight]`): turfs in areas with `needs_starlight`, and space next to a
+  `/turf/simulated`, light up with the default sector's starlight. Sectors differ in game.
+- Where from: offset 16 pixels or more (with `[[pixel_offsets]]` applied, whatever Draw as in
+  Game says), a light shines from the next tile that way, as wall lights do. It still sees from
+  its own tile.
+- What it reaches: the tiles its tile sees within `ceil(range)` (a square). Recursive
+  shadowcasting stands in for BYOND's `view()`, so a few corners differ. A tile is opaque if any
+  atom on it (not the area) has `opacity`. Opaque tiles are seen but block, and only the corners
+  of clear tiles take light.
+- How much: each corner gets `power × colour × (1 − clamp(d / (range + 1)))`, with
+  `d = dx + dy + 0.4 |dx − dy|`, at least 1, from the light's tile. Corners sum (in fixed point,
+  so taking a light away restores exactly what was there). If the brightest channel is over 1,
+  all three are scaled down by it, then rounded to 1/64.
+- A tile gets its corners' light, blended, if its area has `static_lighting`, plus its area's
+  base light (`base_lighting_color` at `base_lighting_alpha`), clamped to 1. Space is fully lit
+  that way.
+- Drawing: each quad's corners are multiplied by the light at that point, sampled for the tile its
+  atom is on (`Lighting::light_at`). So no special blending is needed, and egui's vertex colours
+  do it. Atoms on `LIGHTING_PLANE` or above stay unlit. Sprites bigger than a tile get only four
+  samples. The status bar shows the light of the tile under the mouse.
+- Each z-level is worked out when first drawn (30 to 100 ms for a Horizon deck), then kept up to
+  date edit by edit. Lights on the changed tiles are redone, and so are lights that see a tile
+  whose opacity changed. With starlight, so is the ring of tiles around each change. Each chunk
+  has a light version, and a chunk's meshes are rebuilt when it or its light changes. The quads
+  aren't rebuilt.
+- Not lit: the mapmanip preview, screenshots, ghosts and highlights.
+
 ### UI layout
 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles. Right click
@@ -695,7 +738,7 @@ listed by File > Recent Maps (the newest 10) and, all of them, in a collapsible 
 Available Map window, above the list of all maps; typing a filter there searches all maps and hides
 the section. It also keeps whether to reopen the last session at startup (on by default: the last
 environment and the maps open at exit, pane by pane, when no `--dme` is given), the pane
-layout and where its borders are, sanitize, multi-z,
+layout and where its borders are, sanitize, multi-z, Draw as in Game, Lighting,
 tree checkbox mode, search grouping, the variables panel's options, pins and divider, text sizes,
 and the layout salt.
 Every field has a default, so files from other builds still load. Visibility filters are not
@@ -1158,7 +1201,26 @@ manipulations; storage insert points only appear once the main submaps are in).
 - [x] Runs happen on a worker thread, again when an open submaps file changes (unsaved edits
   included, once a stroke ends), so an edit shows up in the preview
 
+### Stage 17 — lighting
+See [Lighting](#lighting).
+
+#### Stage 17a — core (done)
+- [x] `[lighting]` in the codebase config: the light vars, fixtures (vars, working bulb, area
+  palette, night mode), area vars, starlight, the lighting plane
+- [x] `view::Lighting`: lights of each tile, shadowcast, corner falloff, scaling and rounding as in
+  game, area base light; each z-level when first asked for, then edit by edit, with chunk light
+  versions. Tested: falloff values, colour, walls and opaque objs, areas, fixtures (offset,
+  broken, night, random colour stable), starlight, edits and undo equal to a fresh build
+- [x] Aurora test: every Horizon deck in under 2 s (about 60 ms), most floor lit, space lit
+
+#### Stage 17b — app (done)
+- [x] View > Lighting, saved; greyed out without lighting rules
+- [x] Quads drawn multiplied by the light at their corners, planes over the darkness unlit;
+  meshes rebuilt when a chunk's light changes; lower z-levels lit too with Multi-Z
+- [x] The light of the tile under the mouse in the status bar
+
 ### Stage X — Unorganized TODO
+- [ ] Lighting in screenshots and the mapmanip preview
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)

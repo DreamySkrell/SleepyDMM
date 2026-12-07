@@ -4,12 +4,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::{PipeSkip, Scope, autopipe, autowire, cable_markers};
 use sleepydmm_core::env::{Autowire, CodebaseConfig, Environment, VarValue};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction, diff_maps};
 use sleepydmm_core::mapmanip;
 use sleepydmm_core::var_edit::{sanitize, sanitized};
-use sleepydmm_core::view::{AtomFilter, Visibility};
+use sleepydmm_core::view::{AtomFilter, Lighting, Visibility};
 
 fn aurora_maps(aurora: &Path) -> Vec<PathBuf> {
     let mut maps: Vec<PathBuf> = walkdir::WalkDir::new(aurora.join("maps"))
@@ -517,5 +518,74 @@ fn aurora_mapmanip_configs_check_and_run() -> eyre::Result<()> {
             started.elapsed()
         );
     }
+    Ok(())
+}
+
+/// Lighting of the Horizon: every deck worked out quickly, its fixtures found, its rooms mostly
+/// lit (what is dark is engine rooms and far maintenance), and space fully lit.
+#[test]
+fn aurora_horizon_is_lit() -> eyre::Result<()> {
+    let Some(aurora) = std::env::var_os("SLEEPYDMM_AURORA_DIR").map(PathBuf::from) else {
+        eprintln!("SLEEPYDMM_AURORA_DIR not set, skipping Aurora lighting test");
+        return Ok(());
+    };
+    let env = Environment::load(&aurora.join("aurorastation.dme"))?;
+    let config = CodebaseConfig::for_dme(env.dme()).expect("Aurora config");
+    let rules = config.lighting.clone().expect("Aurora lighting rules");
+    let doc = Document::open(&aurora.join("maps/sccv_horizon/sccv_horizon.dmm"))?;
+    let size = doc.map().size();
+    let mut lighting = Lighting::new(rules, config.pixel_offsets.clone());
+    lighting.sync(&env, &doc);
+    let mut lights = 0;
+    for z in 1..=size.z {
+        let start = std::time::Instant::now();
+        lighting.prepare(&env, doc.map(), z);
+        let took = start.elapsed();
+        let mut dark = 0;
+        let mut floors = 0;
+        let mut space = 0;
+        let mut dark_areas = std::collections::BTreeMap::new();
+        for y in 1..=size.y {
+            for x in 1..=size.x {
+                let coord = Coord3::new(x, y, z);
+                let tile = doc.map().grid().get(coord).unwrap();
+                let light = lighting.tile_light(coord).unwrap();
+                if tile.prefabs.iter().any(|p| p.path == "/area/space") {
+                    assert_eq!(light, [1.0; 3], "space at {coord:?}");
+                    space += 1;
+                } else if tile.prefabs.iter().any(|p| p.path.starts_with("/turf/simulated/floor"))
+                    // Holodeck sources are copied to the holodeck in game, never lit where they are.
+                    && !tile.prefabs.iter().any(|p| p.path.starts_with("/area/horizon/holodeck"))
+                {
+                    floors += 1;
+                    if light.iter().all(|&c| c < 0.05) {
+                        dark += 1;
+                        let area = tile
+                            .prefabs
+                            .iter()
+                            .find(|p| p.path.starts_with("/area"))
+                            .unwrap();
+                        *dark_areas.entry(area.path.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        let mut worst: Vec<_> = dark_areas.into_iter().collect();
+        worst.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        eprintln!("darkest areas: {:?}", &worst[..worst.len().min(8)]);
+        let count = lighting.lights(z).len();
+        lights += count;
+        eprintln!(
+            "z{z}: {count} lights, {floors} floor tiles ({dark} dark), {space} space, {took:?}"
+        );
+        assert!(took.as_secs_f32() < 2.0, "z{z} took {took:?}");
+        if floors > 1000 {
+            assert!(
+                dark * 10 < floors,
+                "z{z}: {dark} of {floors} floor tiles dark"
+            );
+        }
+    }
+    assert!(lights > 500, "{lights} lights");
     Ok(())
 }

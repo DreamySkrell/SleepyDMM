@@ -24,9 +24,9 @@ pub use atlas::{Atlas, AtlasSlot, Page, Region};
 pub use check::{CheckReport, check_prefabs};
 pub use config::{
     Access, AutoDecals, Autopipe, Autowire, CONFIG_VERSION, CodebaseConfig, DIR_NAMES, DeviceRule,
-    DocComments, DoorLayer, DoorPaint, FilterPreset, PaintMarker, PixelOffsets, PortRule,
-    PortShape, Route, SelectRoom, SmoothFlags, SmoothHints, Smoothing, SpawnedPart, Spawner,
-    Tables, TurfCost, WallMaterial, WireRoute,
+    DocComments, DoorLayer, DoorPaint, FilterPreset, LightFixture, Lighting, NightMode,
+    PaintMarker, PixelOffsets, PortRule, PortShape, Route, SelectRoom, SmoothFlags, SmoothHints,
+    Smoothing, SpawnedPart, Spawner, Starlight, Tables, TurfCost, VarIs, WallMaterial, WireRoute,
 };
 pub use environment::{EnvStats, Environment, TypeId, VarValue, is_subpath};
 pub use icons::{IconCache, IconId, Sprite, SpriteError, select_frame};

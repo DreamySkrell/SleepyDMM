@@ -5,8 +5,10 @@
 mod atom_filter;
 mod camera;
 mod chunks;
+mod dir_offsets;
 pub mod door_paint;
 mod geom;
+mod lighting;
 mod looks;
 pub mod smoothing;
 mod visibility;
@@ -20,6 +22,7 @@ pub use chunks::{
     level_quads, place_quad,
 };
 pub use geom::{Point, Rect};
+pub use lighting::{Light, Lighting};
 pub use looks::{Look, LookCache};
 pub use visibility::Visibility;
 

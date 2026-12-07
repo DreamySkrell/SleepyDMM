@@ -435,3 +435,46 @@ vars = ["req_access", "req_one_access"]
 datum = "/datum/access"
 id_var = "id"
 desc_var = "desc"
+
+# Lighting (View > Lighting): how dark the map would be in game, from the lights atoms get at init,
+# worked out as code/modules/lighting/lighting_static/ does. Power, broken bulbs, emergency and
+# alert lighting, hybrid and movable lights aren't modelled.
+[lighting]
+# LIGHTING_PLANE: atoms on it or above are drawn unlit.
+plane = 100
+opacity = "opacity"
+# Atoms of the static light system (STATIC_LIGHT) light up from these at init
+# (code/game/atom/atoms_initializing_EXPENSIVE.dm), if range and power aren't 0.
+range = "light_range"
+power = "light_power"
+color = "light_color"
+system = { var = "light_system", value = 1 }
+# Areas without static lighting (space) get only their base light (code/modules/lighting/).
+area_static = "static_lighting"
+area_base_alpha = "base_lighting_alpha"
+area_base_color = "base_lighting_color"
+
+# Light fixtures (code/modules/power/lights/fixtures.dm): Initialize() picks a colour from the
+# area's palette if randomize_color is set, then update() calls set_light() with the brightness
+# vars, or the night ones in night mode. Only a working bulb (status LIGHT_OK) lights.
+[[lighting.fixtures]]
+types = ["/obj/structure/machinery/light"]
+range = "brightness_range"
+power = "brightness_power"
+color = "brightness_color"
+on = { var = "status", value = 0 }
+random_color = "randomize_color"
+area_colors = "area_lighting"
+night = { night_supported = "supports_nightmode", night = "nightmode", area_night = "starts_with_nightmode", night_range = "night_brightness_range", night_power = "night_brightness_power" }
+
+# Starlight (update_starlight in code/game/turfs/turf.dm and code/game/turfs/space/space.dm): turfs
+# in areas with needs_starlight, and space next to the ship, light up with the sector's starlight.
+# Sectors differ (code/modules/background/space_sectors/); these are the defaults.
+[lighting.starlight]
+range = 1
+power = 1
+color = "#ffffff"
+turf_var = "use_starlight"
+area_var = "needs_starlight"
+space = ["/turf/space"]
+next_to = ["/turf/simulated"]

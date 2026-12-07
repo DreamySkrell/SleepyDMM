@@ -1198,6 +1198,7 @@ impl SleepyApp {
         let edit = EditInput {
             visibility: &self.visibility,
             multi_z: self.multi_z,
+            lighting: self.settings.lighting,
             aim: self.aim_dir,
             ellipse: self.ellipse,
             prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),
@@ -1634,6 +1635,18 @@ impl SleepyApp {
                     if let Some(env) = &mut self.env {
                         env.looks.set_smooth(self.settings.smooth_walls);
                     }
+                }
+                let has_lighting = self
+                    .env
+                    .as_ref()
+                    .is_some_and(|env| env.config.as_ref().is_some_and(|c| c.lighting.is_some()));
+                if ui
+                    .add_enabled(has_lighting, check_item("Lighting", self.settings.lighting))
+                    .on_hover_text("Draw the map as dark or lit as it would be in game, from its light fixtures and other lights, and starlight. The status bar shows the light of the tile under the mouse")
+                    .on_disabled_hover_text("The codebase config doesn't say how lighting works")
+                    .clicked()
+                {
+                    self.settings.lighting = !self.settings.lighting;
                 }
             });
             ui.menu_button("Window", |ui| {
@@ -2455,6 +2468,7 @@ impl SleepyApp {
             let edit = EditInput {
                 visibility: &self.visibility,
                 multi_z: self.multi_z,
+                lighting: self.settings.lighting,
                 aim: self.aim_dir,
                 ellipse: self.ellipse,
                 prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),

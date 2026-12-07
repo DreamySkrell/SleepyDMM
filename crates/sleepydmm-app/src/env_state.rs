@@ -14,6 +14,8 @@ use sleepydmm_core::view::{Look, LookCache};
 pub const ATLAS_PAGE: u32 = 4096;
 
 pub struct EnvState {
+    /// Unique to each environment loaded, so views know when theirs was replaced.
+    pub id: u64,
     pub env: Environment,
     pub config: Option<CodebaseConfig>,
     /// The access datums, if the config says how to find them.
@@ -44,7 +46,9 @@ impl EnvState {
         let access = (config.as_ref().and_then(|config| config.access.as_ref()))
             .map(|access| AccessIds::load(&env, access))
             .unwrap_or_default();
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         EnvState {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             env,
             config,
             access,

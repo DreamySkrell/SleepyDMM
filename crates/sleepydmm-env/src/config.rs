@@ -66,6 +66,98 @@ pub struct CodebaseConfig {
     /// are plain values.
     #[serde(default)]
     pub access: Option<Access>,
+    /// How light falls on the map, for View > Lighting; without it, there is no lighting.
+    #[serde(default)]
+    pub lighting: Option<Lighting>,
+}
+
+/// Lighting: how lit the map would be in game, from the lights the code gives atoms when they are
+/// made, ignoring all that happens later (power, broken bulbs...). The light itself is worked out
+/// as Aurora's static lighting does (`code/modules/lighting/lighting_static/`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lighting {
+    /// Atoms on this plane or above are drawn over the darkness, unlit (`LIGHTING_PLANE`).
+    pub plane: i32,
+    /// The var making an atom block light (and sight) when true.
+    pub opacity: String,
+    /// Any atom (but areas) whose `system` var is the static light system lights up from these
+    /// vars, as atoms do at init.
+    pub range: String,
+    pub power: String,
+    pub color: String,
+    pub system: VarIs,
+    /// Areas: lights light a tile only if its area's `area_static` var is true, and every tile
+    /// of an area gets `area_base_color` at `area_base_alpha` (0 to 255) on top.
+    pub area_static: String,
+    pub area_base_alpha: String,
+    pub area_base_color: String,
+    /// Light fixtures, whose light comes from vars of their own; the first rule covering a type
+    /// applies, and the generic one above doesn't.
+    #[serde(default)]
+    pub fixtures: Vec<LightFixture>,
+    /// Starlight that turfs give off; without it, none do.
+    #[serde(default)]
+    pub starlight: Option<Starlight>,
+}
+
+/// Starlight (Aurora's `update_starlight()`): turfs whose `turf_var` is true light up if their
+/// area's `area_var` is true, or if they are of `space` (with subtypes) and one of the eight
+/// tiles around has a turf of `next_to`. Its range, power and colour depend on where the ship is
+/// in game; these are the ones used.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Starlight {
+    pub range: f32,
+    pub power: f32,
+    pub color: String,
+    pub turf_var: String,
+    pub area_var: String,
+    pub space: Vec<String>,
+    pub next_to: Vec<String>,
+}
+
+/// A var holding a given number.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VarIs {
+    pub var: String,
+    pub value: i32,
+}
+
+/// Light fixtures (types with subtypes) that light up as `set_light(range, power, color)` from
+/// these vars.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightFixture {
+    pub types: Vec<String>,
+    pub range: String,
+    pub power: String,
+    pub color: String,
+    /// Lit only when this holds (a working bulb).
+    #[serde(default)]
+    pub on: Option<VarIs>,
+    /// When this var is true, the colour is one of the list in the area's `area_colors` var,
+    /// picked by the fixture's place, so it stays the same.
+    #[serde(default)]
+    pub random_color: Option<String>,
+    #[serde(default)]
+    pub area_colors: Option<String>,
+    /// Fixtures with `night_supported` true are in night mode when their own `night` var or
+    /// their area's `area_night` var is true, and then light up from `night_range` and
+    /// `night_power`.
+    #[serde(default)]
+    pub night: Option<NightMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NightMode {
+    pub night_supported: String,
+    pub night: String,
+    pub area_night: String,
+    pub night_range: String,
+    pub night_power: String,
 }
 
 /// Access lists: vars whose values are lists of access ids, and the datums that give each id
@@ -510,6 +602,24 @@ impl CodebaseConfig {
         }
         if let Some(path) = config.screenshot.blank.iter().find(|p| !p.starts_with('/')) {
             return Err(error(format!("screenshot: {path:?} is not a type path")));
+        }
+        if let Some(lighting) = &config.lighting {
+            let starlight = lighting.starlight.iter();
+            let types = (lighting.fixtures.iter().flat_map(|rule| &rule.types))
+                .chain(starlight.flat_map(|star| star.space.iter().chain(&star.next_to)));
+            if let Some(path) = types.into_iter().find(|p| !p.starts_with('/')) {
+                return Err(error(format!("lighting: {path:?} is not a type path")));
+            }
+            if let Some(rule) = lighting
+                .fixtures
+                .iter()
+                .find(|rule| rule.random_color.is_some() != rule.area_colors.is_some())
+            {
+                return Err(error(format!(
+                    "lighting: fixtures {:?} need both random_color and area_colors, or neither",
+                    rule.types
+                )));
+            }
         }
         if let Some(pipes) = &config.autopipe {
             let shapes = [&pipes.simple, &pipes.manifold, &pipes.manifold4w];

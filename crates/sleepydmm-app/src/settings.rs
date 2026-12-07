@@ -44,6 +44,8 @@ pub struct Settings {
     /// Atoms are drawn as in game (View > Draw as in Game): walls, windows and tables smoothed,
     /// doors painted.
     pub smooth_walls: bool,
+    /// The map is drawn as lit in game (View > Lighting).
+    pub lighting: bool,
     /// Add picks the dir by the mouse's place in the tile.
     pub aim_dir: bool,
     /// The Circle tool's width, height and band.
@@ -84,6 +86,7 @@ impl Default for Settings {
             latest_release: None,
             multi_z: true,
             smooth_walls: true,
+            lighting: false,
             aim_dir: false,
             ellipse: [7, 7, 1],
             screenshot_selection: false,

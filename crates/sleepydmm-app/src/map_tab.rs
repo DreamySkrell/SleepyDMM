@@ -33,7 +33,8 @@ use sleepydmm_core::selection::Selection;
 use sleepydmm_core::shapes::Ellipse;
 use sleepydmm_core::tools::{AtomRef, Mark, Preview, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::view::{
-    self, AtomFilter, Camera, ChunkCache, ChunkId, Point, Visibility, map_world_size, tile_at,
+    self, AtomFilter, Camera, ChunkCache, ChunkId, Lighting, Point, Visibility, map_world_size,
+    tile_at,
 };
 use sleepydmm_core::workspace::{DocId, Tab, ViewId};
 
@@ -109,6 +110,8 @@ impl ManipShown<'_> {
 pub struct EditInput<'a> {
     pub visibility: &'a Visibility,
     pub multi_z: bool,
+    /// Draw the map as lit in game (View > Lighting).
+    pub lighting: bool,
     /// The prefab Add, Fill and Replace place.
     pub prefab: Option<&'a Prefab>,
     /// The toolbar's Aim Dir toggle.
@@ -189,7 +192,7 @@ pub struct MapView {
     pub z: i32,
     chunks: ChunkCache,
     /// Meshes of each chunk seen so far, with the chunk version they were built from.
-    meshes: HashMap<ChunkId, (u64, Vec<Arc<Mesh>>)>,
+    meshes: HashMap<ChunkId, ChunkMeshes>,
     needs_fit: bool,
     /// Wheel movement not yet turned into zoom steps.
     wheel: f32,
@@ -223,6 +226,16 @@ pub struct MapView {
     comments: Option<comments::Comments>,
     /// What a mapmanip preview of the map is drawn from, while one is shown.
     manip: Option<ManipLayer>,
+    /// The map's lighting while View > Lighting is on, and the environment it is of
+    /// ([`EnvState::id`]).
+    lighting: Option<(u64, Lighting)>,
+}
+
+/// The meshes of a chunk, and the chunk and light versions they were built from.
+struct ChunkMeshes {
+    version: u64,
+    light: u64,
+    meshes: Vec<Arc<Mesh>>,
 }
 
 /// The chunks and meshes of a mapmanip preview, drawn in place of the map's own.
@@ -230,7 +243,7 @@ struct ManipLayer {
     /// [`ManipShown::generation`] the chunks are of.
     generation: u64,
     chunks: ChunkCache,
-    meshes: HashMap<ChunkId, (u64, Vec<Arc<Mesh>>)>,
+    meshes: HashMap<ChunkId, ChunkMeshes>,
 }
 
 /// Tiles in focus, and the runs of tiles outside them for a map of `size`, to dim.
@@ -264,6 +277,7 @@ impl MapView {
             focus_tiles: None,
             comments: None,
             manip: None,
+            lighting: None,
         }
     }
 
@@ -526,6 +540,16 @@ impl MapTab<'_> {
             };
             ui.monospace(text)
                 .on_hover_text("Tile coordinates of the mouse");
+            if let (Some((_, lighting)), Some((x, y))) = (&self.view.lighting, self.view.hovered)
+                && let Some(light) = lighting.tile_light(Coord3::new(x, y, self.view.z))
+            {
+                ui.separator();
+                let brightest = light.iter().copied().fold(0.0, f32::max);
+                ui.monospace(format!("Light {:3.0}%", brightest * 100.0))
+                    .on_hover_text(
+                        "How lit the middle of the tile under the mouse is in game: its                          brightest colour channel, 0% being black",
+                    );
+            }
             if let Some((atom, _)) = &self.view.hovered_atom {
                 ui.separator();
                 ui.monospace(&atom.prefab.path)
@@ -649,6 +673,7 @@ impl MapTab<'_> {
 
         // Bring the chunks in view up to date, lower z-levels too if they're drawn.
         self.view.chunks.sync(self.doc);
+        self.sync_lighting(env, edit.lighting && edit.manip.is_none(), multi_z);
         self.view.chunks.sync_looks(env.looks.generation());
         if let Some(layer) = &mut self.view.manip {
             layer.chunks.sync_looks(env.looks.generation());
@@ -1040,6 +1065,32 @@ impl MapTab<'_> {
         }
     }
 
+    /// Keeps the lighting up to date with the map, for the z-levels drawn, while `on`; drops it
+    /// otherwise, or when the environment has no lighting rules.
+    fn sync_lighting(&mut self, env: &EnvState, on: bool, multi_z: bool) {
+        let config = env.config.as_ref();
+        let rules = config.and_then(|config| config.lighting.as_ref());
+        let (true, Some(rules), Some(config)) = (on, rules, config) else {
+            self.view.lighting = None;
+            return;
+        };
+        if self
+            .view
+            .lighting
+            .as_ref()
+            .is_none_or(|(id, _)| *id != env.id)
+        {
+            let lighting = Lighting::new(rules.clone(), config.pixel_offsets.clone());
+            self.view.lighting = Some((env.id, lighting));
+        }
+        let (_, lighting) = self.view.lighting.as_mut().expect("set above");
+        lighting.sync(&env.env, self.doc);
+        let first_z = if multi_z { 1 } else { self.view.z };
+        for z in first_z..=self.view.z {
+            lighting.prepare(&env.env, self.doc.map(), z);
+        }
+    }
+
     /// Keeps the mapmanip preview's chunks to what `manip` shows (dropped when it shows nothing).
     fn sync_manip(&mut self, manip: Option<&ManipShown>) {
         let Some(manip) = manip else {
@@ -1092,16 +1143,32 @@ impl MapTab<'_> {
         z: i32,
         visible: view::Rect,
     ) {
-        let (chunks, meshes) = match &mut self.view.manip {
-            Some(layer) => (&layer.chunks, &mut layer.meshes),
-            None => (&self.view.chunks, &mut self.view.meshes),
+        let (chunks, meshes, lighting) = match &mut self.view.manip {
+            Some(layer) => (&layer.chunks, &mut layer.meshes, None),
+            None => (
+                &self.view.chunks,
+                &mut self.view.meshes,
+                self.view.lighting.as_ref().map(|(_, lighting)| lighting),
+            ),
         };
         for (id, chunk) in chunks.visible(z, visible) {
-            let entry = meshes.entry(id).or_insert((0, Vec::new()));
-            if entry.0 != chunk.version {
-                *entry = (chunk.version, chunk_meshes(env, &chunk.quads));
+            let light = lighting.map_or(0, |lighting| lighting.version(id));
+            let entry = meshes.entry(id).or_insert(ChunkMeshes {
+                version: 0,
+                light: 0,
+                meshes: Vec::new(),
+            });
+            if entry.version != chunk.version || entry.light != light {
+                let lit = lighting
+                    .filter(|_| light != 0)
+                    .map(|lighting| (lighting, z));
+                *entry = ChunkMeshes {
+                    version: chunk.version,
+                    light,
+                    meshes: chunk_meshes(env, &chunk.quads, lit),
+                };
             }
-            for mesh in &entry.1 {
+            for mesh in &entry.meshes {
                 painter.add(Shape::Mesh(mesh.clone()));
             }
             self.view.quads_drawn += chunk.quads.len();
@@ -1161,8 +1228,57 @@ impl MapTab<'_> {
 }
 
 /// Meshes for a chunk's quads, in order; consecutive quads on the same atlas page share one.
-fn chunk_meshes(env: &EnvState, quads: &[view::Quad]) -> Vec<Arc<Mesh>> {
-    quad_meshes(env, quads, |color| color)
+/// With `lit` (the lighting, and the z-level), each corner of a quad is multiplied by the light
+/// there, unless the quad's plane is drawn over the darkness.
+fn chunk_meshes(
+    env: &EnvState,
+    quads: &[view::Quad],
+    lit: Option<(&Lighting, i32)>,
+) -> Vec<Arc<Mesh>> {
+    let Some((lighting, z)) = lit else {
+        return quad_meshes(env, quads, |color| color);
+    };
+    let mut meshes: Vec<Mesh> = Vec::new();
+    let mut last_page = None;
+    for quad in quads {
+        if last_page != Some(quad.page) {
+            meshes.push(Mesh::with_texture(env.texture(quad.page)));
+            last_page = Some(quad.page);
+        }
+        let mesh = meshes.last_mut().expect("pushed above");
+        let [u0, v0, u1, v1] = quad.uv;
+        let [r, g, b, a] = quad.color;
+        let rect = to_rect(quad.rect);
+        mesh.add_rect_with_uv(
+            rect,
+            Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
+            Color32::from_rgba_unmultiplied(r, g, b, a),
+        );
+        if quad.plane >= lighting.plane() {
+            continue;
+        }
+        // add_rect_with_uv's vertices: left top, right top, left bottom, right bottom.
+        let corners = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.left_bottom(),
+            rect.right_bottom(),
+        ];
+        let first = mesh.vertices.len() - 4;
+        for (vertex, corner) in mesh.vertices[first..].iter_mut().zip(corners) {
+            let Some(light) = lighting.light_at(z, quad.tile, to_point(corner.to_vec2())) else {
+                continue;
+            };
+            let channel = |c: u8, l: f32| (c as f32 * l).round() as u8;
+            vertex.color = Color32::from_rgba_unmultiplied(
+                channel(r, light[0]),
+                channel(g, light[1]),
+                channel(b, light[2]),
+                a,
+            );
+        }
+    }
+    meshes.into_iter().map(Arc::new).collect()
 }
 
 /// Meshes for quads, each drawn in `color` of its own colour.

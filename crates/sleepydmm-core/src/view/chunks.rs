@@ -38,6 +38,8 @@ pub struct Quad {
     pub uv: [f32; 4],
     /// Unpremultiplied RGBA tint.
     pub color: [u8; 4],
+    /// The atom's plane (lighting leaves those above its own unlit).
+    pub plane: i32,
     /// The atom drawn: its tile (x, y; the chunk has the z) and index in the tile's prefabs.
     pub tile: [i32; 2],
     pub index: usize,
@@ -356,6 +358,7 @@ pub fn place_quad(look: &Look, x: i32, y: i32, index: usize, size: Coord3) -> Op
         rect: Rect::from_min_size(min, Point::new(width, height)),
         uv: look.uv,
         color: look.color,
+        plane: look.order.plane,
         tile: [x, y],
         index,
     })
