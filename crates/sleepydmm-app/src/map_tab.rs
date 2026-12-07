@@ -231,6 +231,8 @@ pub struct MapView {
     pub(crate) quick_drag: bool,
     /// The mouse position in world pixels, when over the map view.
     hover_world: Option<Point>,
+    /// The mouse was over the map view last frame.
+    pointer_inside: bool,
     /// The topmost visible atom under the mouse, and where it is drawn.
     pub hovered_atom: Option<(AtomRef, view::Quad)>,
     pub tools: ToolState,
@@ -292,6 +294,7 @@ impl MapView {
             menu_tile: None,
             quick_drag: false,
             hover_world: None,
+            pointer_inside: false,
             hovered_atom: None,
             tools: ToolState::default(),
             building: true,
@@ -1309,6 +1312,16 @@ impl MapTab<'_> {
         rect: Rect,
         focused: bool,
     ) {
+        // Typing in a text box (a var's value, a filter) ends when the mouse comes onto the map
+        // or presses any button on it, taking what was typed: then middle-drag panning, Space
+        // and the tool hotkeys go to the map instead of into the box.
+        let inside = response.contains_pointer();
+        let pressed = inside && ui.input(|i| i.pointer.any_pressed());
+        if (inside && !self.view.pointer_inside || pressed) && ui.ctx().egui_wants_keyboard_input()
+        {
+            ui.ctx().memory_mut(|memory| memory.stop_text_input());
+        }
+        self.view.pointer_inside = inside;
         // Middle drag pans; so does moving the mouse over the map with Space held (no click
         // needed), unless Space is being typed into a text box.
         let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();

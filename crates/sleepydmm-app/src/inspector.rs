@@ -19,7 +19,7 @@ use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
 use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery};
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
-use sleepydmm_core::var_input::var_input;
+use sleepydmm_core::var_input::{VarInput, text_of, text_value, var_input};
 use sleepydmm_core::workspace::{DocId, Workspace};
 
 use std::path::PathBuf;
@@ -167,6 +167,8 @@ pub struct Inspector {
     vars: Option<(String, Vec<VarRow>)>,
     /// The var whose value is being typed, and the text so far.
     editing: Option<(String, String)>,
+    /// Text vars typed as written (in quotes) rather than as text.
+    raw_text: Vec<String>,
     /// Why the last typed value wasn't taken.
     error: Option<String>,
     /// A pixel offset being dragged or a colour being picked.
@@ -203,6 +205,7 @@ impl Default for Inspector {
             mode: Mode::Prefab,
             vars: None,
             editing: None,
+            raw_text: Vec::new(),
             error: None,
             live: None,
             modified_only: false,
@@ -710,14 +713,15 @@ impl Inspector {
                     if row.instance && !row.read_only || input.is_some() {
                         value_right -= row_height + pad / 2.0;
                     }
-                    if let Some(input) = input {
+                    if let Some(input) = &input {
                         value_right -= var_inputs::show(
                             ui,
                             pos2(value_right, rect.top()),
                             row_height,
                             row,
-                            &input,
+                            input,
                             dir_count,
+                            self.raw_text.contains(&row.name),
                             &mut events,
                         ) + pad / 2.0;
                     }
@@ -745,9 +749,16 @@ impl Inspector {
                         pos2(split + pad, rect.top()),
                         pos2(value_right, rect.bottom()),
                     );
+                    // A text var is typed without quotes, unless it is set to be typed as written.
+                    let shown = (input == Some(VarInput::Text(true))
+                        && !self.raw_text.contains(&row.name))
+                    .then(|| text_of(&row.value))
+                    .flatten();
+                    let as_text = shown.is_some();
+                    let shown = shown.unwrap_or_else(|| row.value.clone());
                     let mut text = match &self.editing {
                         Some((name, text)) if *name == row.name => text.clone(),
-                        _ => row.value.clone(),
+                        _ => shown.clone(),
                     };
                     let mut edit = egui::TextEdit::singleline(&mut text)
                         .id(ui.make_persistent_id(("var", &row.name)))
@@ -772,8 +783,8 @@ impl Inspector {
                     }
                     if response.lost_focus() {
                         self.editing = None;
-                        if !escape && text != row.value {
-                            typed = Some((row.name.clone(), text));
+                        if !escape && text != shown {
+                            typed = Some((row.name.clone(), text, as_text));
                         }
                     }
                 }
@@ -806,6 +817,14 @@ impl Inspector {
                 var: Some(VarQuery::same_as(&env.env, &prefab, &name)),
             }));
         }
+        if let Some(name) = events.raw_toggle.take() {
+            match self.raw_text.iter().position(|raw| *raw == name) {
+                Some(index) => {
+                    self.raw_text.remove(index);
+                }
+                None => self.raw_text.push(name),
+            }
+        }
         if let Some(name) = toggle_access {
             self.access_search.clear();
             self.access_open = match &self.access_open {
@@ -829,8 +848,13 @@ impl Inspector {
             Some(change)
         } else if let Some(name) = reset {
             Some((name, VarChange::Reset))
-        } else if let Some((name, text)) = typed {
-            match parse_var_text(&text) {
+        } else if let Some((name, text, as_text)) = typed {
+            let value = if as_text {
+                Ok(text_value(&text))
+            } else {
+                parse_var_text(&text)
+            };
+            match value {
                 Ok(value) => Some((name, VarChange::Set(value))),
                 Err(error) => {
                     self.error = Some(format!("{name}: {} ({text})", error.message));

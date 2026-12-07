@@ -1,5 +1,6 @@
 //! Inputs of the variables panel beyond the text box: a list of dirs for `dir`, a colour picker
-//! for `color`, and dragging for `pixel_x` and `pixel_y`.
+//! for `color`, dragging for `pixel_x` and `pixel_y`, and text typed without quotes for `name`
+//! and `desc` ([`text_of`], [`text_value`]).
 //!
 //! The picker and the dragging change the map as they go and make one undo step ([`LiveEdit`]).
 
@@ -20,12 +21,24 @@ pub enum VarInput {
     Color(Option<[u8; 3]>),
     /// `pixel_x` or `pixel_y`.
     Pixels(f32),
+    /// A var that only ever holds text ([`TEXT_VARS`]), typed without quotes; `false` if its
+    /// value isn't text (null, a number, a string over lines), so it is edited as written.
+    Text(bool),
 }
+
+/// Vars that only ever hold text, so they are typed without quotes.
+pub const TEXT_VARS: [&str; 2] = ["name", "desc"];
 
 /// The extra input of a var's row, if it has one: only for vars a map can set, and only for
 /// values the input can show. Other values are edited as text.
 pub fn var_input(row: &VarRow) -> Option<VarInput> {
-    if row.read_only || !matches!(row.name.as_str(), "dir" | "color" | "pixel_x" | "pixel_y") {
+    if row.read_only {
+        return None;
+    }
+    if TEXT_VARS.contains(&row.name.as_str()) {
+        return Some(VarInput::Text(text_of(&row.value).is_some()));
+    }
+    if !matches!(row.name.as_str(), "dir" | "color" | "pixel_x" | "pixel_y") {
         return None;
     }
     let value = parse_var_text(&row.value).ok();
@@ -113,6 +126,61 @@ pub fn color_value(old: &str, rgb: [u8; 3]) -> Constant {
         .unwrap_or_default();
     let [r, g, b] = rgb;
     Constant::string(format!("#{r:02x}{g:02x}{b:02x}{alpha}"))
+}
+
+/// The text of a string value as written (`"a \"b\""`), as it is typed without quotes
+/// (`a "b"`): the quotes inside lose their backslash, and every other escape (`\improper`, `\n`)
+/// stays as it is. `None` if the value isn't a string on one line.
+pub fn text_of(value: &str) -> Option<String> {
+    let Ok(Constant::String(raw)) = parse_var_text(value) else {
+        return None;
+    };
+    if raw.contains('\n') {
+        return None;
+    }
+    let mut text = String::with_capacity(raw.len());
+    let mut backslashes = 0;
+    for c in raw.chars() {
+        if c == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        if c == '"' {
+            // A quote in a string read from a map is always escaped (an odd run of backslashes).
+            if backslashes % 2 == 0 {
+                return None;
+            }
+            backslashes -= 1;
+        }
+        text.extend(std::iter::repeat_n('\\', backslashes));
+        backslashes = 0;
+        text.push(c);
+    }
+    text.extend(std::iter::repeat_n('\\', backslashes));
+    Some(text)
+}
+
+/// The string value of typed text, the reverse of [`text_of`]: a quote gets a backslash unless
+/// one already escapes it, and a backslash at the end gets another, so that it can't escape the
+/// closing quote. Empty text is the empty string, never null.
+pub fn text_value(text: &str) -> Constant {
+    let mut raw = String::with_capacity(text.len() + 2);
+    let mut backslashes = 0;
+    for c in text.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else {
+            if c == '"' && backslashes % 2 == 0 {
+                raw.push('\\');
+            }
+            backslashes = 0;
+        }
+        raw.push(c);
+    }
+    if backslashes % 2 == 1 {
+        raw.push('\\');
+    }
+    Constant::string(raw)
 }
 
 /// A pixel offset dragged `distance` pixels from `start`, in whole steps.
@@ -280,6 +348,63 @@ mod tests {
         assert_eq!(input("pixel_y", "null"), Some(VarInput::Pixels(0.0)));
         assert_eq!(input("pixel_y", "\"up\""), None);
         assert_eq!(input("layer", "3"), None);
+        assert_eq!(input("name", r#""thing""#), Some(VarInput::Text(true)));
+        assert_eq!(input("desc", r#""""#), Some(VarInput::Text(true)));
+        assert_eq!(input("name", "null"), Some(VarInput::Text(false)));
+        assert_eq!(input("desc", "5"), Some(VarInput::Text(false)));
+    }
+
+    #[test]
+    fn text_is_typed_without_quotes() {
+        assert_eq!(text_of(r#""a crate""#).as_deref(), Some("a crate"));
+        assert_eq!(text_of(r#""""#).as_deref(), Some(""));
+        assert_eq!(text_of(r#""say \"hi\"""#).as_deref(), Some(r#"say "hi""#));
+        assert_eq!(text_of(r#""\improper x""#).as_deref(), Some(r"\improper x"));
+        assert_eq!(text_of(r#""a\\\"b""#).as_deref(), Some(r#"a\\"b"#));
+        assert_eq!(text_of(r#""end\\""#).as_deref(), Some(r"end\\"));
+        assert_eq!(text_of("null"), None);
+        assert_eq!(text_of("5"), None);
+        assert_eq!(text_of(r#"list("a")"#), None);
+    }
+
+    #[test]
+    fn typed_text_becomes_a_string() {
+        let written = |text: &str| sleepydmm_map::format_value(&text_value(text));
+        assert_eq!(written("a crate"), r#""a crate""#);
+        assert_eq!(written(""), r#""""#);
+        assert_eq!(written(r#"say "hi""#), r#""say \"hi\"""#);
+        // Already escaped: kept.
+        assert_eq!(written(r#"say \"hi\""#), r#""say \"hi\"""#);
+        assert_eq!(written(r"\improper x"), r#""\improper x""#);
+        // A backslash at the end can't escape the closing quote.
+        assert_eq!(written(r"end\"), r#""end\\""#);
+    }
+
+    #[test]
+    fn text_round_trips() {
+        for value in [
+            r#""a crate""#,
+            r#""""#,
+            r#""say \"hi\"""#,
+            r#""\improper \"x\" \\ y""#,
+            r#""a\\\"b""#,
+            r#""end\\""#,
+            r#""\"""#,
+        ] {
+            let text = text_of(value).unwrap();
+            assert_eq!(sleepydmm_map::format_value(&text_value(&text)), value);
+        }
+        for text in [
+            "plain",
+            r#"he said "no""#,
+            r"back\\slash",
+            r"\the x",
+            "\"",
+            "",
+        ] {
+            let value = sleepydmm_map::format_value(&text_value(text));
+            assert_eq!(text_of(&value).as_deref(), Some(text), "{value}");
+        }
     }
 
     #[test]

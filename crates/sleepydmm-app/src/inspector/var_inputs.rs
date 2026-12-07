@@ -1,5 +1,6 @@
 //! The inputs beside the text box of some vars (`sleepydmm_core::var_input`): arrows and a list
-//! for `dir`, a colour swatch for `color`, and a handle to drag for `pixel_x` and `pixel_y`.
+//! for `dir`, a colour swatch for `color`, a handle to drag for `pixel_x` and `pixel_y`, and for
+//! text vars (`name`, `desc`) a toggle between typing text and typing the value as written.
 //!
 //! Dragging and picking change the map as they go, and end as one undo step when the mouse is let
 //! go of or the picker closes.
@@ -31,6 +32,8 @@ pub struct InputEvents {
     color: Option<(String, String, [u8; 3])>,
     /// The var whose picker is open.
     picker: Option<String>,
+    /// A text var switched between typing text and typing the value as written.
+    pub raw_toggle: Option<String>,
 }
 
 /// What holds a live edit open.
@@ -85,7 +88,9 @@ fn square(
     response
 }
 
-/// Shows the input of `row`, ending at `right_top`. Returns how wide it is.
+/// Shows the input of `row`, ending at `right_top`. Returns how wide it is. `raw`: a text var is
+/// typed as written.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     right_top: Pos2,
@@ -93,6 +98,7 @@ pub fn show(
     row: &VarRow,
     input: &VarInput,
     dir_count: u32,
+    raw: bool,
     events: &mut InputEvents,
 ) -> f32 {
     let name = &row.name;
@@ -185,6 +191,27 @@ pub fn show(
             {
                 events.drag = Some((name.clone(), origin.x, value));
             }
+            size
+        }
+        VarInput::Text(true) => {
+            let hover = if raw {
+                "Typed as written, in quotes with escapes. Click to type it as text"
+            } else {
+                "Typed as text, without quotes. Click to type it as written, in quotes"
+            };
+            let button = egui::Button::new(egui::RichText::new("\"\"").monospace())
+                .small()
+                .selected(raw);
+            if ui.put(slot(1.0), button).on_hover_text(hover).clicked() {
+                events.raw_toggle = Some(name.clone());
+            }
+            size
+        }
+        VarInput::Text(false) => {
+            let id = ui.make_persistent_id("var-not-text");
+            square(ui, slot(1.0), id, "⚠", None).on_hover_text(format!(
+                "{name} should be text, but this isn't: it is typed as written. Type it in                  quotes, or reset it"
+            ));
             size
         }
     }

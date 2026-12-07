@@ -337,8 +337,9 @@ with the features that use them.
   or another map is current, the panel drops back to prefab mode.
 - Var inputs (`var_input`): beside their text box, `dir` has previous/next buttons (clockwise) and
   a list of the icon state's dirs, `color` (holding a hex colour or nothing) a swatch with a
-  picker, and `pixel_x`/`pixel_y` a handle to drag, a pixel per point. A picked colour is written
-  `"#rrggbb"`, keeping any alpha digits. The picker and the drag edit the map as they go
+  picker, `pixel_x`/`pixel_y` a handle to drag, a pixel per point, and the text vars `name` and
+  `desc` a toggle between typing text (no quotes) and typing as written. A picked colour is
+  written `"#rrggbb"`, keeping any alpha digits. The picker and the drag edit the map as they go
   (`LiveEdit`) and make one undo step when the picker closes or the mouse is let go of, none if
   the value ends where it began. In prefab mode the copies are chosen at the start, so a value
   passing through that of another prefab doesn't pick up its copies. Anything else that commits
@@ -1226,6 +1227,13 @@ See [Smoothing](#smoothing).
   hover of the value (`access_view.rs`, `core::access`)
 - [x] Map comments in screenshots, as the view writes them (`comment_text`; see
   [Rendering](#rendering))
+- [x] Text vars (`name`, `desc`; `TEXT_VARS`) typed as text, without quotes, in the variables
+  panel and the tile inspector: a `"` gets its backslash, other escapes (`\improper`) stay as
+  typed, and empty text is `""`, never null (`text_of`, `text_value`). A `""` toggle beside the
+  box types it as written instead; a value that isn't text (null, a number, from another editor)
+  is shown as written with a ⚠
+- [x] Typing in a text box ends (taking what was typed) when the mouse comes onto the map or
+  presses any button on it, so middle-drag, Space and the tool hotkeys go to the map
 
 ### Stage 16 — mapmanip (done)
 See [Mapmanip](#mapmanip). Example: `maps/away/scenarios/modular_freelancer_ship` (seven

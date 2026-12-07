@@ -11,6 +11,7 @@ use sleepydmm_core::map::{AtomKind, Constant, Coord3, atom_kind};
 use sleepydmm_core::tile_edit::{MoveTo, can_move, menu_order, move_atom};
 use sleepydmm_core::tools::{AtomRef, edit_atom};
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, parse_var_text};
+use sleepydmm_core::var_input::{VarInput, text_of, text_value, var_input};
 use sleepydmm_core::view::Visibility;
 use sleepydmm_core::workspace::{DocId, Workspace};
 
@@ -308,9 +309,16 @@ impl TileInspector {
         }
         ui.label(name);
         let key = (index, row.name.clone());
+        // A text var holding text is typed without quotes (the variables panel can type it as
+        // written).
+        let shown = (var_input(row) == Some(VarInput::Text(true)))
+            .then(|| text_of(&row.value))
+            .flatten();
+        let as_text = shown.is_some();
+        let shown = shown.unwrap_or_else(|| row.value.clone());
         let mut text = match &self.editing {
             Some((editing, text)) if *editing == key => text.clone(),
-            _ => row.value.clone(),
+            _ => shown.clone(),
         };
         let response = ui.add(
             egui::TextEdit::singleline(&mut text)
@@ -325,8 +333,13 @@ impl TileInspector {
         }
         if response.lost_focus() {
             self.editing = None;
-            if !escape && text != row.value {
-                match parse_var_text(&text) {
+            if !escape && text != shown {
+                let value = if as_text {
+                    Ok(text_value(&text))
+                } else {
+                    parse_var_text(&text)
+                };
+                match value {
                     Ok(value) => {
                         self.error = None;
                         change = Some(VarChange::Set(value));
