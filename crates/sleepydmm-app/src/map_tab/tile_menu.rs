@@ -17,7 +17,7 @@ use sleepydmm_core::tile_edit::{
 };
 use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
-use super::{EditInput, MapTab, TabOutput, TileAction, edit_error};
+use super::{EditInput, ManipShown, MapTab, TabOutput, TileAction, edit_error};
 use crate::connect::Connect;
 use crate::decals;
 use crate::env_state::EnvState;
@@ -185,6 +185,10 @@ impl MapTab<'_> {
         let Some(coord) = self.view.menu_tile else {
             return;
         };
+        if let Some(manip) = &edit.manip {
+            manip_menu(ui, manip, coord, output);
+            return;
+        }
         let Some(tile) = self.doc.map().grid().get(coord) else {
             ui.close();
             return;
@@ -605,6 +609,35 @@ impl MapTab<'_> {
             self.doc.commit();
         }
         error
+    }
+}
+
+/// The tile menu while a mapmanip preview is shown: the map can't be edited, and what is drawn
+/// is not the map's own atoms.
+fn manip_menu(ui: &mut egui::Ui, manip: &ManipShown, coord: Coord3, output: &mut TabOutput) {
+    ui.set_max_width(MENU_WIDTH);
+    ui.add_enabled(
+        false,
+        egui::Button::new(format!("X:{:03} Y:{:03} Z:{}", coord.x, coord.y, coord.z)),
+    );
+    if let Some(index) = manip.region_at(coord) {
+        let label = &manip.regions[index].2;
+        if ui
+            .button(format!("Edit Source ({label})"))
+            .on_hover_text("Open the submaps file this submap came from, and show it there")
+            .clicked()
+        {
+            output.manip_source = Some(index);
+            ui.close();
+        }
+    }
+    if ui
+        .button("Stop Mapmanip Preview")
+        .on_hover_text("Stop the preview, to edit the map again")
+        .clicked()
+    {
+        output.stop_manip = true;
+        ui.close();
     }
 }
 

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use sleepydmm_core::autoconnect::{PipeSkip, Scope, autopipe, autowire, cable_markers};
 use sleepydmm_core::env::{Autowire, CodebaseConfig, Environment, VarValue};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction, diff_maps};
+use sleepydmm_core::mapmanip;
 use sleepydmm_core::var_edit::{sanitize, sanitized};
 use sleepydmm_core::view::{AtomFilter, Visibility};
 
@@ -466,5 +467,55 @@ fn aurora_tables_and_doors_are_drawn_as_in_game() -> eyre::Result<()> {
     );
     assert!(layers.iter().all(|l| l.icon_state == "closed"));
     assert_eq!(layers[2].color, [0x90, 0x92, 0x99, 255]);
+    Ok(())
+}
+
+/// Every Aurora map with a mapmanip config passes its checks and runs with a few seeds, as the
+/// game would run it.
+#[test]
+fn aurora_mapmanip_configs_check_and_run() -> eyre::Result<()> {
+    let Some(aurora) = std::env::var_os("SLEEPYDMM_AURORA_DIR").map(PathBuf::from) else {
+        eprintln!("SLEEPYDMM_AURORA_DIR not set, skipping Aurora mapmanip test");
+        return Ok(());
+    };
+    let env = Environment::load(&aurora.join("aurorastation.dme"))?;
+    let known = |path: &str| env.find(path).is_some();
+    let maps: Vec<PathBuf> = aurora_maps(&aurora)
+        .into_iter()
+        .filter(|p| mapmanip::config_path(p).exists())
+        .collect();
+    assert!(maps.len() >= 10, "found only {} configs", maps.len());
+    for path in &maps {
+        let started = std::time::Instant::now();
+        let map = GridMap::from_file(path)?;
+        let dir = path.parent().unwrap();
+        let config = mapmanip::read_config(&mapmanip::config_path(path))?;
+        let problems = mapmanip::check(&map, dir, &config, &[], Some(&known));
+        assert!(problems.is_empty(), "{}: {problems:#?}", path.display());
+        let inserts = mapmanip::submap_inserts(&config).len();
+        for seed in 0..4 {
+            let options = mapmanip::Options {
+                seed,
+                ..mapmanip::Options::default()
+            };
+            let outcome = mapmanip::run(&map, dir, &config, &options)
+                .map_err(|e| eyre::eyre!("{} (seed {seed}): {e}", path.display()))?;
+            assert!(
+                outcome.inserted.len() >= inserts,
+                "{} (seed {seed}): {} inserted for {inserts} manipulations",
+                path.display(),
+                outcome.inserted.len()
+            );
+            for insertion in &outcome.inserted {
+                assert!(insertion.variant < insertion.choices.len());
+            }
+        }
+        eprintln!(
+            "{}: {} manipulations, 4 runs in {:?}",
+            path.strip_prefix(&aurora).unwrap().display(),
+            config.len(),
+            started.elapsed()
+        );
+    }
     Ok(())
 }

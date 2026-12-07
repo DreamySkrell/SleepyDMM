@@ -117,6 +117,9 @@ pub enum EditError {
     /// with an empty path), and in game every tile has a turf and an area.
     #[error("op {op}: a tile would have no prefabs")]
     EmptyTile { op: usize },
+    /// The map can't be edited just now; the text says why.
+    #[error("{0}")]
+    Locked(String),
 }
 
 impl GridMap {

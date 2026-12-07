@@ -26,7 +26,7 @@ use eframe::egui::{
 use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::Plan;
 use sleepydmm_core::clipboard::Clipboard;
-use sleepydmm_core::map::{Coord3, EditError, Prefab};
+use sleepydmm_core::map::{Coord3, EditError, GridMap, Prefab};
 use sleepydmm_core::screenshot::{self, Levels, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
@@ -77,6 +77,33 @@ const ROUTE_TARGET: Color32 = Color32::from_rgb(255, 80, 255);
 const ROUTE_FAILED: Color32 = Color32::RED;
 /// Opacity of the pipes routing would lay.
 const ROUTE_OPACITY: f32 = 0.7;
+/// Outlines the submaps a mapmanip preview inserted.
+const MANIP_BORDER: Color32 = Color32::from_rgb(255, 220, 0);
+/// Screen points: mapmanip labels' text size, and their outlines' width.
+const MANIP_TEXT: f32 = 13.0;
+const MANIP_WIDTH: f32 = 2.0;
+
+/// A mapmanip preview to draw in place of the map: the map as the manipulations left it.
+pub struct ManipShown<'a> {
+    pub map: &'a GridMap,
+    /// Changes whenever `map` does.
+    pub generation: u64,
+    /// The submaps inserted, to outline: their corners and a label, in the order inserted (so
+    /// one inside another comes after it).
+    pub regions: &'a [(Coord3, Coord3, String)],
+    pub outlines: bool,
+}
+
+impl ManipShown<'_> {
+    /// The innermost inserted submap holding `coord`, by its place in `regions`.
+    pub fn region_at(&self, coord: Coord3) -> Option<usize> {
+        self.regions.iter().rposition(|(a, b, _)| {
+            (a.x..=b.x).contains(&coord.x)
+                && (a.y..=b.y).contains(&coord.y)
+                && (a.z..=b.z).contains(&coord.z)
+        })
+    }
+}
 
 /// What the map view needs from the rest of the editor to run tools.
 pub struct EditInput<'a> {
@@ -96,6 +123,8 @@ pub struct EditInput<'a> {
     pub routes: Vec<&'a Plan>,
     /// Tiles to show as Autodecals would leave them.
     pub decals: &'a [(Coord3, Vec<Prefab>)],
+    /// A mapmanip preview of this map, to show in its place.
+    pub manip: Option<ManipShown<'a>>,
 }
 
 /// What happened in the map view this frame that the rest of the editor acts on.
@@ -120,6 +149,11 @@ pub struct TabOutput {
     pub autodecals: bool,
     /// A tile to show in the tile inspector (tile menu).
     pub inspect: Option<Coord3>,
+    /// The mapmanip preview's submap whose source to open, by its place in
+    /// [`ManipShown::regions`] (tile menu).
+    pub manip_source: Option<usize>,
+    /// Stop the mapmanip preview (tile menu, status bar).
+    pub stop_manip: bool,
 }
 
 impl TabOutput {
@@ -134,6 +168,8 @@ impl TabOutput {
         self.connect = other.connect.or(self.connect.take());
         self.autodecals |= other.autodecals;
         self.inspect = other.inspect.or(self.inspect.take());
+        self.manip_source = other.manip_source.or(self.manip_source.take());
+        self.stop_manip |= other.stop_manip;
     }
 }
 
@@ -185,6 +221,16 @@ pub struct MapView {
     focus_tiles: Option<Focus>,
     /// The map comments of the z-level on show.
     comments: Option<comments::Comments>,
+    /// What a mapmanip preview of the map is drawn from, while one is shown.
+    manip: Option<ManipLayer>,
+}
+
+/// The chunks and meshes of a mapmanip preview, drawn in place of the map's own.
+struct ManipLayer {
+    /// [`ManipShown::generation`] the chunks are of.
+    generation: u64,
+    chunks: ChunkCache,
+    meshes: HashMap<ChunkId, (u64, Vec<Arc<Mesh>>)>,
 }
 
 /// Tiles in focus, and the runs of tiles outside them for a map of `size`, to dim.
@@ -217,6 +263,7 @@ impl MapView {
             flash: None,
             focus_tiles: None,
             comments: None,
+            manip: None,
         }
     }
 
@@ -443,14 +490,36 @@ impl MapTab<'_> {
     pub fn show(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
         // The map may have lost z-levels since.
         self.set_z(self.view.z);
-        egui::Panel::bottom(("status", self.id)).show(ui, |ui| self.status_bar(ui));
-        egui::CentralPanel::no_frame()
+        let mut stop_manip = false;
+        egui::Panel::bottom(("status", self.id)).show(ui, |ui| {
+            stop_manip = self.status_bar(ui, edit.manip.is_some());
+        });
+        let mut output = egui::CentralPanel::no_frame()
             .show(ui, |ui| self.canvas(ui, env, edit))
-            .inner
+            .inner;
+        output.stop_manip |= stop_manip;
+        output
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
+    /// Returns true if the mapmanip preview's Stop was clicked.
+    fn status_bar(&mut self, ui: &mut egui::Ui, manip: bool) -> bool {
+        let mut stop_manip = false;
         ui.horizontal(|ui| {
+            if manip {
+                ui.colored_label(MANIP_BORDER, "Mapmanip preview")
+                    .on_hover_text(
+                        "The map as its mapmanip config could leave it in game. It can't be edited \
+                     while this is shown",
+                    );
+                if ui
+                    .small_button("Stop")
+                    .on_hover_text("Stop the preview, to edit the map again")
+                    .clicked()
+                {
+                    stop_manip = true;
+                }
+                ui.separator();
+            }
             let text = match self.view.hovered {
                 Some((x, y)) => format!("X:{x:03} Y:{y:03}"),
                 None => "out of bounds".to_owned(),
@@ -524,6 +593,7 @@ impl MapTab<'_> {
                 }
             });
         });
+        stop_manip
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
@@ -538,14 +608,17 @@ impl MapTab<'_> {
             self.view.needs_fit = false;
         }
         self.handle_input(ui, &response, rect, edit.focused);
+        self.sync_manip(edit.manip.as_ref());
         let prefab_dirs = edit.prefab.map_or(1, |prefab| env.dir_count(prefab));
         // The atom under the mouse, from the chunks as last drawn, so it is the one on screen.
+        let shown_map = edit.manip.as_ref().map_or(self.doc.map(), |m| m.map);
+        let shown_chunks = match &self.view.manip {
+            Some(layer) => &layer.chunks,
+            None => &self.view.chunks,
+        };
         self.view.hovered_atom = self.view.hover_world.and_then(|world| {
-            let hit = self
-                .view
-                .chunks
-                .atom_at(self.view.z, world, env.looks.sprites().atlas())?;
-            let atom = AtomRef::at(self.doc.map(), hit.coord, hit.index)?;
+            let hit = shown_chunks.atom_at(self.view.z, world, env.looks.sprites().atlas())?;
+            let atom = AtomRef::at(shown_map, hit.coord, hit.index)?;
             Some((atom, hit.quad))
         });
         let mut output = self.run_tool(ui, &response, env, edit, prefab_dirs);
@@ -577,6 +650,10 @@ impl MapTab<'_> {
         // Bring the chunks in view up to date, lower z-levels too if they're drawn.
         self.view.chunks.sync(self.doc);
         self.view.chunks.sync_looks(env.looks.generation());
+        if let Some(layer) = &mut self.view.manip {
+            layer.chunks.sync_looks(env.looks.generation());
+        }
+        let shown_map = edit.manip.as_ref().map_or(self.doc.map(), |m| m.map);
         let first_z = if multi_z { 1 } else { self.view.z };
         let start = Instant::now();
         let mut building = false;
@@ -587,8 +664,12 @@ impl MapTab<'_> {
                 looks,
                 ..
             } = env;
-            let result = self.view.chunks.update(
-                self.doc.map(),
+            let chunks = match &mut self.view.manip {
+                Some(layer) => &mut layer.chunks,
+                None => &mut self.view.chunks,
+            };
+            let result = chunks.update(
+                shown_map,
                 z,
                 visible,
                 visibility,
@@ -648,6 +729,9 @@ impl MapTab<'_> {
         self.paint_tiles(&painter, env, &decal_looks, visible);
         self.paint_comments(&painter);
         self.paint_focus(&painter);
+        if let Some(manip) = edit.manip.as_ref().filter(|m| m.outlines) {
+            self.paint_manip(&painter, manip);
+        }
 
         // Map border and hovered tile, one screen pixel wide.
         let pixel = 1.0 / self.view.camera.zoom();
@@ -777,10 +861,16 @@ impl MapTab<'_> {
                 picked: result.picked,
                 ..TabOutput::default()
             },
-            Err(error) => TabOutput {
-                error: Some(format!("Edit failed: {error}")),
-                ..TabOutput::default()
-            },
+            Err(error) => {
+                // A locked map would refuse every frame of the drag: once is enough.
+                if self.doc.lock().is_some() {
+                    self.view.tools.end_stroke(self.doc);
+                }
+                TabOutput {
+                    error: Some(format!("Edit failed: {error}")),
+                    ..TabOutput::default()
+                }
+            }
         }
     }
 
@@ -950,6 +1040,51 @@ impl MapTab<'_> {
         }
     }
 
+    /// Keeps the mapmanip preview's chunks to what `manip` shows (dropped when it shows nothing).
+    fn sync_manip(&mut self, manip: Option<&ManipShown>) {
+        let Some(manip) = manip else {
+            self.view.manip = None;
+            return;
+        };
+        match &mut self.view.manip {
+            Some(layer) if layer.chunks.size() == manip.map.size() => {
+                if layer.generation != manip.generation {
+                    // Old quads stay until rebuilt, so the view doesn't flash empty.
+                    layer.chunks.invalidate_all();
+                    layer.generation = manip.generation;
+                }
+            }
+            _ => {
+                self.view.manip = Some(ManipLayer {
+                    generation: manip.generation,
+                    chunks: ChunkCache::new(manip.map.size()),
+                    meshes: HashMap::new(),
+                });
+            }
+        }
+    }
+
+    /// Outlines the submaps a mapmanip preview inserted, with their labels.
+    fn paint_manip(&self, painter: &egui::Painter, manip: &ManipShown) {
+        let size = manip.map.size();
+        let pixel = 1.0 / self.view.camera.zoom();
+        let stroke = Stroke::new(MANIP_WIDTH * pixel, MANIP_BORDER);
+        let font = egui::FontId::proportional(MANIP_TEXT * pixel);
+        for (a, b, label) in manip.regions {
+            if !(a.z..=b.z).contains(&self.view.z) {
+                continue;
+            }
+            let rect = to_rect(view::tile_rect(a.x, a.y, size))
+                .union(to_rect(view::tile_rect(b.x, b.y, size)));
+            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+            let at = rect.left_top() + Vec2::splat(4.0 * pixel);
+            let galley = painter.layout_no_wrap(label.clone(), font.clone(), Color32::BLACK);
+            let back = Rect::from_min_size(at, galley.size()).expand(2.0 * pixel);
+            painter.rect_filled(back, 0.0, MANIP_BORDER);
+            painter.galley(at, galley, Color32::BLACK);
+        }
+    }
+
     fn paint_level(
         &mut self,
         painter: &egui::Painter,
@@ -957,8 +1092,12 @@ impl MapTab<'_> {
         z: i32,
         visible: view::Rect,
     ) {
-        for (id, chunk) in self.view.chunks.visible(z, visible) {
-            let entry = self.view.meshes.entry(id).or_insert((0, Vec::new()));
+        let (chunks, meshes) = match &mut self.view.manip {
+            Some(layer) => (&layer.chunks, &mut layer.meshes),
+            None => (&self.view.chunks, &mut self.view.meshes),
+        };
+        for (id, chunk) in chunks.visible(z, visible) {
+            let entry = meshes.entry(id).or_insert((0, Vec::new()));
             if entry.0 != chunk.version {
                 *entry = (chunk.version, chunk_meshes(env, &chunk.quads));
             }

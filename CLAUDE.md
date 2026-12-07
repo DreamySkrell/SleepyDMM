@@ -27,6 +27,8 @@ the same commit.
 - **Don't read StrongDMM's source** (it costs a lot of tokens and is no longer the reference).
   Design behaviour on its merits, and ask the user when unsure. Only exception: hotkeys, which
   follow StrongDMM's (https://github.com/SpaiR/StrongDMM) so mappers feel at home.
+- **`crates/sleepydmm-mapmanip/src/mapmanip/` is a copy of Aurora's code.** Change it only with
+  marked `// sleepydmm:` hooks, and keep `UPSTREAM.md` up to date (DESIGN.md, "Mapmanip").
 - **SpacemanDMM** is a git dependency pinned to rev `6c5a751`, the same rev as Aurora's `rust/bapi`.
   Bump it only on purpose.
 - Coordinates are 1-based (x, y, z), as in game.
@@ -59,6 +61,7 @@ cargo run -p sleepydmm-cli -- roundtrip -v <file.dmm or dir>   # report save dif
 cargo run -p sleepydmm-cli -- set-var|remove-var|replace|delete <file.dmm or dir> -t <type> [--subtypes] [--dry-run] ...
 cargo run -p sleepydmm-cli -- diff <before.dmm> <after.dmm>      # tile-by-tile, keys ignored
 cargo run --release -p sleepydmm-cli -- autopipe|autowire <file.dmm or dir> --dme <file.dme> [--dry-run]
+cargo run --release -p sleepydmm-cli -- mapmanip <file.dmm or dir> [--seed N] [--check] [--dme <file.dme>]   # writes x.mapmanipout.dmm
 cargo run --release -p sleepydmm-cli -- env-info D:/Git/Aurora.3/aurorastation.dme [-t <type>]   # stats; a type's vars
 cargo run --release -p sleepydmm-cli -- env-check D:/Git/Aurora.3/aurorastation.dme D:/Git/Aurora.3/maps   # can every atom be drawn
 cargo run --release -p sleepydmm-app -- --dme <file.dme> --map <file.dmm> [--bench 4]   # render spike

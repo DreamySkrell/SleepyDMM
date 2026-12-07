@@ -37,6 +37,7 @@ use crate::map_tab::{
     EditInput, MapTab, MapView, ShotOptions, TabOutput, TileAction, doc_title, edit_error,
     is_same_file,
 };
+use crate::mapmanip::{self, MapmanipWindow};
 use crate::panel_text::PanelText;
 use crate::replace_base::ReplaceBaseDialog;
 use crate::search_panel::SearchPanel;
@@ -307,6 +308,9 @@ pub struct SleepyApp {
     /// The Autopipe and Autowire windows.
     connect: connect::Windows,
     decals: DecalWindow,
+    mapmanip: MapmanipWindow,
+    /// A map being opened, and the region (corners) to show in it once it is shown.
+    reveal: Option<(PathBuf, Coord3, Coord3)>,
     replace_base: Option<ReplaceBaseDialog>,
     /// The map size in the open pane menu.
     menu_size: Option<MenuSize>,
@@ -386,6 +390,8 @@ impl SleepyApp {
             size_dialog: None,
             connect: connect::Windows::default(),
             decals: DecalWindow::default(),
+            mapmanip: MapmanipWindow::default(),
+            reveal: None,
             replace_base: None,
             menu_size: None,
             screenshot: ShotOptions {
@@ -505,6 +511,9 @@ impl SleepyApp {
         self.size_dialog = None;
         self.connect = connect::Windows::default();
         self.decals = DecalWindow::default();
+        // Its map was closed with the rest.
+        self.mapmanip = MapmanipWindow::default();
+        self.reveal = None;
         self.replace_base = None;
         self.menu_size = None;
     }
@@ -1196,6 +1205,7 @@ impl SleepyApp {
             focused: true,
             routes: Vec::new(),
             decals: &[],
+            manip: None,
         };
         let output = MapTab::from(tab).tile_action(action, None, &edit, env);
         self.take_output(ctx, output);
@@ -1243,7 +1253,47 @@ impl SleepyApp {
         if output.autodecals {
             self.decals.open();
         }
+        if output.stop_manip {
+            self.mapmanip.stop(&mut self.workspace);
+        }
+        if let Some(index) = output.manip_source {
+            self.open_manip_source(ctx, index);
+        }
         self.errors.extend(output.error);
+    }
+
+    /// Opens the submaps file the mapmanip preview's insertion `index` came from, in the focused
+    /// pane, and shows the submap there.
+    fn open_manip_source(&mut self, ctx: &egui::Context, index: usize) {
+        let Some((path, a, b)) = self.mapmanip.source(index) else {
+            return;
+        };
+        self.open_map(ctx, &path);
+        self.reveal = Some((path, a, b));
+    }
+
+    /// Shows the region waiting to be shown, once its map is shown in the focused pane (and
+    /// drawn, so the view knows its size). Given up if the map is neither open nor loading.
+    fn reveal_pending(&mut self) {
+        let Some((path, a, b)) = self.reveal.clone() else {
+            return;
+        };
+        let loading = self.map_loading.iter().any(|m| m.loading.path == path);
+        let open = self
+            .workspace
+            .docs()
+            .any(|(_, doc)| is_same_file(doc, &path));
+        if !loading && !open {
+            self.reveal = None;
+            return;
+        }
+        if let Some(tab) = self.workspace.focused_mut()
+            && is_same_file(tab.doc, &path)
+            && tab.state.view_rect.width() > 0.0
+        {
+            mapmanip::reveal(&mut MapTab::from(tab), a, b);
+            self.reveal = None;
+        }
     }
 
     fn connect_windows(&mut self, ctx: &egui::Context) {
@@ -1256,6 +1306,31 @@ impl SleepyApp {
         let tab = self.workspace.focused_mut().map(MapTab::from);
         let error = self.decals.show(ctx, tab, env, &self.visibility);
         self.errors.extend(error);
+        let focused = self.workspace.current().map(|(view, _)| view.doc);
+        let action = self.mapmanip.show(ctx, &mut self.workspace, env, focused);
+        match action {
+            Some(mapmanip::Action::Show(a, b)) => {
+                if let Some(view) = self.mapmanip_view()
+                    && let Some(tab) = self.workspace.tab_mut(view)
+                {
+                    mapmanip::reveal(&mut MapTab::from(tab), a, b);
+                }
+            }
+            Some(mapmanip::Action::Source(index)) => self.open_manip_source(ctx, index),
+            None => {}
+        }
+    }
+
+    /// The view of the previewed map to show things in: the focused one if it shows it, else
+    /// the first.
+    fn mapmanip_view(&self) -> Option<ViewId> {
+        let doc = self.mapmanip.previewed()?;
+        if let Some((view, _)) = self.workspace.current()
+            && view.doc == doc
+        {
+            return Some(view.id);
+        }
+        self.workspace.views_of(doc).first().copied()
     }
 
     /// The Tools menu. Its windows start on the selection if there is one to run on.
@@ -1287,6 +1362,18 @@ impl SleepyApp {
             .clicked()
         {
             self.decals.open();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(
+                self.env.is_some(),
+                egui::Button::new(format!("{}...", mapmanip::NAME)),
+            )
+            .on_hover_text(mapmanip::HELP)
+            .on_disabled_hover_text("Needs a codebase")
+            .clicked()
+        {
+            self.mapmanip.open();
         }
     }
 
@@ -2169,6 +2256,8 @@ impl SleepyApp {
         self.toolbar(ui);
         ui.separator();
         self.prepare_views();
+        self.mapmanip.update(ui.ctx(), &mut self.workspace);
+        self.reveal_pending();
         self.panes(ui);
     }
 
@@ -2381,6 +2470,7 @@ impl SleepyApp {
                 } else {
                     &[]
                 },
+                manip: self.mapmanip.shown(tab.doc_id),
             };
             let output = MapTab::from(tab).show(ui, env, &edit);
             // A pick is about the map it was made in.

@@ -7,9 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+eyre.workspace = true
 png.workspace = true
 sleepydmm-map.workspace = true
 sleepydmm-env.workspace = true
+sleepydmm-mapmanip.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

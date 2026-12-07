@@ -651,14 +651,40 @@ Only cardinal smoothing: the diagonal kind is unused on modern maps.
 
 ### Mapmanip
 
-Aurora's mapmanip inserts submaps into a parent map at runtime. The parent map contains marker atoms;
-config lives in a `.jsonc` file next to the map. In SleepyDMM this means:
-- **Preview:** render the parent map with the submaps inserted, as a view-only overlay, and let the
-  user choose which variant to show.
-- **Editing:** submap files are ordinary `.dmm` maps and open as normal tabs.
+Aurora's mapmanip (in `rust/bapi`) changes a map as it loads. The map `x.dmm` is manipulated when
+`x.jsonc` sits next to it: a list of manipulations, run in order. The one that matters is
+`SubmapExtractInsert`: every insert marker in the map (of the configured type) gets a submap of the
+configured size, picked at random from the extract markers in a submaps `.dmm`, honouring `weight`,
+`singleton_id` and `submaps_can_repeat`. The insert marker's `dir` says which corner or edge it is
+on. Submap tiles with `/turf/template_noop` or `/area/template_noop` keep the map's turf or area,
+and a noop turf adds the submap's atoms to the tile's instead of replacing them. Inserted submaps
+can hold insert markers of their own, which later manipulations fill in.
 
-Insert/extract logic comes from the same mapmanip code (`tools/insert_submap.rs`,
-`tools/extract_submap.rs`).
+- **Copied, not depended on, and kept apart.** bapi is built only as a `cdylib` with `byondapi`,
+  so Cargo can't link it as a library. Its `mapmanip` folder is copied whole into the
+  `sleepydmm-mapmanip` crate, as close to upstream as possible so it can be copied again when it
+  changes: every change is marked `// sleepydmm:` and calls that crate's `hooks.rs`, and fmt and
+  clippy leave the copy alone. `crates/sleepydmm-mapmanip/UPSTREAM.md` says which Aurora commit it
+  is and how to update it. Everything else (converting maps, checks, the app) is ours, in
+  `core::mapmanip`.
+- **Repeatable.** bapi picks with `thread_rng` and takes candidates from a `HashMap`. The hooks give
+  it a seeded generator and the candidates in coordinate order, so a seed always gives the same
+  result (though not what the game would roll), and tests can check exact results. Hooks also pin
+  variants to insert points, give open maps (with unsaved edits) in place of submaps files, and
+  record each submap inserted.
+- **A result, not an edit.** A run builds a new map; it is never applied to the document, so it
+  needs no ops or undo. Unchanged tiles keep the source map's keys, so a saved result
+  (`x.mapmanipout.dmm`, from the CLI) differs only where submaps went.
+- **Checks** find what a run can't, or finds late: misspelt marker types (a typo silently does
+  nothing in game), insert markers on no map, no submaps for a marker, submaps off the edge of
+  their file or with a tile lacking a turf or area, insert regions off the map. Too few submaps
+  for the insert points is left to runs: earlier submaps cover insert markers and bring others.
+- **The preview is drawn over the map.** The window runs the config on a worker thread (half a
+  second for the largest of Aurora's) and every view of the map draws the result in place of the
+  map, with a yellow outline and label around each inserted submap. While it is shown the map is
+  locked (`Document::set_lock`): edits, undo and redo are refused with a message. The preview is
+  run again when the seed, the pins, the config file or an open submaps file changes.
+  `RandomOrientation` is left out of previews (it can't be drawn over the map); the CLI runs it.
 
 ### Saved settings
 
@@ -1100,12 +1126,56 @@ See [Smoothing](#smoothing).
   under the var; the variables panel shows it above the vars when the var's 🔑 is clicked, and on
   hover of the value (`access_view.rs`, `core::access`)
 
+### Stage 16 — mapmanip
+See [Mapmanip](#mapmanip). Example: `maps/away/scenarios/modular_freelancer_ship` (seven
+manipulations; storage insert points only appear once the main submaps are in).
+
+#### Stage 16a — core and CLI (done)
+- [x] Aurora's mapmanip copied into `sleepydmm-mapmanip`, with marked hooks (see `UPSTREAM.md`)
+- [x] Read a `.jsonc` config (as the game does) and run it on a map with a seed, pinned variants
+  and open maps in place of files: `core::mapmanip`, tested (noop turf and area, every `dir`,
+  weight 0, singletons, no repeats, nested inserts, repeats, keys kept, errors)
+- [x] Each run also reports what it did: per insert point, the region, the extract marker and its
+  region in the submaps file, and which of the variants it was
+- [x] Checks, without running (see [Mapmanip](#mapmanip))
+- [x] CLI `mapmanip <file.dmm or dir> [--seed N] [--check] [--dme D]`: writes `x.mapmanipout.dmm`
+  next to the map, as `tools/bapi/mapmanip.ps1` does (the game skips those files)
+- [x] Aurora test: every Aurora config passes the checks and runs with four seeds
+
+#### Stage 16b — preview (done)
+- [x] Tools > Mapmanip, for the focused map: its manipulations, the check results, the seed,
+  Preview and Regenerate. The config is read again when its file changes
+- [x] The preview is drawn over the map in every view of it, each inserted submap outlined in
+  yellow and labelled with its marker's last path part and which variant it is (`mid 2/3`). The
+  outlines can be turned off. The status bar says a preview is shown, with Stop
+- [x] While shown, the map can't be edited: edits, undo and redo are refused with a message (and
+  the tile menu only offers Edit Source and Stop). Closing the window stops it
+- [x] Regenerate rolls a new seed; a seed can be typed in to get a result back
+- [x] Per insert point, the window lists the variants to pin (Random by default). Pins survive
+  Regenerate, and are kept free for their own points; Clear Pins
+- [x] Show (in the window) frames an inserted submap; Edit Source (window, tile menu) opens the
+  submaps file and selects the submap there
+- [x] Runs happen on a worker thread, again when an open submaps file changes (unsaved edits
+  included, once a stroke ends), so an edit shows up in the preview
+
+#### Stage 16c — editing submaps
+Not started; the marker base types and the edge helper go in `configs/aurora.toml` then.
+- [ ] On a map with a config, each insert marker shows the region it fills (size from the config,
+  placed by its `dir`)
+- [ ] In a submaps file, each extract marker shows its region, labelled with the marker's last path
+  part, `weight` and `singleton_id`. Overlapping regions are flagged
+
+#### Stage 16d — config editor (maybe)
+For mappers who don't want to touch JSON. Decide after 16b.
+- [ ] Edit the manipulation list in a form: add, remove and reorder entries; marker types picked
+  from the environment's marker subtypes; sizes; the submaps file; can repeat
+- [ ] Saving keeps the file's comments and layout (each comment stays above the entry after it)
+
 ### Stage X — Unorganized TODO
 - [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
-- [ ] Mapmanip preview, and editing submaps
 - [ ] mapmerge2 tool integration (it solves map merge conflicts)
 - [ ] Map diff against a PR or branch
 - [ ] Map-aware merge conflict resolution on a local branch

@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand};
 use eyre::{WrapErr, bail};
 use sleepydmm_core::autoconnect::{self, PipeSkip, Scope};
 use sleepydmm_core::bulk;
+use sleepydmm_core::mapmanip;
 use sleepydmm_core::view::{AtomFilter, Visibility};
 use sleepydmm_env::{CodebaseConfig, Environment};
 use sleepydmm_map::roundtrip::{RoundtripReport, roundtrip_file};
@@ -100,6 +101,23 @@ enum Command {
     Autopipe(Connect),
     /// Replace every autowire cable marker with the cables its neighbours call for.
     Autowire(Connect),
+    /// Run maps' mapmanip configs (x.jsonc beside x.dmm) as the game does when it loads them, and
+    /// write each result to x.mapmanipout.dmm beside the map (the game skips those files). Maps
+    /// without a config are skipped. Exits with 1 if a config has problems or fails to run.
+    Mapmanip {
+        /// A .dmm file, or a directory to search for .dmm files (*.mapmanipout.dmm is skipped).
+        path: PathBuf,
+        /// The seed for the random choices; the same seed gives the same result. Random if not
+        /// given (the one used is printed).
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Only check the configs; write nothing.
+        #[arg(long)]
+        check: bool,
+        /// The codebase's .dme file, to also check that the marker types exist.
+        #[arg(long)]
+        dme: Option<PathBuf>,
+    },
     /// Compare two maps tile by tile (keys are ignored). Exits with 1 if they differ.
     Diff {
         before: PathBuf,
@@ -218,6 +236,12 @@ fn main() -> eyre::Result<ExitCode> {
         }
         Command::Autopipe(args) => connect(&args, Tool::Autopipe),
         Command::Autowire(args) => connect(&args, Tool::Autowire),
+        Command::Mapmanip {
+            path,
+            seed,
+            check,
+            dme,
+        } => mapmanip(&path, seed, check, dme.as_deref()),
         Command::Diff {
             before,
             after,
@@ -442,6 +466,86 @@ fn print_report(map: &Path, report: &RoundtripReport, verbose: bool) {
             println!("    {tile}");
         }
     }
+}
+
+fn mapmanip(
+    path: &Path,
+    seed: Option<u64>,
+    check_only: bool,
+    dme: Option<&Path>,
+) -> eyre::Result<ExitCode> {
+    let env = dme.map(Environment::load).transpose()?;
+    let known = env
+        .as_ref()
+        .map(|env| move |path: &str| env.find(path).is_some());
+    let known: Option<&dyn Fn(&str) -> bool> = known.as_ref().map(|f| f as &dyn Fn(&str) -> bool);
+    let seed = seed.unwrap_or_else(random_seed);
+    if !check_only {
+        println!("seed {seed}");
+    }
+    let mut failed = false;
+    let mut found = 0;
+    for map_path in find_maps(path)? {
+        let config_path = mapmanip::config_path(&map_path);
+        if !config_path.exists() {
+            continue;
+        }
+        found += 1;
+        let config = match mapmanip::read_config(&config_path) {
+            Ok(config) => config,
+            Err(error) => {
+                println!("error  {}: {error}", config_path.display());
+                failed = true;
+                continue;
+            }
+        };
+        let map = GridMap::from_file(&map_path)?;
+        let dir = map_path.parent().unwrap_or(Path::new("."));
+        let problems = mapmanip::check(&map, dir, &config, &[], known);
+        for problem in &problems {
+            println!("error  {}: {}", config_path.display(), problem.message);
+        }
+        failed |= !problems.is_empty();
+        if check_only || !problems.is_empty() {
+            if problems.is_empty() {
+                println!("ok     {}", config_path.display());
+            }
+            continue;
+        }
+        let options = mapmanip::Options {
+            seed,
+            ..mapmanip::Options::default()
+        };
+        match mapmanip::run(&map, dir, &config, &options) {
+            Ok(outcome) => {
+                let out = map_path.with_extension("mapmanipout.dmm");
+                outcome.map.save(&out)?;
+                println!(
+                    "wrote  {} ({} submaps inserted)",
+                    out.display(),
+                    outcome.inserted.len()
+                );
+            }
+            Err(error) => {
+                println!("error  {}: {error}", map_path.display());
+                failed = true;
+            }
+        }
+    }
+    if found == 0 {
+        println!("no maps with a mapmanip config in {}", path.display());
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// A seed from the clock, for runs not given one.
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(std::time::SystemTime::now())
 }
 
 fn find_maps(path: &Path) -> eyre::Result<Vec<PathBuf>> {

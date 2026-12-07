@@ -39,6 +39,8 @@ pub struct Document {
     revision: u64,
     /// What the last revisions changed, oldest first; the last entry led to `revision`.
     log: VecDeque<Changes>,
+    /// Why the map can't be edited just now, if it can't.
+    lock: Option<String>,
 }
 
 impl Document {
@@ -54,6 +56,7 @@ impl Document {
             saved_state: Some(0),
             revision: 0,
             log: VecDeque::new(),
+            lock: None,
         }
     }
 
@@ -132,9 +135,31 @@ impl Document {
             || self.saved_state != Some(self.state())
     }
 
+    /// Stops all edits, undo and redo until unlocked (with `None`); `reason` says why, in edit
+    /// errors. An edit in progress is committed first. Saving is still allowed.
+    pub fn set_lock(&mut self, reason: Option<String>) {
+        if reason.is_some() {
+            self.commit();
+        }
+        self.lock = reason;
+    }
+
+    /// Why the map can't be edited, if it is locked.
+    pub fn lock(&self) -> Option<&str> {
+        self.lock.as_deref()
+    }
+
+    fn check_lock(&self) -> Result<(), EditError> {
+        match &self.lock {
+            Some(reason) => Err(EditError::Locked(reason.clone())),
+            None => Ok(()),
+        }
+    }
+
     /// Applies a transaction as one undo step named `name`. A transaction that changes nothing
     /// adds no step. Commits an edit in progress first.
     pub fn apply(&mut self, name: &str, transaction: Transaction) -> Result<Changes, EditError> {
+        self.check_lock()?;
         self.commit();
         let applied = self.apply_map(transaction)?;
         if !applied.inverse.is_empty() {
@@ -173,6 +198,7 @@ impl Document {
     /// Applies a transaction now, as part of the edit in progress. Panics if there is none.
     pub fn edit(&mut self, transaction: Transaction) -> Result<Changes, EditError> {
         assert!(self.pending.is_some(), "edit() without begin()");
+        self.check_lock()?;
         let applied = self.apply_map(transaction)?;
         let pending = self.pending.as_mut().expect("checked above");
         // Later changes are undone first.
@@ -192,7 +218,8 @@ impl Document {
         }
     }
 
-    /// Ends the edit in progress and reverts everything it changed.
+    /// Ends the edit in progress and reverts everything it changed. (A locked map has none: locking
+    /// commits it.)
     pub fn cancel(&mut self) -> Changes {
         match self.pending.take() {
             Some(step) => self.revert(step.inverse),
@@ -201,11 +228,12 @@ impl Document {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty() || self.pending.as_ref().is_some_and(|p| !p.inverse.is_empty())
+        self.lock.is_none() && !self.undo.is_empty()
+            || self.pending.as_ref().is_some_and(|p| !p.inverse.is_empty())
     }
 
     pub fn can_redo(&self) -> bool {
-        self.pending.is_none() && !self.redo.is_empty()
+        self.lock.is_none() && self.pending.is_none() && !self.redo.is_empty()
     }
 
     /// Name of the step [`undo`](Document::undo) would undo.
@@ -222,8 +250,11 @@ impl Document {
     }
 
     /// Undoes the last step (committing an edit in progress first). `None` if there is nothing
-    /// to undo.
+    /// to undo, or the map is locked.
     pub fn undo(&mut self) -> Option<Changes> {
+        if self.lock.is_some() {
+            return None;
+        }
         self.commit();
         let step = self.undo.pop()?;
         let applied = self
@@ -237,8 +268,11 @@ impl Document {
         Some(applied.changes)
     }
 
-    /// Redoes the last undone step. `None` if there is nothing to redo.
+    /// Redoes the last undone step. `None` if there is nothing to redo, or the map is locked.
     pub fn redo(&mut self) -> Option<Changes> {
+        if self.lock.is_some() {
+            return None;
+        }
         self.commit();
         let step = self.redo.pop()?;
         let applied = self
@@ -348,6 +382,43 @@ mod tests {
         let mut tx = Transaction::new();
         tx.set_tile(coord, prefabs(&[path, "/area/hall"]));
         tx
+    }
+
+    #[test]
+    fn a_locked_map_takes_no_edits_undo_or_redo() {
+        let mut doc = doc();
+        let a = Coord3::new(1, 1, 1);
+        doc.apply("first", set(a, "/turf/wall")).unwrap();
+        doc.apply("second", set(a, "/turf/grass")).unwrap();
+        doc.undo().unwrap();
+        // A stroke in progress is committed by locking.
+        doc.begin("stroke");
+        doc.edit(set(Coord3::new(2, 1, 1), "/turf/wall")).unwrap();
+        let before = doc.map().grid().clone();
+        let revision = doc.revision();
+
+        doc.set_lock(Some("previewing".to_owned()));
+        assert!(!doc.is_editing());
+        assert_eq!(doc.lock(), Some("previewing"));
+        assert!(matches!(
+            doc.apply("third", set(a, "/turf/floor")),
+            Err(EditError::Locked(reason)) if reason == "previewing"
+        ));
+        doc.begin("another stroke");
+        assert!(doc.edit(set(a, "/turf/floor")).is_err());
+        doc.commit();
+        assert!(!doc.can_undo() && !doc.can_redo());
+        assert!(doc.undo().is_none());
+        assert!(doc.redo().is_none());
+        assert_eq!(doc.map().grid(), &before);
+        assert_eq!(doc.revision(), revision);
+
+        // Unlocked, it is as it was: the stroke, then "first", can be undone.
+        doc.set_lock(None);
+        assert_eq!(doc.undo_name(), Some("stroke"));
+        doc.undo().unwrap();
+        assert_eq!(doc.undo_name(), Some("first"));
+        doc.apply("third", set(a, "/turf/floor")).unwrap();
     }
 
     fn turf_at(doc: &Document, coord: Coord3) -> &str {

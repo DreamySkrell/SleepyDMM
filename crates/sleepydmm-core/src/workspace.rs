@@ -151,6 +151,13 @@ impl<V> Workspace<V> {
         self.docs().find(|(own, _)| *own == id).map(|(_, doc)| doc)
     }
 
+    pub fn doc_mut(&mut self, id: DocId) -> Option<&mut Document> {
+        self.docs
+            .iter_mut()
+            .find(|(own, _)| *own == id)
+            .map(|(_, doc)| doc)
+    }
+
     /// The open maps that have no tab in `pane`, in the order they were opened.
     pub fn docs_not_in(&self, pane: usize) -> impl Iterator<Item = (DocId, &Document)> {
         let pane = self.panes.get(pane);

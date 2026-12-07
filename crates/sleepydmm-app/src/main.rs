@@ -17,6 +17,7 @@ mod filters;
 mod inspector;
 mod loading_screen;
 mod map_tab;
+mod mapmanip;
 mod panel_text;
 mod replace_base;
 mod search_panel;
