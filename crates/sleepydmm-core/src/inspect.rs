@@ -119,7 +119,12 @@ impl Default for VarListing<'_> {
 /// A line of the variables list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarLine {
-    /// A group's title.
+    /// A section's title: Pinned, Modified, then Unmodified (or Other, when the modified vars
+    /// aren't listed apart).
+    Section(String),
+    /// Space before a section: a bigger one before the last.
+    Break { big: bool },
+    /// The title of a group of vars declared by one type.
     Header(String),
     /// The var row at this index.
     Row(usize),
@@ -157,17 +162,32 @@ pub fn var_lines(rows: &[VarRow], listing: &VarListing) -> Vec<VarLine> {
 
     let mut lines = Vec::new();
     if !pinned.is_empty() || !missing.is_empty() {
-        lines.push(VarLine::Header("Pinned".to_owned()));
+        lines.push(VarLine::Section("Pinned".to_owned()));
         lines.extend(pinned.into_iter().map(VarLine::Row));
         lines.extend(missing.into_iter().map(VarLine::Missing));
     }
     if !modified.is_empty() {
-        lines.push(VarLine::Header("Modified".to_owned()));
+        if !lines.is_empty() {
+            lines.push(VarLine::Break { big: false });
+        }
+        lines.push(VarLine::Section("Modified".to_owned()));
         lines.extend(modified.into_iter().map(VarLine::Row));
     }
+    // The rest gets a title only below other sections, and only if it lists something.
+    let mut last_section = (!lines.is_empty()).then(|| {
+        let title = if listing.modified_first {
+            "Unmodified"
+        } else {
+            "Other"
+        };
+        [
+            VarLine::Break { big: true },
+            VarLine::Section(title.to_owned()),
+        ]
+    });
     if !listing.by_type {
-        if !lines.is_empty() && !rest.is_empty() {
-            lines.push(VarLine::Header("Other".to_owned()));
+        if !rest.is_empty() {
+            lines.extend(last_section.into_iter().flatten());
         }
         lines.extend(rest.into_iter().map(VarLine::Row));
         return lines;
@@ -194,6 +214,7 @@ pub fn var_lines(rows: &[VarRow], listing: &VarListing) -> Vec<VarLine> {
             .filter(|&i| rows[i].declared_by.as_deref() == group)
             .collect();
         if !indexes.is_empty() {
+            lines.extend(last_section.take().into_iter().flatten());
             lines.push(VarLine::Header(format!("{title} ({})", indexes.len())));
             lines.extend(indexes.into_iter().map(VarLine::Row));
         }
@@ -322,6 +343,9 @@ mod tests {
         var_lines(&rows, &listing)
             .into_iter()
             .map(|line| match line {
+                VarLine::Section(title) => format!("## {title}"),
+                VarLine::Break { big: false } => "-".to_owned(),
+                VarLine::Break { big: true } => "--".to_owned(),
                 VarLine::Header(title) => format!("# {title}"),
                 VarLine::Row(i) => rows[i].name.clone(),
                 VarLine::Missing(name) => format!("{name}?"),
@@ -343,7 +367,15 @@ mod tests {
         });
         assert_eq!(
             modified,
-            ["# Modified", "dir", "extra", "# Other", "color", "name"]
+            [
+                "## Modified",
+                "dir",
+                "extra",
+                "--",
+                "## Unmodified",
+                "color",
+                "name"
+            ]
         );
     }
 
@@ -358,14 +390,16 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "# Pinned",
+                "## Pinned",
                 "color",
                 "dir",
                 "secret",
                 "absent?",
-                "# Modified",
+                "-",
+                "## Modified",
                 "extra",
-                "# Other",
+                "--",
+                "## Unmodified",
                 "name"
             ]
         );
@@ -375,7 +409,7 @@ mod tests {
             name_filter: "SE",
             ..Default::default()
         });
-        assert_eq!(lines, ["# Pinned", "secret", "absent?"]);
+        assert_eq!(lines, ["## Pinned", "secret", "absent?"]);
     }
 
     #[test]
@@ -397,10 +431,11 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "# Modified",
+                "## Modified",
                 "dir",
                 "extra",
-                "# Other",
+                "--",
+                "## Unmodified",
                 "color",
                 "name",
                 "secret"
@@ -418,9 +453,11 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "# Modified",
+                "## Modified",
                 "dir",
                 "extra",
+                "--",
+                "## Unmodified",
                 "# /obj (1)",
                 "name",
                 "# /atom (1)",
@@ -440,9 +477,11 @@ mod tests {
         assert_eq!(
             listed(listing),
             [
-                "# Pinned",
+                "## Pinned",
                 "name",
                 "absent?",
+                "--",
+                "## Other",
                 "# /atom (2)",
                 "color",
                 "dir",
@@ -458,9 +497,11 @@ mod tests {
         assert_eq!(
             filtered,
             [
-                "# Pinned",
+                "## Pinned",
                 "name",
                 "absent?",
+                "--",
+                "## Other",
                 "# Instance only (1)",
                 "extra"
             ]

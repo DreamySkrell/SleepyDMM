@@ -199,16 +199,25 @@ pub fn show(
             } else {
                 "Typed as text, without quotes. Click to type it as written, in quotes"
             };
-            let button = egui::Button::new(egui::RichText::new("\"\"").monospace())
-                .small()
-                .selected(raw);
-            if ui.put(slot(1.0), button).on_hover_text(hover).clicked() {
+            let id = ui.make_persistent_id(("var-raw-text", name));
+            let rect = slot(1.0);
+            let response = square(ui, rect, id, "\"\"", Some(egui::Sense::click()));
+            if raw {
+                let stroke = ui.visuals().selection.stroke;
+                ui.painter().rect_stroke(
+                    rect.shrink(1.0),
+                    ui.visuals().widgets.inactive.corner_radius,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if response.on_hover_text(hover).clicked() {
                 events.raw_toggle = Some(name.clone());
             }
             size
         }
         VarInput::Text(false) => {
-            let id = ui.make_persistent_id("var-not-text");
+            let id = ui.make_persistent_id(("var-not-text", name));
             square(ui, slot(1.0), id, "⚠", None).on_hover_text(format!(
                 "{name} should be text, but this isn't: it is typed as written. Type it in                  quotes, or reset it"
             ));

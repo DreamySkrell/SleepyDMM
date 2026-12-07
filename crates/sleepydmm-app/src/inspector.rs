@@ -619,30 +619,60 @@ impl Inspector {
         let mut toggle_access = None;
         let dir_count = env.dir_count(&prefab);
         let mut events = InputEvents::default();
+        // Lines are a row high, but for the breaks between sections.
+        let height = |line: &VarLine| match line {
+            VarLine::Break { big: false } => row_height * 0.5,
+            VarLine::Break { big: true } => row_height * 1.25,
+            _ => row_height,
+        };
+        let tops: Vec<f32> = lines
+            .iter()
+            .scan(0.0, |y, line| {
+                let top = *y;
+                *y += height(line);
+                Some(top)
+            })
+            .collect();
+        let total = lines
+            .last()
+            .map_or(0.0, |last| tops[lines.len() - 1] + height(last));
         egui::ScrollArea::vertical()
             .id_salt("vars")
             .auto_shrink(false)
-            .show_rows(ui, row_height, lines.len(), |ui, range| {
-                let first = range.start;
-                for (i, line) in lines[range].iter().enumerate() {
-                    let (rect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), row_height),
-                        egui::Sense::hover(),
-                    );
-                    if let VarLine::Header(title) = line {
-                        cell(
-                            ui,
-                            rect.shrink2(vec2(pad, 0.0)),
-                            RichText::new(title).color(Color32::GOLD),
-                        );
+            .show_viewport(ui, |ui, viewport| {
+                let (full, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
+                for (i, line) in lines.iter().enumerate() {
+                    let (top, line_height) = (tops[i], height(line));
+                    if top + line_height < viewport.min.y || top > viewport.max.y {
                         continue;
                     }
-                    if (first + i) % 2 == 1 {
+                    let rect = Rect::from_min_size(
+                        full.min + vec2(0.0, top),
+                        vec2(full.width(), line_height),
+                    );
+                    let title = match line {
+                        VarLine::Section(title) => {
+                            Some(RichText::new(title).strong().color(Color32::GOLD))
+                        }
+                        VarLine::Header(title) => Some(RichText::new(title).color(Color32::GOLD)),
+                        _ => None,
+                    };
+                    if let Some(title) = title {
+                        cell(ui, rect.shrink2(vec2(pad, 0.0)), title);
+                        continue;
+                    }
+                    if matches!(line, VarLine::Break { .. }) {
+                        continue;
+                    }
+                    if i % 2 == 1 {
                         ui.painter().rect_filled(rect, 0.0, stripe);
                     }
                     // `None` for a pinned var the prefab lacks.
                     let (var, row) = match line {
-                        VarLine::Header(_) => continue,
+                        VarLine::Section(_) | VarLine::Break { .. } | VarLine::Header(_) => {
+                            continue;
+                        }
                         VarLine::Row(index) => (&rows[*index].name, Some(&rows[*index])),
                         VarLine::Missing(name) => (name, None),
                     };
