@@ -27,7 +27,8 @@ const ICON: f32 = 16.0;
 const INDENT: f32 = 14.0;
 /// Width of the expand arrow's slot at text scale 1, kept empty for types without subtypes.
 const ARROW: f32 = 12.0;
-const ABSTRACT_OPACITY: f32 = 0.4;
+/// Opacity of the icons of abstract types, and of types that don't match the filter.
+const DIM_OPACITY: f32 = 0.4;
 /// Why an abstract type is greyed out.
 pub const ABSTRACT_HINT: &str = "Abstract type: it can't be placed";
 
@@ -49,6 +50,8 @@ pub struct EnvTree {
     filter: String,
     /// Checkbox mode: toggle visibility instead of showing icons.
     pub visibility_mode: bool,
+    /// While filtering, grey out the types shown only because a subtype matches.
+    pub dim_unmatched: bool,
     expanded: HashSet<TypeId>,
     /// Rows of the tree as expanded now. `None` when it must be rebuilt.
     rows: Option<Vec<Row<TypeId>>>,
@@ -69,6 +72,17 @@ struct Filtered {
     collapsed: HashSet<TypeId>,
     /// `None` when it must be rebuilt.
     rows: Option<Vec<Row<TypeId>>>,
+}
+
+/// How a row is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Look {
+    /// Not filtering.
+    Normal,
+    /// Matches the filter.
+    Match,
+    /// Shown only for a subtype that matches.
+    Dim,
 }
 
 /// A row of the flattened tree.
@@ -137,11 +151,7 @@ impl EnvTree {
                 }
                 ui.toggle_value(&mut self.visibility_mode, "👁")
                     .on_hover_text("Visibility: check types to show on the map (F)");
-                ui.add(
-                    TextEdit::singleline(&mut self.filter)
-                        .hint_text("Filter types")
-                        .desired_width(ui.available_width()),
-                );
+                filter_box(ui, &mut self.filter, "Filter types");
             });
         });
         ui.separator();
@@ -203,8 +213,13 @@ impl EnvTree {
         let mut toggled = None;
         scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
             for row in &rows[range] {
-                let strong = matches.as_ref().is_some_and(|m| m.contains(&row.id));
-                if self.row(ui, env, visibility, selected, scale, *row, strong) {
+                let look = match &matches {
+                    None => Look::Normal,
+                    Some(m) if m.contains(&row.id) => Look::Match,
+                    Some(_) if self.dim_unmatched => Look::Dim,
+                    Some(_) => Look::Normal,
+                };
+                if self.row(ui, env, visibility, selected, scale, *row, look) {
                     toggled = Some(row.id);
                 }
             }
@@ -231,13 +246,14 @@ impl EnvTree {
         selected: &mut Option<String>,
         scale: f32,
         row: Row<TypeId>,
-        strong: bool,
+        look: Look,
     ) -> bool {
         let Row { id, depth, open } = row;
         let mut toggle = false;
         let path = env.env.path(id).to_owned();
         let icon = ICON * scale;
         let is_abstract = env.env.is_abstract(&path);
+        let dim = is_abstract || look == Look::Dim;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0 * scale;
             ui.add_space(depth as f32 * INDENT * scale);
@@ -253,8 +269,8 @@ impl EnvTree {
                 match env.type_icon(ui.ctx(), &path, icon) {
                     Some(image) => {
                         ui.scope(|ui| {
-                            if is_abstract {
-                                ui.multiply_opacity(ABSTRACT_OPACITY);
+                            if dim {
+                                ui.multiply_opacity(DIM_OPACITY);
                             }
                             ui.add(image);
                         });
@@ -275,15 +291,17 @@ impl EnvTree {
             }
             let is_selected = selected.as_deref() == Some(path.as_str());
             let mut text = egui::RichText::new(env.env.name(id));
-            if strong {
+            if look == Look::Match {
                 text = text.strong();
             }
-            if is_abstract {
+            if dim {
                 text = text.weak();
             }
             let mut label = ui.selectable_label(is_selected, text);
             if is_abstract {
                 label = label.on_hover_text(ABSTRACT_HINT);
+            } else if look == Look::Dim {
+                label = label.on_hover_text("Shown for a subtype that matches the filter");
             }
             if label.clicked() {
                 *selected = Some(path.clone());
@@ -335,6 +353,45 @@ impl EnvTree {
         }
         self.rows = None;
     }
+}
+
+/// A single-line filter box with a button at its right end that clears it.
+pub fn filter_box(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
+    let size = ui.text_style_height(&egui::TextStyle::Body);
+    let margin = egui::Margin {
+        left: 4,
+        right: 6 + size as i8,
+        top: 2,
+        bottom: 2,
+    };
+    let response = ui.add(
+        TextEdit::singleline(text)
+            .hint_text(hint)
+            .margin(margin)
+            .desired_width(ui.available_width()),
+    );
+    if !text.is_empty() {
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(
+                response.rect.right() - 4.0 - size / 2.0,
+                response.rect.center().y,
+            ),
+            egui::Vec2::splat(size),
+        );
+        let clear = ui
+            .interact(rect, response.id.with("clear"), egui::Sense::click())
+            .on_hover_text("Clear");
+        let color = ui.style().interact(&clear).fg_stroke.color;
+        let cross = rect.shrink(size * 0.25);
+        let stroke = egui::Stroke::new(1.5, color);
+        let painter = ui.painter();
+        painter.line_segment([cross.left_top(), cross.right_bottom()], stroke);
+        painter.line_segment([cross.right_top(), cross.left_bottom()], stroke);
+        if clear.clicked() {
+            text.clear();
+        }
+    }
+    response
 }
 
 /// A menu's Go to Definition on a type; returns the file and line to open once clicked.

@@ -58,6 +58,8 @@ pub struct Settings {
     pub screenshot_levels: String,
     /// The environment tree shows visibility checkboxes.
     pub tree_checkboxes: bool,
+    /// Filtering the environment tree greys out the types shown only for a matching subtype.
+    pub tree_dim_unmatched: bool,
     pub search_by_area: bool,
     pub search_by_type: bool,
     pub vars: VarsView,
@@ -93,6 +95,7 @@ impl Default for Settings {
             screenshot_half: false,
             screenshot_levels: String::new(),
             tree_checkboxes: false,
+            tree_dim_unmatched: true,
             search_by_area: false,
             search_by_type: false,
             vars: VarsView::default(),

@@ -665,7 +665,7 @@ colours. Hybrid and movable lights, emissives and light between z-levels aren't 
 
 - **Left:** environment tree of atom types, with a filter box and visibility toggles. Filtering
   prunes the tree to matching types and their ancestors, expanded but collapsible, matches drawn
-  bright. Right click
+  bright and the ancestors greyed out (View > Grey Out Unmatched Types). The box has a clear button. Right click
   on a type: Find on Map (search by type), Find with Subtypes, Replace Base Type, Copy Type, Go to Definition
   (VS Code, `code.cmd -g file:line`, at the first place the code declares the type: `Environment::definition`).
 - **Centre:** a toolbar (tools) over one to four panes, each with its map tabs, the map view,

@@ -414,6 +414,7 @@ impl SleepyApp {
             settings,
         };
         app.tree.visibility_mode = app.settings.tree_checkboxes;
+        app.tree.dim_unmatched = app.settings.tree_dim_unmatched;
         app.search.by_area = app.settings.search_by_area;
         app.search.by_type = app.settings.search_by_type;
         app.inspector.set_vars_view(app.settings.vars.clone());
@@ -470,6 +471,7 @@ impl SleepyApp {
         settings.screenshot_half = self.screenshot.half;
         settings.screenshot_levels = self.screenshot.levels.id().to_owned();
         settings.tree_checkboxes = self.tree.visibility_mode;
+        settings.tree_dim_unmatched = self.tree.dim_unmatched;
         settings.search_by_area = self.search.by_area;
         settings.search_by_type = self.search.by_type;
         settings.vars = self.inspector.vars_view();
@@ -499,9 +501,11 @@ impl SleepyApp {
         self.autosave = Autosave::default();
         // View settings outlive the environment: they are saved between runs too.
         let checkboxes = self.tree.visibility_mode;
+        let dim_unmatched = self.tree.dim_unmatched;
         let (by_area, by_type) = (self.search.by_area, self.search.by_type);
         self.tree = EnvTree::default();
         self.tree.visibility_mode = checkboxes;
+        self.tree.dim_unmatched = dim_unmatched;
         self.inspector.reset();
         self.tile_inspector.reset();
         self.search = SearchPanel::default();
@@ -1702,6 +1706,14 @@ impl SleepyApp {
                     .clicked()
                 {
                     self.settings.lighting = !self.settings.lighting;
+                }
+                ui.separator();
+                if ui
+                    .add(check_item("Grey Out Unmatched Types", self.tree.dim_unmatched))
+                    .on_hover_text("While filtering the types panel, grey out the types shown only because a subtype matches")
+                    .clicked()
+                {
+                    self.tree.dim_unmatched = !self.tree.dim_unmatched;
                 }
             });
             ui.menu_button("Window", |ui| {
