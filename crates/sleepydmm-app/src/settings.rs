@@ -146,7 +146,8 @@ impl Settings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VarsView {
-    pub modified_only: bool,
+    pub modified_first: bool,
+    pub pins_first: bool,
     pub show_tmp: bool,
     pub by_type: bool,
     pub show_pins: bool,
@@ -159,7 +160,8 @@ pub struct VarsView {
 impl Default for VarsView {
     fn default() -> VarsView {
         VarsView {
-            modified_only: false,
+            modified_first: false,
+            pins_first: true,
             show_tmp: false,
             by_type: false,
             show_pins: true,

@@ -694,10 +694,13 @@ colours. Hybrid and movable lights, emissives and light between z-levels aren't 
   the tile last chosen with Inspect in the tile menu). Prefabs are listed by where
   they are used: the plain type, then those on the current map (most used first),
   a line, then those only on other open maps or on none.
-- **Bottom right:** variables of the selected instance or prefab. Its toggles (modified only,
-  types, pins, tmp/const/static) have no hotkeys (Ctrl+1..4 are the visibility filters). Pinned
-  vars are listed first whatever the toggles and the type filter say (the name filter applies),
-  and those the type and instance lack come last among them, greyed out.
+- **Bottom right:** variables of the selected instance or prefab. Its toggles (pins first,
+  modified first, types, pins, tmp/const/static) have no hotkeys (Ctrl+1..4 are the visibility
+  filters). With pins first (the default), pinned vars are listed first whatever the toggles and
+  the type filter say (the name filter applies), and those the type and instance lack come last
+  among them, greyed out; without it, pinned vars stay in their place (still listed if tmp). With
+  modified first, the vars set on the instance or prefab come next in a section of their own,
+  then the rest ("Other", or grouped by type).
 
 ### Mapmanip
 
@@ -1069,6 +1072,7 @@ Finer control over single atoms and their vars.
 #### Stage 9a — variables panel (done)
 Which lines are listed is worked out in core (`inspect::var_lines`), and tested.
 - [x] With "Modified only", the pinned section still shows every pinned var, modified or not
+  (later "Modified first" and "Pins first", Stage 15)
 - [x] Pinned vars the atom lacks are listed last in the pinned section, greyed out and read-only
 - [x] The pinned section is on top also when grouping by type
 
@@ -1232,6 +1236,9 @@ See [Smoothing](#smoothing).
   typed, and empty text is `""`, never null (`text_of`, `text_value`). A `""` toggle beside the
   box types it as written instead; a value that isn't text (null, a number, from another editor)
   is shown as written with a ⚠
+- [x] Variables panel: "Modified only" became "Modified first" (pinned vars, then a Modified
+  section of the vars set, then the rest), and "Pins first" (on by default) turns off listing
+  pinned vars in a section on top, apart from the Pins toggle that shows the pin buttons
 - [x] Typing in a text box ends (taking what was typed) when the mouse comes onto the map or
   presses any button on it, so middle-drag, Space and the tool hotkeys go to the map
 

@@ -83,20 +83,37 @@ fn var_row(env: &Environment, prefab: &Prefab, name: &str) -> VarRow {
 }
 
 /// What the variables panel lists, and how.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct VarListing<'a> {
-    /// Only vars set on the instance or prefab (pinned ones are listed anyway).
-    pub modified_only: bool,
+    /// Pinned vars in a section of their own at the top; otherwise they are listed in their
+    /// place among the others.
+    pub pins_first: bool,
+    /// Vars set on the instance or prefab in a section of their own, after the pinned ones.
+    pub modified_first: bool,
     /// Also `tmp`, `const` and `static` vars (pinned or set ones are listed anyway).
     pub show_tmp: bool,
     /// Group vars by the type that declares them.
     pub by_type: bool,
-    /// Vars listed first, in this order.
+    /// Pinned vars, listed first in this order.
     pub pins: &'a [String],
     /// Only var names containing this, case ignored.
     pub name_filter: &'a str,
     /// When grouping by type, only types containing this, case ignored.
     pub type_filter: &'a str,
+}
+
+impl Default for VarListing<'_> {
+    fn default() -> Self {
+        VarListing {
+            pins_first: true,
+            modified_first: false,
+            show_tmp: false,
+            by_type: false,
+            pins: &[],
+            name_filter: "",
+            type_filter: "",
+        }
+    }
 }
 
 /// A line of the variables list.
@@ -110,8 +127,9 @@ pub enum VarLine {
     Missing(String),
 }
 
-/// The lines of the variables list for these rows. Pinned vars come first, whatever the toggles
-/// and the type filter say, and those the prefab lacks come last among them. The rest follow,
+/// The lines of the variables list for these rows. With `pins_first`, pinned vars come first,
+/// whatever the toggles and the type filter say, and those the prefab lacks come last among them.
+/// With `modified_first`, the vars set on the instance or prefab come next. The rest follow,
 /// grouped by declaring type if asked: the type's own vars first, then its parents', then
 /// instance-only ones.
 pub fn var_lines(rows: &[VarRow], listing: &VarListing) -> Vec<VarLine> {
@@ -119,27 +137,33 @@ pub fn var_lines(rows: &[VarRow], listing: &VarListing) -> Vec<VarLine> {
     let named = |name: &str| name.to_lowercase().contains(&name_filter);
     let mut pinned = Vec::new();
     let mut missing = Vec::new();
-    for pin in listing.pins.iter().filter(|pin| named(pin)) {
-        match rows.iter().position(|row| row.name == *pin) {
-            Some(index) => pinned.push(index),
-            None => missing.push(pin.clone()),
+    if listing.pins_first {
+        for pin in listing.pins.iter().filter(|pin| named(pin)) {
+            match rows.iter().position(|row| row.name == *pin) {
+                Some(index) => pinned.push(index),
+                None => missing.push(pin.clone()),
+            }
         }
     }
-    let rest: Vec<usize> = (0..rows.len())
+    let (modified, rest): (Vec<usize>, Vec<usize>) = (0..rows.len())
         .filter(|&i| {
             let row = &rows[i];
+            let pin = listing.pins.contains(&row.name);
             !pinned.contains(&i)
-                && (!listing.modified_only || row.instance)
-                && (listing.show_tmp || !row.tmp_const_static || row.instance)
+                && (listing.show_tmp || !row.tmp_const_static || row.instance || pin)
                 && named(&row.name)
         })
-        .collect();
+        .partition(|&i| listing.modified_first && rows[i].instance);
 
     let mut lines = Vec::new();
     if !pinned.is_empty() || !missing.is_empty() {
         lines.push(VarLine::Header("Pinned".to_owned()));
         lines.extend(pinned.into_iter().map(VarLine::Row));
         lines.extend(missing.into_iter().map(VarLine::Missing));
+    }
+    if !modified.is_empty() {
+        lines.push(VarLine::Header("Modified".to_owned()));
+        lines.extend(modified.into_iter().map(VarLine::Row));
     }
     if !listing.by_type {
         if !lines.is_empty() && !rest.is_empty() {
@@ -314,24 +338,35 @@ mod tests {
         let all = listed(VarListing::default());
         assert_eq!(all, ["color", "dir", "name", "extra"]);
         let modified = listed(VarListing {
-            modified_only: true,
+            modified_first: true,
             ..Default::default()
         });
-        assert_eq!(modified, ["dir", "extra"]);
+        assert_eq!(
+            modified,
+            ["# Modified", "dir", "extra", "# Other", "color", "name"]
+        );
     }
 
     #[test]
     fn pins_are_listed_whatever_the_toggles_say() {
         let pins = pins(&["absent", "color", "dir", "secret"]);
         let lines = listed(VarListing {
-            modified_only: true,
+            modified_first: true,
             pins: &pins,
             ..Default::default()
         });
         assert_eq!(
             lines,
             [
-                "# Pinned", "color", "dir", "secret", "absent?", "# Other", "extra"
+                "# Pinned",
+                "color",
+                "dir",
+                "secret",
+                "absent?",
+                "# Modified",
+                "extra",
+                "# Other",
+                "name"
             ]
         );
         // The name filter still applies to them.
@@ -341,6 +376,57 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(lines, ["# Pinned", "secret", "absent?"]);
+    }
+
+    #[test]
+    fn pins_in_their_place() {
+        let pins = pins(&["absent", "name", "secret"]);
+        let lines = listed(VarListing {
+            pins_first: false,
+            pins: &pins,
+            ..Default::default()
+        });
+        // A pinned tmp var is still listed; a missing one isn't.
+        assert_eq!(lines, ["color", "dir", "name", "secret", "extra"]);
+        let lines = listed(VarListing {
+            pins_first: false,
+            modified_first: true,
+            pins: &pins,
+            ..Default::default()
+        });
+        assert_eq!(
+            lines,
+            [
+                "# Modified",
+                "dir",
+                "extra",
+                "# Other",
+                "color",
+                "name",
+                "secret"
+            ]
+        );
+    }
+
+    #[test]
+    fn modified_lead_the_groups_by_type() {
+        let lines = listed(VarListing {
+            by_type: true,
+            modified_first: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            lines,
+            [
+                "# Modified",
+                "dir",
+                "extra",
+                "# /obj (1)",
+                "name",
+                "# /atom (1)",
+                "color"
+            ]
+        );
     }
 
     #[test]

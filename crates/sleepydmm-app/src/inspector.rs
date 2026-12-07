@@ -173,8 +173,10 @@ pub struct Inspector {
     error: Option<String>,
     /// A pixel offset being dragged or a colour being picked.
     live: Option<Live>,
-    /// Only vars set on the instance or prefab.
-    modified_only: bool,
+    /// Vars set on the instance or prefab listed after the pinned ones, in a section of their own.
+    modified_first: bool,
+    /// Pinned vars listed first, in a section of their own.
+    pins_first: bool,
     /// Also list `tmp`, `const` and `static` vars (StrongDMM hides them by default too).
     show_tmp: bool,
     /// Group vars by the type that declares them.
@@ -208,7 +210,8 @@ impl Default for Inspector {
             raw_text: Vec::new(),
             error: None,
             live: None,
-            modified_only: false,
+            modified_first: false,
+            pins_first: true,
             show_tmp: false,
             by_type: false,
             show_pins: true,
@@ -231,7 +234,8 @@ impl Inspector {
     /// The view options and pins, to save.
     pub fn vars_view(&self) -> VarsView {
         VarsView {
-            modified_only: self.modified_only,
+            modified_first: self.modified_first,
+            pins_first: self.pins_first,
             show_tmp: self.show_tmp,
             by_type: self.by_type,
             show_pins: self.show_pins,
@@ -241,7 +245,8 @@ impl Inspector {
     }
 
     pub fn set_vars_view(&mut self, view: VarsView) {
-        self.modified_only = view.modified_only;
+        self.modified_first = view.modified_first;
+        self.pins_first = view.pins_first;
         self.show_tmp = view.show_tmp;
         self.by_type = view.by_type;
         self.show_pins = view.show_pins;
@@ -499,8 +504,11 @@ impl Inspector {
             ui.strong("Variables");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("Show", |ui| {
-                    ui.checkbox(&mut self.modified_only, "Modified only")
-                        .on_hover_text("Only vars set on the instance or prefab");
+                    ui.checkbox(&mut self.pins_first, "Pins first")
+                        .on_hover_text("List pinned vars first, in a section of their own");
+                    ui.checkbox(&mut self.modified_first, "Modified first").on_hover_text(
+                        "List vars set on the instance or prefab next, in a section of their own",
+                    );
                     ui.checkbox(&mut self.by_type, "Types")
                         .on_hover_text("Group vars by the type that declares them");
                     ui.checkbox(&mut self.show_pins, "Pins")
@@ -586,7 +594,8 @@ impl Inspector {
         let lines = var_lines(
             &rows,
             &VarListing {
-                modified_only: self.modified_only,
+                pins_first: self.pins_first,
+                modified_first: self.modified_first,
                 show_tmp: self.show_tmp,
                 by_type: self.by_type,
                 pins: &self.pins,
