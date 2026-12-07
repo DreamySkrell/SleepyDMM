@@ -62,6 +62,26 @@ pub struct CodebaseConfig {
     /// `set_pixel_offsets()` sets them; drawn with smoothing on.
     #[serde(default)]
     pub pixel_offsets: Vec<PixelOffsets>,
+    /// Vars holding access ids, shown as the access datums the ids belong to; without it, they
+    /// are plain values.
+    #[serde(default)]
+    pub access: Option<Access>,
+}
+
+/// Access lists: vars whose values are lists of access ids, and the datums that give each id
+/// its meaning. The ids are read from the code when the environment loads.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Access {
+    /// The vars, e.g. `req_access`.
+    pub vars: Vec<String>,
+    /// The base type of the access datums; each subtype that isn't abstract is one access.
+    pub datum: String,
+    /// The datum var holding its id, a number.
+    pub id_var: String,
+    /// The datum var describing it, shown on hover.
+    #[serde(default)]
+    pub desc_var: Option<String>,
 }
 
 /// The pixel offsets of some types (with subtypes) by their `dir`; they replace the atom's own
@@ -479,6 +499,14 @@ impl CodebaseConfig {
             .find(|p| !p.starts_with('/'))
         {
             return Err(error(format!("select_room: {path:?} is not a type path")));
+        }
+        if let Some(access) = &config.access
+            && !access.datum.starts_with('/')
+        {
+            return Err(error(format!(
+                "access: {:?} is not a type path",
+                access.datum
+            )));
         }
         if let Some(path) = config.screenshot.blank.iter().find(|p| !p.starts_with('/')) {
             return Err(error(format!("screenshot: {path:?} is not a type path")));

@@ -427,3 +427,11 @@ offsets = { north = [0, 22], south = [0, -22], east = [12, 0], west = [-12, 0], 
 # Floor lights keep their own.
 [[pixel_offsets]]
 types = ["/obj/structure/machinery/light/floor", "/obj/structure/machinery/light/small/floor"]
+
+# Access lists: these vars hold access ids, shown as the access datums with those ids. The ids are
+# read from the code: every subtype of `datum` that isn't abstract, and its `id_var`.
+[access]
+vars = ["req_access", "req_one_access"]
+datum = "/datum/access"
+id_var = "id"
+desc_var = "desc"

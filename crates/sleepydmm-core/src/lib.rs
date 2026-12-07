@@ -7,6 +7,7 @@
 //! maps and the panes that show them (arranged by a [`layout`]), the [`scratchpad`], and pictures
 //! of maps ([`screenshot`]).
 
+pub mod access;
 pub mod autoconnect;
 pub mod autodecal;
 pub mod bulk;

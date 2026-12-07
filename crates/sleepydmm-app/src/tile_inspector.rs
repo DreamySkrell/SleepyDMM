@@ -3,6 +3,8 @@
 //! be typed in and reset, objs and mobs moved up and down, and a click on an atom selects it for
 //! the variables panel, where other vars can be set.
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, Color32, Key, RichText};
 use sleepydmm_core::inspect::{VarRow, instance_vars};
 use sleepydmm_core::map::{AtomKind, Constant, Coord3, atom_kind};
@@ -12,6 +14,7 @@ use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, parse_var_t
 use sleepydmm_core::view::Visibility;
 use sleepydmm_core::workspace::{DocId, Workspace};
 
+use crate::access_view::{self, AccessEdit};
 use crate::env_state::{EnvState, file_name};
 use crate::map_tab::{MapTab, MapView, TabOutput, edit_error};
 
@@ -44,6 +47,8 @@ pub struct TileInspector {
     editing: Option<((usize, String), String)>,
     /// Why the last typed value wasn't taken.
     error: Option<String>,
+    /// The text of each access list's search box, by atom index and var.
+    access_search: HashMap<(usize, String), String>,
 }
 
 impl TileInspector {
@@ -215,6 +220,34 @@ impl TileInspector {
                                             row.name.clone(),
                                             change,
                                         ));
+                                    }
+                                    ui.end_row();
+                                    if !env.access.is_access_var(&row.name) {
+                                        continue;
+                                    }
+                                    let Some(ids) = access_view::ids_of(&row.value) else {
+                                        continue;
+                                    };
+                                    ui.label("");
+                                    let key = (atom.index, row.name.clone());
+                                    let search = self.access_search.entry(key).or_default();
+                                    let edit = ui
+                                        .vertical(|ui| {
+                                            access_view::show(ui, env, &ids, search, row.read_only)
+                                        })
+                                        .inner;
+                                    match edit {
+                                        Some(AccessEdit::Set(value)) => {
+                                            action = Some(Action::Change(
+                                                atom.clone(),
+                                                row.name.clone(),
+                                                VarChange::Set(value),
+                                            ));
+                                        }
+                                        Some(AccessEdit::Definition(file, line)) => {
+                                            output.definition = Some((file, line));
+                                        }
+                                        None => {}
                                     }
                                     ui.end_row();
                                 }

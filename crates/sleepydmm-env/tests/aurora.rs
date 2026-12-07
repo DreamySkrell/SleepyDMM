@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use sleepydmm_env::{CodebaseConfig, Environment, SpriteAtlas, SpriteSlot, check_prefabs};
+use sleepydmm_env::{
+    AccessIds, CodebaseConfig, Environment, SpriteAtlas, SpriteSlot, check_prefabs,
+};
 use sleepydmm_map::{GridMap, Prefab};
 
 #[test]
@@ -48,6 +50,25 @@ fn aurora_environment() -> eyre::Result<()> {
             .any(|&child| !env.is_abstract(env.path(child)))
     );
     assert!(abstract_types.len() > 20);
+
+    // Access datums: every id once, each with a description.
+    let access = AccessIds::load(&env, config.access.as_ref().unwrap());
+    eprintln!("{} access datums", access.all().len());
+    assert!(access.all().len() > 50);
+    let paramedic = access.get(67).unwrap();
+    assert_eq!(paramedic.path, "/datum/access/horizon/paramedic");
+    assert_eq!(paramedic.desc, "Paramedic Equipment");
+    let mut ids: Vec<i32> = access.all().iter().map(|datum| datum.id).collect();
+    ids.sort();
+    let count = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "access ids are unique");
+    assert!(
+        access
+            .all()
+            .iter()
+            .all(|datum| !env.is_abstract(&datum.path))
+    );
 
     // Map comments name a type the codebase has, with its size var.
     let comments = config.doc_comments.as_ref().unwrap();

@@ -2984,6 +2984,9 @@ impl eframe::App for SleepyApp {
                             if let Some(query) = self.inspector.search.take() {
                                 output.search = Some(query);
                             }
+                            if let Some(definition) = self.inspector.definition.take() {
+                                output.definition = Some(definition);
+                            }
                         })
                     });
                     Some(output)

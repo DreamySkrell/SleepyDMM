@@ -2,7 +2,7 @@
 
 use sleepydmm_core::Document;
 use sleepydmm_core::doc_comments::doc_comments;
-use sleepydmm_core::env::{DocComments, Environment, PLACEHOLDER_SIZE};
+use sleepydmm_core::env::{Access, AccessIds, DocComments, Environment, PLACEHOLDER_SIZE};
 use sleepydmm_core::inspect::{NOT_CONSTANT, instance_vars, prefab_vars};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction};
 use sleepydmm_core::map_size::new_map;
@@ -60,6 +60,25 @@ const CODE: &str = r#"
 
 /obj/apc
 	var/list/req_access = list(ACCESS_ENGINE)
+
+/datum/access
+	var/id = 0
+	var/desc = ""
+	var/abstract_type = null
+
+/datum/access/station
+	abstract_type = /datum/access/station
+
+/datum/access/station/medical
+	id = 5
+	desc = "Medical"
+
+/datum/access/station/paramedic
+	id = 67
+	desc = "Paramedic"
+
+/datum/access/half
+	id = 1.5
 "#;
 
 struct Fixture {
@@ -185,6 +204,42 @@ fn instance_vars_are_the_set_ones_in_order() {
             prefab_vars(env, &lamp).iter().find(|r| r.name == row.name)
         );
     }
+}
+
+#[test]
+fn access_datums_are_read_from_the_code() {
+    let mut fixture = fixture();
+    fixture
+        .env
+        .set_abstract_var(Some("abstract_type".to_owned()));
+    let config = Access {
+        vars: vec!["req_access".to_owned()],
+        datum: "/datum/access".to_owned(),
+        id_var: "id".to_owned(),
+        desc_var: Some("desc".to_owned()),
+    };
+    let access = AccessIds::load(&fixture.env, &config);
+    // Not the base, the abstract station type (id 0) or the one without a whole number id.
+    let paths: Vec<&str> = access.all().iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/datum/access/station/medical",
+            "/datum/access/station/paramedic"
+        ]
+    );
+    let paramedic = access.get(67).unwrap();
+    assert_eq!(paramedic.desc, "Paramedic");
+    assert_eq!(access.short_path(&paramedic.path), "…/station/paramedic");
+    assert_eq!(access.short_path("/obj/other"), "/obj/other");
+    assert!(access.get(0).is_none());
+    assert!(access.is_access_var("req_access") && !access.is_access_var("name"));
+    // A base the code lacks: no datums.
+    let missing = Access {
+        datum: "/datum/nothing".to_owned(),
+        ..config
+    };
+    assert!(AccessIds::load(&fixture.env, &missing).all().is_empty());
 }
 
 fn lamp_with(name: &str, value: Constant) -> Prefab {

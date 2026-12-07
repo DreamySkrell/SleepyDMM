@@ -22,7 +22,10 @@ use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab
 use sleepydmm_core::var_input::var_input;
 use sleepydmm_core::workspace::{DocId, Workspace};
 
+use std::path::PathBuf;
+
 use self::var_inputs::{InputEvents, Live};
+use crate::access_view::{self, AccessEdit};
 use crate::env_state::EnvState;
 use crate::map_tab::{MapTab, MapView, edit_error};
 use crate::settings::VarsView;
@@ -144,6 +147,11 @@ pub struct Inspector {
     pub search: Option<Query>,
     /// A type to open Replace Base Type on, asked for from the prefabs menu.
     pub replace_base: Option<String>,
+    /// A file and line to open in VS Code (an access list's Go to).
+    pub definition: Option<(PathBuf, u32)>,
+    /// The access var whose list is shown above the vars, and its search box's text.
+    access_open: Option<String>,
+    access_search: String,
     prefabs: Option<(PrefabsKey, TypePrefabs)>,
     pub selected_prefab: Option<Prefab>,
     /// Prefabs made in this session that may not be on any map (edited in prefab mode), so the
@@ -184,6 +192,9 @@ impl Default for Inspector {
         Inspector {
             search: None,
             replace_base: None,
+            definition: None,
+            access_open: None,
+            access_search: String::new(),
             prefabs: None,
             selected_prefab: None,
             extra_prefabs: Vec::new(),
@@ -568,6 +579,7 @@ impl Inspector {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        let access_change = self.access_list(ui, env, &rows);
         let lines = var_lines(
             &rows,
             &VarListing {
@@ -592,6 +604,7 @@ impl Inspector {
         let mut reset = None;
         let mut toggle_pin = None;
         let mut search_var = None;
+        let mut toggle_access = None;
         let dir_count = env.dir_count(&prefab);
         let mut events = InputEvents::default();
         egui::ScrollArea::vertical()
@@ -708,6 +721,26 @@ impl Inspector {
                             &mut events,
                         ) + pad / 2.0;
                     }
+                    let access = env
+                        .access
+                        .is_access_var(&row.name)
+                        .then(|| access_view::ids_of(&row.value))
+                        .flatten();
+                    if access.is_some() {
+                        let button_rect = Rect::from_min_max(
+                            pos2(value_right - row_height, rect.top()),
+                            pos2(value_right, rect.bottom()),
+                        );
+                        let open = self.access_open.as_ref() == Some(&row.name);
+                        if ui
+                            .put(button_rect, egui::Button::new("🔑").small().selected(open))
+                            .on_hover_text("Show the access list above, to edit it")
+                            .clicked()
+                        {
+                            toggle_access = Some(row.name.clone());
+                        }
+                        value_right -= row_height + pad / 2.0;
+                    }
                     let value_rect = Rect::from_min_max(
                         pos2(split + pad, rect.top()),
                         pos2(value_right, rect.bottom()),
@@ -727,6 +760,10 @@ impl Inspector {
                     let response = ui.put(value_rect, edit);
                     let response = if row.read_only {
                         response.on_hover_text("Declared const or static: a map can't set it")
+                    } else if let Some(ids) = &access
+                        && !response.has_focus()
+                    {
+                        response.on_hover_text(access_view::hover_text(&env.access, ids))
                     } else {
                         response
                     };
@@ -769,6 +806,13 @@ impl Inspector {
                 var: Some(VarQuery::same_as(&env.env, &prefab, &name)),
             }));
         }
+        if let Some(name) = toggle_access {
+            self.access_search.clear();
+            self.access_open = match &self.access_open {
+                Some(open) if *open == name => None,
+                _ => Some(name),
+            };
+        }
         if let Some(name) = toggle_pin {
             match self.pins.iter().position(|pin| *pin == name) {
                 Some(index) => {
@@ -781,7 +825,9 @@ impl Inspector {
             }
         }
         let live_error = self.run_live(ui, env, workspace, &prefab, &mut events);
-        let change = if let Some(name) = reset {
+        let change = if let Some(change) = access_change {
+            Some(change)
+        } else if let Some(name) = reset {
             Some((name, VarChange::Reset))
         } else if let Some((name, text)) = typed {
             match parse_var_text(&text) {
@@ -804,6 +850,49 @@ impl Inspector {
         let mut tab = workspace.focused_mut().map(MapTab::from);
         self.apply(env, tab.as_mut(), &prefab, &name, change)
             .or(live_error)
+    }
+
+    /// The access list opened with a var's 🔑 button, if the prefab shown has that var. Returns
+    /// the change made to it, if any.
+    fn access_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &EnvState,
+        rows: &[VarRow],
+    ) -> Option<(String, VarChange)> {
+        let name = self.access_open.clone()?;
+        let row = rows.iter().find(|row| row.name == name);
+        let Some((row, ids)) = row.and_then(|row| Some((row, access_view::ids_of(&row.value)?)))
+        else {
+            self.access_open = None;
+            return None;
+        };
+        let mut change = None;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(&name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Close").clicked() {
+                        self.access_open = None;
+                    }
+                });
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("access list")
+                .max_height(ui.available_height() / 2.0)
+                .show(ui, |ui| {
+                    match access_view::show(ui, env, &ids, &mut self.access_search, row.read_only) {
+                        Some(AccessEdit::Set(value)) => {
+                            change = Some((name.clone(), VarChange::Set(value)));
+                        }
+                        Some(AccessEdit::Definition(file, line)) => {
+                            self.definition = Some((file, line));
+                        }
+                        None => {}
+                    }
+                });
+        });
+        change
     }
 
     /// Makes `change` to the var `name` of `prefab` (the one shown), in the current mode.

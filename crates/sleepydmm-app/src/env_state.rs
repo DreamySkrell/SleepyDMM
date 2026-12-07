@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{
     self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions,
 };
-use sleepydmm_core::env::{CodebaseConfig, Environment};
+use sleepydmm_core::env::{AccessIds, CodebaseConfig, Environment};
 use sleepydmm_core::map::Prefab;
 use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::view::{Look, LookCache};
@@ -16,6 +16,8 @@ pub const ATLAS_PAGE: u32 = 4096;
 pub struct EnvState {
     pub env: Environment,
     pub config: Option<CodebaseConfig>,
+    /// The access datums, if the config says how to find them.
+    pub access: AccessIds,
     pub looks: LookCache,
     /// The turf and area a tile gets when its own are deleted.
     pub defaults: TileDefaults,
@@ -39,9 +41,13 @@ impl EnvState {
                 .map_or_else(Vec::new, |config| config.pixel_offsets.clone()),
         );
         let defaults = TileDefaults::from_env(&env);
+        let access = (config.as_ref().and_then(|config| config.access.as_ref()))
+            .map(|access| AccessIds::load(&env, access))
+            .unwrap_or_default();
         EnvState {
             env,
             config,
+            access,
             looks,
             defaults,
             textures: Vec::new(),

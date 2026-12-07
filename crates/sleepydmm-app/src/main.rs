@@ -8,6 +8,7 @@
 // Release builds are GUI programs: no console window opens with them. See `attach_console`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access_view;
 mod app;
 mod connect;
 mod decals;

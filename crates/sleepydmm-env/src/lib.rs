@@ -8,6 +8,7 @@
 //! - [`check_prefabs`]: which map instances can't be drawn, and why.
 //! - [`CodebaseConfig`]: codebase-specific rules from `configs/*.toml`.
 
+mod access;
 mod atlas;
 mod check;
 mod config;
@@ -18,10 +19,11 @@ mod sprites;
 
 use std::path::PathBuf;
 
+pub use access::{AccessDatum, AccessIds};
 pub use atlas::{Atlas, AtlasSlot, Page, Region};
 pub use check::{CheckReport, check_prefabs};
 pub use config::{
-    AutoDecals, Autopipe, Autowire, CONFIG_VERSION, CodebaseConfig, DIR_NAMES, DeviceRule,
+    Access, AutoDecals, Autopipe, Autowire, CONFIG_VERSION, CodebaseConfig, DIR_NAMES, DeviceRule,
     DocComments, DoorLayer, DoorPaint, FilterPreset, PaintMarker, PixelOffsets, PortRule,
     PortShape, Route, SelectRoom, SmoothFlags, SmoothHints, Smoothing, SpawnedPart, Spawner,
     Tables, TurfCost, WallMaterial, WireRoute,

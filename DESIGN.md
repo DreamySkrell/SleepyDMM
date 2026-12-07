@@ -195,8 +195,10 @@ loaded `.dme`'s file name (case ignored) is used; a file can also be loaded expl
 changes without rebuilding. Unknown keys are errors (typos don't silently do nothing), and so is a
 `version` other than the one the build reads. A config has `version`, `name`, `dme`, the
 `[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]`,
-`[autowire]`, `[autodecals]`, `[smoothing]`, `[door_paint]` and `[[pixel_offsets]]`; more
-sections are added with the features that use them.
+`[autowire]`, `[autodecals]`, `[smoothing]`, `[door_paint]`, `[[pixel_offsets]]` and `[access]`
+(the vars holding access lists, and the datum type and vars that give the ids their meaning: the
+datums themselves are read from the code, `AccessIds`); more sections are added with the features
+that use them.
 
 ### Operations and undo
 
@@ -1065,7 +1067,7 @@ See [Smoothing](#smoothing).
 - [x] Lights at the pixel offsets `set_pixel_offsets()` gives them by dir (`[[pixel_offsets]]`)
 - [x] The menu item is View > Draw as in Game
 
-### Stage 15 — small things
+### Stage 15 — small things (done)
 - [x] Focus blocks editing, always: while a focus is on, the tools, paste, delete and Move change
   only tiles in focus; whatever would land outside it is dropped (6b left it view-only)
 - [x] Tile inspector: a tab beside Prefabs and Search, a better tile menu for one tile, chosen
@@ -1088,13 +1090,15 @@ See [Smoothing](#smoothing).
   selection or focus if there is one. Each gets the selected type: a turf or area replaces, an obj
   or mob is added. A ghost shows the fill first; one undo step. Hotkey 8; switching between
   Select and Flood Fill keeps the selection (`selection::flood_region`)
-- [ ] Access lists in the variables panel (and the tile inspector): the ids of `req_access` and
+- [x] Access lists in the variables panel (and the tile inspector): the ids of `req_access` and
   `req_one_access` shown one per line (also a single id) as the access datums they are
   (`…/horizon/paramedic (67)`, the datum's `desc` on hover), each with Go to Definition and an ✕
   to remove it; unknown ids flagged. A searchable picker adds one. Values stay plain numbers, and
   the text box stays. Ids are read from the environment at `.dme` load (every non-abstract
   subtype of `/datum/access` and its `id`; Aurora tests that they are unique); the var names,
-  the base type and its id var are in the codebase config
+  the base type and its id var are in the codebase config. The tile inspector shows the list
+  under the var; the variables panel shows it above the vars when the var's 🔑 is clicked, and on
+  hover of the value (`access_view.rs`, `core::access`)
 
 ### Stage X — Unorganized TODO
 - [ ] rotating or flipping/mirroring a selection
