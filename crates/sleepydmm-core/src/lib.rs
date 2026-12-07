@@ -21,6 +21,7 @@ pub mod layout;
 pub mod list_selection;
 pub mod map_size;
 pub mod mapmanip;
+pub mod orient;
 pub mod prefabs;
 pub mod rebase;
 pub mod scratchpad;

@@ -5,7 +5,7 @@
 mod atom_filter;
 mod camera;
 mod chunks;
-mod dir_offsets;
+pub(crate) mod dir_offsets;
 pub mod door_paint;
 mod geom;
 mod lighting;

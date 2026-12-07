@@ -39,7 +39,7 @@ fn same_color(env: &Environment, a: &Prefab, b: &Prefab) -> bool {
 }
 
 /// The ends of a cable, from an `icon_state` of the form `"d1-d2"`.
-fn parse_ends(state: &str) -> Option<(u8, u8)> {
+pub(crate) fn parse_ends(state: &str) -> Option<(u8, u8)> {
     let (a, b) = state.split_once('-')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
@@ -99,7 +99,7 @@ pub(super) fn segments(sides: u8) -> Vec<(u8, u8)> {
 
 /// The type under `base` whose `icon_state` gives these ends: one without subtypes if there is
 /// such a one, and of those the shortest path.
-pub(super) fn cable_type(env: &Environment, base: TypeId, wanted: (u8, u8)) -> Option<&str> {
+pub(crate) fn cable_type(env: &Environment, base: TypeId, wanted: (u8, u8)) -> Option<&str> {
     let mut found = Vec::new();
     let mut open = vec![base];
     while let Some(id) = open.pop() {

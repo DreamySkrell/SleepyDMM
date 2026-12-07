@@ -197,9 +197,9 @@ changes without rebuilding. Unknown keys are errors (typos don't silently do not
 `[[filters]]` presets of the filters panel, `[select_room]` (what bounds a room), `[autopipe]`,
 `[autowire]`, `[autodecals]`, `[smoothing]`, `[door_paint]`, `[[pixel_offsets]]` and `[access]`
 (the vars holding access lists, and the datum type and vars that give the ids their meaning: the
-datums themselves are read from the code, `AccessIds`), and `[lighting]` (see
-[Lighting](#lighting)); more sections are added with the features
-that use them.
+datums themselves are read from the code, `AccessIds`), `[lighting]` (see
+[Lighting](#lighting)) and `[orient]` (see [Orientation](#orientation)); more sections are added
+with the features that use them.
 
 ### Operations and undo
 
@@ -766,6 +766,51 @@ the fewest decals (base type for one or a side, `diagonal` for opposite ones, `f
   both subtypes; the base's own `color` var isn't offered.
 - The preview draws the changed tiles anew over the map, so removed decals don't show through.
 
+### Orientation
+Rotating and mirroring (`sleepydmm_core::orient`), reusable by anything that needs to turn map
+content (later: room and airlock generation). The aim is that most atoms come out right and the
+rest are listed to fix by hand; it doesn't have to be perfect.
+- `Orientation` is one of the eight ways to turn or flip a square (a left-right mirror, then 0–3
+  clockwise quarter turns). It combines and inverts, and turns dirs, pixel vectors and the cells
+  of a box. BYOND dirs that aren't a direction (0, north and south together, up and down) stay.
+- `Reorienter` turns an atom with its tile, by the first rule that applies:
+  - **Cables** (`[orient] cables`): the ends in `icon_state` (`"1-2"`) turn, lower end first. A
+    type below the colour family that sets its own state (`green/straight/north_south`) becomes the
+    family's type with the new ends, as autowire finds them; otherwise `icon_state` is set. `d1`
+    and `d2`, if set, turn as they are.
+  - **Types named by a dir** (`apc/north`), if all four siblings exist (cardinals, or diagonals):
+    the sibling named by the new dir, which carries the right `dir` and offsets (an APC's 12/22, not
+    a turned 22). Vars that only repeated the old type's go; others turn. If the types' own dirs
+    aren't those of their names (some only use the name in `Initialize()`), `dir` turns as below.
+    With a sibling missing (`/turf/space/transit`), the generic rule applies and it is noted.
+  - **Anything else**: `dir` turns if the icon state shows several dirs or the map sets it (a
+    vending machine's doesn't). A dir the sprite doesn't show stays set even at its type's value, so
+    later turns still turn it; saving's sanitize drops it if it ends there. Pixel offsets turn as a
+    vector, except for `[[pixel_offsets]]` types (lights): an offset that is the table's for the old
+    dir becomes the one for the new dir, and others stay (the game replaces them). Offsets a type
+    sets to a non-constant (`rand()`) and a `dir` set to null are left alone.
+  - Mirroring also swaps `mirror_pairs` (`tvalve` and `tvalve/mirrored`, subtypes too), and uses
+    `mirror_dirs` tables for types whose dir names something other than a direction: floor decals
+    cut by blend.dmi's `corner`, `diagonal` and `threethirds` states name quarters of the tile, as
+    autodecals lays them. Other mirrors and turns follow from the one mirror table.
+  - Areas never change. Atoms covering more than their tile (`bound_width`/`bound_height` over a
+    tile, or a `[orient] tile_count_vars` var over 1, as a multi-tile door's `width`) turn but stay
+    at their tile, so they are noted. Notes are counted per message in a `Report`.
+  - Results are cached per orientation and prefab: maps repeat prefabs a lot.
+- Considered and dropped: working out mirrored dirs from the sprites (which dir's frame is the
+  mirror image of another's). Symmetric sprites match their own dir (a mirrored pump would keep its
+  flow), and the decal sprites don't match at all.
+- `orient_map` turns a whole map as one `SetGrid` (every atom, hidden ones too; keys stay with
+  their places). `turn_tiles` places tiles turned within their bounding box about a `Pivot`.
+- `ToolState::orient_selection` turns what is visible on the selected tiles, as moving the
+  selection does: tiles left get what the selection covered (or the default turf and area), and it
+  floats on, remembering what it lands on. The pivot is the bounding box's centre (in half tiles),
+  rounded down, and is kept while it floats, so turning back and forth puts it back exactly. A turn
+  that would leave the map is refused. One undo step each.
+- Tested: the rules on a tiny codebase, selections and whole maps turning and undoing, and (Aurora)
+  every map turned four times and mirrored twice comes back as the game reads it, making no types
+  the code lacks (about 90 s for all 351 maps, six turns each).
+
 ## Testing
 
 - Every `Op` and tool has unit tests in its crate, including that applying the inverse restores the
@@ -1227,9 +1272,23 @@ See [Lighting](#lighting).
   meshes rebuilt when a chunk's light changes; lower z-levels lit too with Multi-Z
 - [x] The light of the tile under the mouse in the status bar
 
+### Stage 18 — rotating and mirroring
+See [Orientation](#orientation).
+
+#### Stage 18a — core and CLI (done)
+- [x] `orient`: orientations, turning atoms by the rules above, `[orient]` in the codebase config
+  (Aurora's cables, tvalves, floor decal tables, door widths), a report of what to check
+- [x] Turning the floating selection (`ToolState::orient_selection`) and whole maps (`orient_map`)
+- [x] CLI `orient <file.dmm or dir> cw|ccw|180|flip-h|flip-v --dme D [--dry-run]`
+- [x] Aurora test: every map turned and mirrored back
+
+#### Stage 18b — app
+- [ ] Rotate clockwise and anticlockwise, flip horizontally and vertically: the selection (Edit
+  menu, the selection's tile menu, hotkeys), and the whole map (Map menu)
+- [ ] What to check after a turn, shown and listed (the status bar and a window, with jumps)
+
 ### Stage X — Unorganized TODO
 - [ ] Lighting in screenshots and the mapmanip preview
-- [ ] rotating or flipping/mirroring a selection
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)

@@ -1,14 +1,16 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use eyre::{WrapErr, bail};
 use sleepydmm_core::autoconnect::{self, PipeSkip, Scope};
 use sleepydmm_core::bulk;
 use sleepydmm_core::mapmanip;
+use sleepydmm_core::orient::{Orientation, Reorienter, orient_map};
 use sleepydmm_core::view::{AtomFilter, Visibility};
-use sleepydmm_env::{CodebaseConfig, Environment};
+use sleepydmm_env::{CodebaseConfig, Environment, IconCache};
 use sleepydmm_map::roundtrip::{RoundtripReport, roundtrip_file};
 use sleepydmm_map::{Constant, GridMap, Prefab, Transaction, TypeFilter, diff_maps, parse_value};
 
@@ -118,6 +120,25 @@ enum Command {
         #[arg(long)]
         dme: Option<PathBuf>,
     },
+    /// Rotate or flip whole maps. Atoms turn with their tiles: dirs, pixel offsets, types named by
+    /// a dir (apc/north), cables and floor decals, by the codebase config's [orient]. Atoms that
+    /// may need fixing by hand are listed.
+    Orient {
+        /// A .dmm file, or a directory to search for .dmm files (*.mapmanipout.dmm is skipped).
+        path: PathBuf,
+        /// How to turn the map.
+        #[arg(value_enum)]
+        how: Turn,
+        /// The codebase's .dme file.
+        #[arg(long)]
+        dme: PathBuf,
+        /// A codebase config to use instead of the built-in one for the .dme.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Print the tile-by-tile changes instead of writing the maps.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Compare two maps tile by tile (keys are ignored). Exits with 1 if they differ.
     Diff {
         before: PathBuf,
@@ -142,6 +163,34 @@ struct Connect {
     /// Print the tile-by-tile changes instead of writing the maps.
     #[arg(long)]
     dry_run: bool,
+}
+
+/// How `orient` turns a map.
+#[derive(Clone, Copy, ValueEnum)]
+enum Turn {
+    /// A quarter turn clockwise.
+    Cw,
+    /// A quarter turn anticlockwise.
+    Ccw,
+    /// A half turn.
+    #[value(name = "180")]
+    Half,
+    /// Left and right swapped.
+    FlipH,
+    /// Top and bottom swapped.
+    FlipV,
+}
+
+impl Turn {
+    fn orientation(self) -> Orientation {
+        match self {
+            Turn::Cw => Orientation::CLOCKWISE,
+            Turn::Ccw => Orientation::ANTICLOCKWISE,
+            Turn::Half => Orientation::HALF_TURN,
+            Turn::FlipH => Orientation::FLIP_HORIZONTAL,
+            Turn::FlipV => Orientation::FLIP_VERTICAL,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -242,6 +291,13 @@ fn main() -> eyre::Result<ExitCode> {
             check,
             dme,
         } => mapmanip(&path, seed, check, dme.as_deref()),
+        Command::Orient {
+            path,
+            how,
+            dme,
+            config,
+            dry_run,
+        } => orient(&path, how, &dme, config.as_deref(), dry_run),
         Command::Diff {
             before,
             after,
@@ -286,7 +342,12 @@ fn edit_maps(
             if let Some(before) = before {
                 print!("{}", diff_maps(&before, &map));
             }
-            Ok(Some((applied.changes.tiles.len(), map.to_tgm_string()?)))
+            let tiles = if applied.changes.whole_map {
+                map.grid().len()
+            } else {
+                applied.changes.tiles.len()
+            };
+            Ok(Some((tiles, map.to_tgm_string()?)))
         })();
         match result {
             Ok(Some((tiles, text))) => {
@@ -365,6 +426,45 @@ fn connect(args: &Connect, tool: Tool) -> eyre::Result<ExitCode> {
             );
         }
         Ok(outcome.transaction)
+    })
+}
+
+fn orient(
+    path: &Path,
+    how: Turn,
+    dme: &Path,
+    config: Option<&Path>,
+    dry_run: bool,
+) -> eyre::Result<ExitCode> {
+    let config = match config {
+        Some(file) => CodebaseConfig::load(file)?,
+        None => CodebaseConfig::for_dme(dme).unwrap_or_else(|| {
+            println!("No codebase config for this .dme: only dirs and pixel offsets turn.");
+            CodebaseConfig::parse(
+                "version = 1
+name = \"\"
+dme = \"\"",
+                "default",
+            )
+            .expect("a minimal config")
+        }),
+    };
+    let env = Environment::load(dme)?;
+    let mut icons = IconCache::new(env.root_dir());
+    let reorienter = RefCell::new(Reorienter::new(
+        &env,
+        &config.orient,
+        &config.pixel_offsets,
+        &mut icons,
+    ));
+    let orientation = how.orientation();
+    edit_maps(path, dry_run, |path, map| {
+        let mut reorienter = reorienter.borrow_mut();
+        let tx = orient_map(map, orientation, &mut reorienter);
+        for (note, count) in reorienter.take_report().check {
+            println!("check  {}: {count} × {note}", path.display());
+        }
+        Ok(tx)
     })
 }
 

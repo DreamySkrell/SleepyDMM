@@ -1,14 +1,15 @@
 //! Editing features checked against Aurora's codebase and maps. Skipped unless
 //! `SLEEPYDMM_AURORA_DIR` is set.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::{PipeSkip, Scope, autopipe, autowire, cable_markers};
-use sleepydmm_core::env::{Autowire, CodebaseConfig, Environment, VarValue};
+use sleepydmm_core::env::{Autowire, CodebaseConfig, Environment, IconCache, VarValue};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction, diff_maps};
 use sleepydmm_core::mapmanip;
+use sleepydmm_core::orient::{Orientation, Reorienter, orient_map};
 use sleepydmm_core::var_edit::{sanitize, sanitized};
 use sleepydmm_core::view::{AtomFilter, Lighting, Visibility};
 
@@ -587,5 +588,109 @@ fn aurora_horizon_is_lit() -> eyre::Result<()> {
         }
     }
     assert!(lights > 500, "{lights} lights");
+    Ok(())
+}
+
+/// Every map turned four times, or mirrored twice, is as it was; every type a turn makes exists.
+/// What the turns note is printed, for a look at what mappers will be asked to check.
+#[test]
+fn aurora_maps_turn_and_flip_back() -> eyre::Result<()> {
+    let Some(aurora) = std::env::var_os("SLEEPYDMM_AURORA_DIR").map(PathBuf::from) else {
+        eprintln!("SLEEPYDMM_AURORA_DIR not set, skipping Aurora orient test");
+        return Ok(());
+    };
+    let env = Environment::load(&aurora.join("aurorastation.dme"))?;
+    let config = CodebaseConfig::for_dme(env.dme()).expect("Aurora config");
+    let mut icons = IconCache::new(env.root_dir());
+    let mut reorienter = Reorienter::new(&env, &config.orient, &config.pixel_offsets, &mut icons);
+    let lights: Vec<String> = (config.pixel_offsets.iter())
+        .filter(|rule| !rule.offsets.is_empty())
+        .flat_map(|rule| rule.types.clone())
+        .collect();
+    let mut broken: BTreeMap<String, usize> = BTreeMap::new();
+    let mut missing: BTreeSet<String> = BTreeSet::new();
+    let mut notes: BTreeMap<String, usize> = BTreeMap::new();
+    let started = std::time::Instant::now();
+    for path in aurora_maps(&aurora) {
+        let map = GridMap::from_file(&path)?;
+        for (orientation, times) in [
+            (Orientation::CLOCKWISE, 4),
+            (Orientation::FLIP_HORIZONTAL, 2),
+        ] {
+            let mut doc = Document::new(map.clone());
+            for _ in 0..times {
+                let tx = orient_map(doc.map(), orientation, &mut reorienter);
+                doc.apply("turn", tx)?;
+                for tile in doc.map().grid().tiles() {
+                    for prefab in &tile.prefabs {
+                        if env.find(&prefab.path).is_none() {
+                            missing.insert(prefab.path.clone());
+                        }
+                    }
+                }
+            }
+            // Compared as the game reads them: a var set to its type's value (some maps have
+            // them) may go, as may `dir` and offsets set to null, or to BYOND's values on types
+            // the code lacks. Lights' offsets aren't compared: the game sets them by dir.
+            let clean = |p: &Prefab| {
+                let mut p = sanitized(&env, p).unwrap_or_else(|| p.clone());
+                let known = env.find(&p.path).is_some();
+                let light = lights.iter().any(|base| p.path.starts_with(base.as_str()));
+                for (var, builtin) in [("dir", 2), ("pixel_x", 0), ("pixel_y", 0)] {
+                    let value = p.vars.get(var);
+                    let null = value.is_some_and(|v| *v == Constant::Null(None));
+                    let builtin = !known && value.and_then(Constant::to_int) == Some(builtin);
+                    if null || builtin || (light && var != "dir") {
+                        p.vars.shift_remove(var);
+                    }
+                }
+                p
+            };
+            for ((_, before), (_, after)) in map.grid().iter().zip(doc.map().grid().iter()) {
+                for (a, b) in before.prefabs.iter().zip(&after.prefabs) {
+                    if clean(a) != clean(b) {
+                        *broken
+                            .entry(format!("{}: {a} -> {b}", orientation.name()))
+                            .or_default() += 1;
+                    }
+                }
+            }
+        }
+        for (note, count) in reorienter.take_report().check {
+            *notes.entry(note).or_default() += count;
+        }
+    }
+    eprintln!("took {:?}", started.elapsed());
+    let mut notes: Vec<_> = notes.into_iter().collect();
+    notes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    eprintln!("{} kinds of note; most common:", notes.len());
+    for (note, count) in notes.iter().take(40) {
+        eprintln!("  {count:6} {note}");
+    }
+    let mut broken: Vec<_> = broken.into_iter().collect();
+    broken.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    for (what, count) in broken.iter().take(40) {
+        eprintln!("not back: {count:6} {what}");
+    }
+    // Types the maps have but the code doesn't stay as they are; a turn mustn't make new ones.
+    let unknown_before: BTreeSet<String> = aurora_maps(&aurora)
+        .iter()
+        .flat_map(|p| GridMap::from_file(p).ok())
+        .flat_map(|m| {
+            m.grid()
+                .tiles()
+                .iter()
+                .flat_map(|t| t.prefabs.iter().map(|p| p.path.clone()))
+                .collect::<Vec<_>>()
+        })
+        .filter(|p| env.find(p).is_none())
+        .collect();
+    let made: Vec<_> = missing.difference(&unknown_before).collect();
+    assert!(made.is_empty(), "turns made types the code lacks: {made:?}");
+    assert!(
+        broken.is_empty(),
+        "{} kinds of atom don't come back",
+        broken.len()
+    );
     Ok(())
 }

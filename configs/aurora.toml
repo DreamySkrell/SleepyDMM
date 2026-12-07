@@ -436,6 +436,39 @@ datum = "/datum/access"
 id_var = "id"
 desc_var = "desc"
 
+# Turning and flipping (rotating or mirroring a selection or a map). Every atom's dir and pixel
+# offsets turn anyway, a type named by a dir (apc/north) becomes its sibling named by the new dir,
+# and lights keep the offsets of [[pixel_offsets]].
+[orient]
+# A cable's icon_state is its ends ("1-2"); named cable types are found by their icon_state.
+cables = ["/obj/structure/cable"]
+# Each other's mirror image (subtypes too: tvalve/digital and tvalve/mirrored/digital).
+mirror_pairs = [
+    ["/obj/structure/machinery/atmospherics/tvalve", "/obj/structure/machinery/atmospherics/tvalve/mirrored"],
+]
+# Multi-tile doors' width in tiles; such atoms are listed to check after a turn.
+tile_count_vars = ["width"]
+
+# Floor decals cut by blend.dmi's "corner" state: a dir is a quarter of the tile, a quarter
+# turned from the direction (north the north west quarter, east the north east...), and a
+# diagonal dir both its quarters, as Autodecals lays them.
+[[orient.mirror_dirs]]
+types = ["/obj/effect/floor_decal"]
+when = { blend_state = "corner" }
+dirs = { north = "east", east = "north", south = "west", west = "south", southeast = "northwest", northwest = "southeast", northeast = "northeast", southwest = "southwest" }
+
+# "diagonal": two opposite quarters (south: north west and south east).
+[[orient.mirror_dirs]]
+types = ["/obj/effect/floor_decal"]
+when = { blend_state = "diagonal" }
+dirs = { north = "west", west = "north", south = "east", east = "south" }
+
+# "threethirds": three quarters, named by the one clockwise from the missing quarter.
+[[orient.mirror_dirs]]
+types = ["/obj/effect/floor_decal"]
+when = { blend_state = "threethirds" }
+dirs = { north = "west", west = "north", south = "east", east = "south" }
+
 # Lighting (View > Lighting): how dark the map would be in game, from the lights atoms get at init,
 # worked out as code/modules/lighting/lighting_static/ does. Power, broken bulbs, emergency and
 # alert lighting, hybrid and movable lights aren't modelled.

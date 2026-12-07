@@ -9,7 +9,7 @@ mod network;
 mod pipes;
 mod route;
 mod wire_route;
-mod wires;
+pub(crate) mod wires;
 
 use sleepydmm_env::{Environment, VarValue};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction};

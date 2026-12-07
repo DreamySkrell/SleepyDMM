@@ -69,6 +69,48 @@ pub struct CodebaseConfig {
     /// How light falls on the map, for View > Lighting; without it, there is no lighting.
     #[serde(default)]
     pub lighting: Option<Lighting>,
+    /// How atoms turn and flip with what they are on (rotating or mirroring a selection or a
+    /// map), beyond their `dir`, pixel offsets and types named by a dir.
+    #[serde(default)]
+    pub orient: Orient,
+}
+
+/// What turning and flipping atoms needs to know that the code doesn't say plainly. Without any
+/// of it, an atom's `dir` and pixel offsets turn, and a type named by a dir (`apc/north`) becomes
+/// its sibling named by the new dir.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Orient {
+    /// Types (with subtypes) whose `icon_state` is `"d1-d2"`, the dirs of their two ends (0 the
+    /// middle of the tile), as cables: the ends turn, and the type becomes the one with the new
+    /// `icon_state` in the same family if the atom took its own from its type.
+    #[serde(default)]
+    pub cables: Vec<String>,
+    /// Pairs of types that are each other's mirror image, with their subtypes (`tvalve/digital`
+    /// and `tvalve/mirrored/digital`); a mirror swaps them.
+    #[serde(default)]
+    pub mirror_pairs: Vec<[String; 2]>,
+    /// Types whose `dir` doesn't mirror as a direction does (east and west swapped).
+    #[serde(default)]
+    pub mirror_dirs: Vec<MirrorDirs>,
+    /// Vars holding how many tiles an atom covers (as a door's `width`), besides
+    /// `bound_width` and `bound_height`. Atoms that cover more than one are listed to check:
+    /// they stay at their own tile, so what they cover moves.
+    #[serde(default)]
+    pub tile_count_vars: Vec<String>,
+}
+
+/// The dirs some types get when mirrored left to right; other mirrors and turns follow from it.
+/// Where several rules cover an atom, the one of the longest type path applies.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorDirs {
+    pub types: Vec<String>,
+    /// Only atoms with these text vars (their own or their type's).
+    #[serde(default)]
+    pub when: BTreeMap<String, String>,
+    /// Dir name to the dir name it becomes; a dir not named mirrors as a direction.
+    pub dirs: BTreeMap<String, String>,
 }
 
 /// Lighting: how lit the map would be in game, from the lights the code gives atoms when they are
@@ -733,6 +775,24 @@ impl CodebaseConfig {
                 return Err(error(format!("pixel_offsets: {dir:?} is not a dir")));
             }
         }
+        let orient = &config.orient;
+        let mirror_dirs = orient.mirror_dirs.iter().flat_map(|rule| &rule.types);
+        if let Some(path) = (orient.cables.iter())
+            .chain(orient.mirror_pairs.iter().flatten())
+            .chain(mirror_dirs)
+            .find(|p| !p.starts_with('/'))
+        {
+            return Err(error(format!("orient: {path:?} is not a type path")));
+        }
+        let is_dir = |name: &String| DIR_NAMES.iter().any(|(dir, _)| dir == name);
+        for rule in &orient.mirror_dirs {
+            if let Some(dir) = (rule.dirs.iter())
+                .flat_map(|(from, to)| [from, to])
+                .find(|dir| !is_dir(dir))
+            {
+                return Err(error(format!("orient: {dir:?} is not a dir")));
+            }
+        }
         if let Some(paint) = &config.door_paint {
             let markers = paint.markers.iter().flat_map(|rule| &rule.types);
             if let Some(path) = paint
@@ -907,5 +967,36 @@ except = [\"/turf/wall/fake\"]
         );
         let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
         assert!(!aurora.select_room.stop.is_empty());
+    }
+
+    #[test]
+    fn orient() {
+        let ok = "version = 1
+name = \"X\"
+dme = \"x.dme\"
+";
+        assert_eq!(
+            CodebaseConfig::parse(ok, "test").unwrap().orient,
+            Orient::default()
+        );
+        let with = format!(
+            "{ok}[orient]
+cables = [\"/obj/cable\"]
+mirror_pairs = [[\"/obj/valve\", \"/obj/valve/mirrored\"]]
+[[orient.mirror_dirs]]
+types = [\"/obj/decal\"]
+when = {{ blend_state = \"corner\" }}
+dirs = {{ north = \"east\" }}
+"
+        );
+        let config = CodebaseConfig::parse(&with, "test").unwrap();
+        assert_eq!(config.orient.cables, ["/obj/cable"]);
+        assert_eq!(config.orient.mirror_dirs[0].dirs["north"], "east");
+        let bad_dir = with.replace("\"east\"", "\"up\"");
+        assert!(CodebaseConfig::parse(&bad_dir, "test").is_err());
+        let bad_path = with.replace("\"/obj/valve/mirrored\"", "\"mirrored\"");
+        assert!(CodebaseConfig::parse(&bad_path, "test").is_err());
+        let aurora = CodebaseConfig::for_dme(Path::new("aurorastation.dme")).unwrap();
+        assert!(!aurora.orient.mirror_dirs.is_empty());
     }
 }

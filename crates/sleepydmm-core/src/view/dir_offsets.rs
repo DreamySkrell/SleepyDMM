@@ -27,7 +27,28 @@ impl DirOffsets {
         if self.rules.is_empty() {
             return None;
         }
-        let rule = match self.rule_of.get(&prefab.path) {
+        self.offset_at(&prefab.path, env.render_vars(prefab).dir)
+    }
+
+    /// The offset a rule gives atoms of this type with this dir, if one does.
+    pub fn offset_at(&mut self, path: &str, dir: i32) -> Option<[i32; 2]> {
+        let rule = self.rule(path)?;
+        let (name, _) = DIR_NAMES.iter().find(|&&(_, d)| d == dir)?;
+        self.rules[rule].offsets.get(*name).copied()
+    }
+
+    /// True if the rule for this type gives offsets (for some dir).
+    pub fn covers(&mut self, path: &str) -> bool {
+        self.rule(path)
+            .is_some_and(|rule| !self.rules[rule].offsets.is_empty())
+    }
+
+    /// Which rule the type falls under: the one of the longest type path that covers it.
+    fn rule(&mut self, path: &str) -> Option<usize> {
+        if self.rules.is_empty() {
+            return None;
+        }
+        match self.rule_of.get(path) {
             Some(&rule) => rule,
             None => {
                 let rule = self
@@ -35,17 +56,14 @@ impl DirOffsets {
                     .iter()
                     .enumerate()
                     .filter_map(|(index, rule)| {
-                        let base = rule.types.iter().filter(|b| is_subpath(&prefab.path, b));
+                        let base = rule.types.iter().filter(|b| is_subpath(path, b));
                         Some((base.map(String::len).max()?, index))
                     })
                     .max_by_key(|&(length, _)| length)
                     .map(|(_, index)| index);
-                self.rule_of.insert(prefab.path.clone(), rule);
+                self.rule_of.insert(path.to_owned(), rule);
                 rule
             }
-        }?;
-        let dir = env.render_vars(prefab).dir;
-        let (name, _) = DIR_NAMES.iter().find(|&&(_, d)| d == dir)?;
-        self.rules[rule].offsets.get(*name).copied()
+        }
     }
 }

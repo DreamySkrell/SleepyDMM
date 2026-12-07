@@ -25,6 +25,7 @@ use sleepydmm_map::{
 
 use crate::Document;
 use crate::clipboard::{Clipboard, delete_tiles};
+use crate::orient::{Orientation, Pivot, Reorienter, turn_tiles};
 use crate::selection::{FloodBy, Selection, area_of, flood_region};
 use crate::shapes::Ellipse;
 use crate::tile_edit::{
@@ -356,7 +357,7 @@ struct AreaMove {
     visibility: Visibility,
     defaults: TileDefaults,
     /// The floating state when the button went down, if it was valid.
-    floating: Option<HashMap<Coord3, Vec<Prefab>>>,
+    floating: Option<Floating>,
 }
 
 /// Dragging one atom with the Move tool.
@@ -375,6 +376,8 @@ struct Floating {
     under: HashMap<Coord3, Vec<Prefab>>,
     /// The document revision this is valid for: any other change to the map ends it.
     revision: u64,
+    /// What it turns about, once it has been turned: kept so turning back puts it back.
+    pivot: Option<Pivot>,
 }
 
 /// The selected tool, its stroke in progress, and the selection.
@@ -568,8 +571,74 @@ impl ToolState {
         self.floating = Some(Floating {
             under: paste.under,
             revision: doc.revision(),
+            pivot: None,
         });
         Ok(changes)
+    }
+
+    /// Turns or flips the selection's contents (what is visible on its tiles) within its bounding
+    /// box, about the box's centre, as one undo step. Atoms turn by `reorienter`. The selection
+    /// takes its new shape and floats, as after a move: what it covered comes back, and what it
+    /// lands on is kept under it. `None` (and nothing changes) if it would leave the map.
+    pub fn orient_selection(
+        &mut self,
+        doc: &mut Document,
+        orientation: Orientation,
+        reorienter: &mut Reorienter,
+        visibility: &Visibility,
+        defaults: &TileDefaults,
+    ) -> Result<Option<Changes>, EditError> {
+        self.end_stroke(doc);
+        let from: Vec<Coord3> = self.selection.tiles().collect();
+        let floating = (self.floating.take()).filter(|f| f.revision == doc.revision());
+        let Some(pivot) =
+            (floating.as_ref().and_then(|f| f.pivot)).or_else(|| Pivot::of(from.iter().copied()))
+        else {
+            return Ok(Some(Changes::default()));
+        };
+        let to = turn_tiles(&from, orientation, pivot);
+        if to.iter().any(|&c| !doc.map().grid().contains(c)) {
+            self.floating = floating;
+            return Ok(None);
+        }
+        // What the selected tiles are left with: their hidden atoms and what the selection
+        // covered.
+        let mut target: HashMap<Coord3, Vec<Prefab>> = HashMap::new();
+        for &coord in &from {
+            let under = (floating.as_ref())
+                .and_then(|f| f.under.get(&coord))
+                .map_or(&[][..], Vec::as_slice);
+            let left = replace_visible(tile_prefabs(doc, coord), under, visibility, defaults);
+            target.insert(coord, left);
+        }
+        let mut under = HashMap::new();
+        for (&old, &new) in from.iter().zip(&to) {
+            let content = visible_atoms(tile_prefabs(doc, old), visibility);
+            let content = reorienter.atoms(&content, orientation);
+            let current = match target.get(&new) {
+                Some(prefabs) => prefabs.clone(),
+                None => tile_prefabs(doc, new).to_vec(),
+            };
+            under.insert(new, current.clone());
+            target.insert(
+                new,
+                replace_visible(&current, &content, visibility, defaults),
+            );
+        }
+        let mut coords: Vec<Coord3> = target.keys().copied().collect();
+        coords.sort();
+        let mut tx = Transaction::new();
+        for coord in coords {
+            tx.set_tile(coord, target.remove(&coord).expect("listed above"));
+        }
+        let changes = doc.apply(orientation.name(), self.restrict(tx))?;
+        self.selection = Selection::from_tiles(to);
+        self.floating = Some(Floating {
+            under,
+            revision: doc.revision(),
+            pivot: Some(pivot),
+        });
+        Ok(Some(changes))
     }
 
     /// The mouse button went down.
@@ -847,7 +916,7 @@ impl ToolState {
             .floating
             .as_ref()
             .filter(|f| f.revision == doc.revision())
-            .map(|f| f.under.clone());
+            .cloned();
         let mut content = Vec::new();
         let mut base = HashMap::new();
         for coord in self.selection.tiles() {
@@ -855,7 +924,7 @@ impl ToolState {
             content.push((coord, visible_atoms(prefabs, input.visibility)));
             let under = floating
                 .as_ref()
-                .and_then(|f| f.get(&coord))
+                .and_then(|f| f.under.get(&coord))
                 .map_or(&[][..], Vec::as_slice);
             base.insert(
                 coord,
@@ -883,9 +952,9 @@ impl ToolState {
             // Back where it started: the map is as it was (no undo step), and so is what the
             // selection covers.
             doc.cancel();
-            self.floating = area.floating.map(|under| Floating {
-                under,
+            self.floating = area.floating.map(|floating| Floating {
                 revision: doc.revision(),
+                ..floating
             });
             return;
         }
@@ -903,6 +972,7 @@ impl ToolState {
         self.floating = Some(Floating {
             under,
             revision: doc.revision(),
+            pivot: (area.floating.and_then(|f| f.pivot)).map(|p| p.translated(dx, dy)),
         });
     }
 
