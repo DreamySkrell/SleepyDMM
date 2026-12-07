@@ -1062,15 +1062,36 @@ See [Smoothing](#smoothing).
 - [x] Lights at the pixel offsets `set_pixel_offsets()` gives them by dir (`[[pixel_offsets]]`)
 - [x] The menu item is View > Draw as in Game
 
+### Stage 15 — small things
+- [ ] Focus blocks editing, always: while a focus is on, the tools, paste, delete and Move change
+  only tiles in focus; whatever would land outside it is dropped (6b left it view-only)
+- [ ] Tile inspector: a tab beside Prefabs and Search, a better tile menu for one tile, chosen
+  with Inspect in the tile menu and kept until another is inspected. Every atom of the tile
+  (hidden ones greyed out), ordered as in the tile menu (objs and mobs topmost first, then turf
+  and area), with its icon, type and the vars set on it, editable as in the variables panel; ▲▼
+  to reorder objs and mobs (as 9c). Clicking an atom selects it for the variables panel, where
+  other vars can be set
+- [ ] Scroll wheel over the z-level ⏶⏷ arrows changes the z-level
+- [ ] F with the mouse over the types tree toggles its visibility mode (the 👁 button): F, hide a
+  type or two, F again
+- [ ] Autocircle tool (in the toolbar): width, height and band width (0: filled) in boxes beside
+  the tools; a click places the selected type (or prefab) as an ellipse centred on the hovered
+  tile (on the corner between tiles for even sizes). A ghost shows it first; turfs and areas are
+  replaced as Add does, objs and mobs added; one undo step
+- [ ] Flood fill tool: from the clicked tile, every connected tile (4-way, one z-level) with the
+  same turf prefab (the same area prefab while areas are shown), stopping at the edge of the
+  selection or focus if there is one. Each gets the selected type: a turf or area replaces, an obj
+  or mob is added. A ghost shows the fill first; one undo step
+- [ ] Access lists in the variables panel (and the tile inspector): the ids of `req_access` and
+  `req_one_access` shown one per line (also a single id) as the access datums they are
+  (`…/horizon/paramedic (67)`, the datum's `desc` on hover), each with Go to Definition and an ✕
+  to remove it; unknown ids flagged. A searchable picker adds one. Values stay plain numbers, and
+  the text box stays. Ids are read from the environment at `.dme` load (every non-abstract
+  subtype of `/datum/access` and its `id`; Aurora tests that they are unique); the var names,
+  the base type and its id var are in the codebase config
+
 ### Stage X — Unorganized TODO
-- [ ] focus to block editing unfocused tiles
-- [ ] tile inspector tab beside prefabs and search tabs
-- [ ] scroll wheel on the zlevel up/down arrows
-- [ ] F key in the atoms/types view to toggle visibility mode
 - [ ] rotating or flipping/mirroring a selection
-- [ ] autocircle tool
-- [ ] flood fill
-- [ ] special var view for access lists specifically (access datum subtypes only, one in a line, always a list)
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
 - [ ] Selecting single atoms (add/remove atoms to a selection, not only tiles)
