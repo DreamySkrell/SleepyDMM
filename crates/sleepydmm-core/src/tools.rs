@@ -25,7 +25,7 @@ use sleepydmm_map::{
 
 use crate::Document;
 use crate::clipboard::{Clipboard, delete_tiles};
-use crate::orient::{Orientation, Pivot, Reorienter, turn_tiles};
+use crate::orient::{Orientation, Pivot, Reorienter, Report, turn_tiles};
 use crate::selection::{FloodBy, Selection, area_of, flood_region};
 use crate::shapes::Ellipse;
 use crate::tile_edit::{
@@ -576,6 +576,40 @@ impl ToolState {
         Ok(changes)
     }
 
+    /// Turns or flips the selection (with the Select tool) as [`orient_selection`] does, or else
+    /// the visible atoms of the hovered tile, in place. One undo step; `None` (and nothing
+    /// changes) if the selection would leave the map.
+    ///
+    /// [`orient_selection`]: Self::orient_selection
+    pub fn orient(
+        &mut self,
+        doc: &mut Document,
+        hovered: Option<Coord3>,
+        orientation: Orientation,
+        reorienter: &mut Reorienter,
+        visibility: &Visibility,
+        defaults: &TileDefaults,
+    ) -> Result<Option<(Changes, Report)>, EditError> {
+        if self.tool == Tool::Select && !self.selection.is_empty() {
+            return self.orient_selection(doc, orientation, reorienter, visibility, defaults);
+        }
+        self.end_stroke(doc);
+        let mut report = Report::default();
+        let Some(tile) = hovered.filter(|&c| self.may_edit(c) && doc.map().grid().contains(c))
+        else {
+            return Ok(Some((Changes::default(), report)));
+        };
+        let prefabs: Vec<Prefab> = (tile_prefabs(doc, tile).iter())
+            .map(|p| match visibility.is_visible(&p.path) {
+                true => reorienter.atom(p, orientation),
+                false => p.clone(),
+            })
+            .collect();
+        report.add(reorienter, tile);
+        let changes = doc.apply(orientation.name(), one_tile(tile, prefabs))?;
+        Ok(Some((changes, report)))
+    }
+
     /// Turns or flips the selection's contents (what is visible on its tiles) within its bounding
     /// box, about the box's centre, as one undo step. Atoms turn by `reorienter`. The selection
     /// takes its new shape and floats, as after a move: what it covered comes back, and what it
@@ -587,14 +621,15 @@ impl ToolState {
         reorienter: &mut Reorienter,
         visibility: &Visibility,
         defaults: &TileDefaults,
-    ) -> Result<Option<Changes>, EditError> {
+    ) -> Result<Option<(Changes, Report)>, EditError> {
         self.end_stroke(doc);
+        let mut report = Report::default();
         let from: Vec<Coord3> = self.selection.tiles().collect();
         let floating = (self.floating.take()).filter(|f| f.revision == doc.revision());
         let Some(pivot) =
             (floating.as_ref().and_then(|f| f.pivot)).or_else(|| Pivot::of(from.iter().copied()))
         else {
-            return Ok(Some(Changes::default()));
+            return Ok(Some((Changes::default(), report)));
         };
         let to = turn_tiles(&from, orientation, pivot);
         if to.iter().any(|&c| !doc.map().grid().contains(c)) {
@@ -615,6 +650,7 @@ impl ToolState {
         for (&old, &new) in from.iter().zip(&to) {
             let content = visible_atoms(tile_prefabs(doc, old), visibility);
             let content = reorienter.atoms(&content, orientation);
+            report.add(reorienter, new);
             let current = match target.get(&new) {
                 Some(prefabs) => prefabs.clone(),
                 None => tile_prefabs(doc, new).to_vec(),
@@ -638,7 +674,7 @@ impl ToolState {
             revision: doc.revision(),
             pivot: Some(pivot),
         });
-        Ok(Some(changes))
+        Ok(Some((changes, report)))
     }
 
     /// The mouse button went down.

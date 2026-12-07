@@ -460,9 +460,9 @@ dme = \"\"",
     let orientation = how.orientation();
     edit_maps(path, dry_run, |path, map| {
         let mut reorienter = reorienter.borrow_mut();
-        let tx = orient_map(map, orientation, &mut reorienter);
-        for (note, count) in reorienter.take_report().check {
-            println!("check  {}: {count} × {note}", path.display());
+        let (tx, report) = orient_map(map, orientation, &mut reorienter);
+        for (note, tiles) in report.check {
+            println!("check  {}: {} × {note}", path.display(), tiles.len());
         }
         Ok(tx)
     })

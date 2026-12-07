@@ -619,8 +619,11 @@ fn aurora_maps_turn_and_flip_back() -> eyre::Result<()> {
         ] {
             let mut doc = Document::new(map.clone());
             for _ in 0..times {
-                let tx = orient_map(doc.map(), orientation, &mut reorienter);
+                let (tx, report) = orient_map(doc.map(), orientation, &mut reorienter);
                 doc.apply("turn", tx)?;
+                for (note, tiles) in report.check {
+                    *notes.entry(note).or_default() += tiles.len();
+                }
                 for tile in doc.map().grid().tiles() {
                     for prefab in &tile.prefabs {
                         if env.find(&prefab.path).is_none() {
@@ -655,9 +658,6 @@ fn aurora_maps_turn_and_flip_back() -> eyre::Result<()> {
                     }
                 }
             }
-        }
-        for (note, count) in reorienter.take_report().check {
-            *notes.entry(note).or_default() += count;
         }
     }
     eprintln!("took {:?}", started.elapsed());

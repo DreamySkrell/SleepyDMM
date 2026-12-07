@@ -27,6 +27,7 @@ use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::Plan;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::map::{Coord3, EditError, GridMap, Prefab};
+use sleepydmm_core::orient::{Orientation, Report, orient_map};
 use sleepydmm_core::screenshot::{self, Levels, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
 use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
@@ -184,6 +185,27 @@ pub enum TileAction {
     Paste,
     Delete,
     Deselect,
+    /// Rotate or flip the selection, or the tile's atoms.
+    Orient(Orientation),
+}
+
+/// The rotations and flips offered, with their shortcuts.
+pub const ORIENTATIONS: [(Orientation, &str); 4] = [
+    (Orientation::CLOCKWISE, "R"),
+    (Orientation::ANTICLOCKWISE, "Shift+R"),
+    (Orientation::FLIP_HORIZONTAL, "H"),
+    (Orientation::FLIP_VERTICAL, "V"),
+];
+
+/// What the rotate and flip items do.
+pub const ORIENT_HELP: &str = "On the selection (Select tool), turning it about its centre, or     else the atoms of the tile last under the mouse. Dirs, pixel offsets and types named by a dir     turn too; the status bar lists what may need fixing by hand";
+
+/// What the last rotation or flip left to check, and which of each message's tiles Show goes to
+/// next.
+pub struct TurnReport {
+    name: &'static str,
+    report: Report,
+    next: HashMap<String, usize>,
 }
 
 /// What one view of a map keeps to itself.
@@ -226,6 +248,8 @@ pub struct MapView {
     comments: Option<comments::Comments>,
     /// What a mapmanip preview of the map is drawn from, while one is shown.
     manip: Option<ManipLayer>,
+    /// What the last rotation or flip in this view left to check.
+    pub turn_report: Option<TurnReport>,
     /// The map's lighting while View > Lighting is on, and the environment it is of
     /// ([`EnvState::id`]).
     lighting: Option<(u64, Lighting)>,
@@ -277,6 +301,7 @@ impl MapView {
             focus_tiles: None,
             comments: None,
             manip: None,
+            turn_report: None,
             lighting: None,
         }
     }
@@ -373,7 +398,7 @@ impl MapTab<'_> {
         action: TileAction,
         at: Option<Coord3>,
         edit: &EditInput,
-        env: &EnvState,
+        env: &mut EnvState,
     ) -> TabOutput {
         let at = at.or_else(|| {
             self.view
@@ -381,7 +406,7 @@ impl MapTab<'_> {
                 .map(|(x, y)| Coord3::new(x, y, self.view.z))
         });
         let mut output = TabOutput::default();
-        let (visibility, defaults) = (edit.visibility, &env.defaults);
+        let (visibility, defaults) = (edit.visibility, &env.defaults.clone());
         match action {
             TileAction::Copy => output.copied = self.view.tools.copy(self.doc, at, visibility),
             TileAction::Cut => match self.view.tools.cut(self.doc, at, visibility, defaults) {
@@ -403,8 +428,108 @@ impl MapTab<'_> {
                 output.error = edit_error(result);
             }
             TileAction::Deselect => self.view.tools.deselect(self.doc),
+            TileAction::Orient(orientation) => {
+                let mut reorienter = env.reorienter();
+                let tools = &mut self.view.tools;
+                match tools.orient(
+                    self.doc,
+                    at,
+                    orientation,
+                    &mut reorienter,
+                    visibility,
+                    defaults,
+                ) {
+                    Ok(Some((_, report))) => self.set_turn_report(orientation, report),
+                    Ok(None) => {
+                        output.error = Some(
+                            "The selection would leave the map: move it away from the edge first."
+                                .to_owned(),
+                        );
+                    }
+                    Err(error) => output.error = edit_error::<()>(Err(error)),
+                }
+            }
         }
         output
+    }
+
+    /// Rotates or flips the whole map (every atom, hidden ones too), as one undo step. The
+    /// selection and focus go: their tiles moved.
+    pub fn orient_map(&mut self, orientation: Orientation, env: &mut EnvState) -> Option<String> {
+        self.view.tools.deselect(self.doc);
+        self.clear_focus();
+        let mut reorienter = env.reorienter();
+        let (tx, report) = orient_map(self.doc.map(), orientation, &mut reorienter);
+        let name = format!("{} Map", orientation.name());
+        let error = edit_error(self.doc.apply(&name, tx));
+        if error.is_none() {
+            self.set_turn_report(orientation, report);
+            self.view.needs_fit = true;
+        }
+        error
+    }
+
+    /// Keeps what a turn left to check, for the status bar; a turn with nothing clears it.
+    fn set_turn_report(&mut self, orientation: Orientation, report: Report) {
+        self.view.turn_report = (!report.is_empty()).then(|| TurnReport {
+            name: orientation.name(),
+            report,
+            next: HashMap::new(),
+        });
+    }
+
+    /// The status bar's list of what the last rotation or flip left to check: each message, with
+    /// a button that shows its tiles in turn.
+    fn turn_report_menu(&mut self, ui: &mut egui::Ui) {
+        let Some(turn) = &self.view.turn_report else {
+            return;
+        };
+        let atoms: usize = turn.report.check.values().map(Vec::len).sum();
+        ui.separator();
+        let mut show = None;
+        let mut dismiss = false;
+        ui.menu_button(format!("⚠ {atoms} to check"), |ui| {
+            ui.label(format!(
+                "After {}, these atoms may need fixing by hand:",
+                turn.name.to_lowercase()
+            ));
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(400.0)
+                .show(ui, |ui| {
+                    for (message, tiles) in &turn.report.check {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("Show")
+                                .on_hover_text("Show the next of its tiles")
+                                .clicked()
+                            {
+                                show = Some(message.clone());
+                            }
+                            ui.label(format!("{} × {message}", tiles.len()));
+                        });
+                    }
+                });
+            ui.separator();
+            if ui.button("Dismiss").clicked() {
+                dismiss = true;
+                ui.close();
+            }
+        })
+        .response
+        .on_hover_text("What the last rotation or flip couldn't turn right");
+        if dismiss {
+            self.view.turn_report = None;
+        }
+        if let Some(message) = show
+            && let Some(turn) = &mut self.view.turn_report
+        {
+            let tiles = &turn.report.check[&message];
+            let next = turn.next.entry(message).or_default();
+            let coord = tiles[*next % tiles.len()];
+            *next += 1;
+            self.focus(coord);
+        }
     }
 
     /// Shows the tile: its z-level, centred in the view, flashing for a moment.
@@ -572,6 +697,7 @@ impl MapTab<'_> {
                     self.clear_focus();
                 }
             }
+            self.turn_report_menu(ui);
             ui.separator();
             ui.monospace(format!("{:.0}%", self.view.camera.zoom() * 100.0))
                 .on_hover_text("Zoom (mouse wheel)");

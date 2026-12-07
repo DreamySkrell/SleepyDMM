@@ -243,15 +243,19 @@ pub fn turn_tiles(tiles: &[Coord3], orientation: Orientation, pivot: Pivot) -> V
         .collect()
 }
 
-/// What a turn did that the mapper should check: messages, each with how many atoms it is about.
+/// What a turn did that the mapper should check: messages, each with the tiles (where they ended
+/// up) of the atoms it is about.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
-    pub check: BTreeMap<String, usize>,
+    pub check: BTreeMap<String, Vec<Coord3>>,
 }
 
 impl Report {
-    fn note(&mut self, message: String) {
-        *self.check.entry(message).or_default() += 1;
+    /// Adds what the reorienter noted since it was last asked, for atoms now on `tile`.
+    pub fn add(&mut self, reorienter: &mut Reorienter, tile: Coord3) {
+        for message in reorienter.take_notes().into_keys() {
+            self.check.entry(message).or_default().push(tile);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -274,7 +278,7 @@ pub struct Reorienter<'a> {
     icons: &'a mut IconCache,
     offsets: DirOffsets,
     mirror_tables: Vec<MirrorTable>,
-    report: Report,
+    noted: BTreeMap<String, usize>,
     /// Atoms already turned, by orientation and prefab (as text), with what they noted: maps
     /// repeat the same prefabs a lot.
     cache: HashMap<(Orientation, String), (Prefab, Vec<String>)>,
@@ -341,15 +345,15 @@ impl<'a> Reorienter<'a> {
             icons,
             offsets: DirOffsets::new(offsets.to_vec()),
             mirror_tables,
-            report: Report::default(),
+            noted: BTreeMap::new(),
             cache: HashMap::new(),
             notes: Vec::new(),
         }
     }
 
-    /// What was noted so far, leaving none.
-    pub fn take_report(&mut self) -> Report {
-        std::mem::take(&mut self.report)
+    /// What was noted since last asked, each message with the number of atoms it is about.
+    pub fn take_notes(&mut self) -> BTreeMap<String, usize> {
+        std::mem::take(&mut self.noted)
     }
 
     /// The atom as it is once its tile turns.
@@ -360,14 +364,14 @@ impl<'a> Reorienter<'a> {
         let key = (orientation, prefab_key(prefab));
         if let Some((turned, notes)) = self.cache.get(&key) {
             for note in notes {
-                self.report.note(note.clone());
+                *self.noted.entry(note.clone()).or_default() += 1;
             }
             return turned.clone();
         }
         let turned = self.turn_atom(prefab, orientation);
         let notes = std::mem::take(&mut self.notes);
         for note in &notes {
-            self.report.note(note.clone());
+            *self.noted.entry(note.clone()).or_default() += 1;
         }
         self.cache.insert(key, (turned.clone(), notes));
         turned
@@ -709,13 +713,14 @@ impl<'a> Reorienter<'a> {
     }
 }
 
-/// The whole map turned, as one transaction. Each tile's key stays with its place, as for any
-/// edit; every atom is turned, hidden ones too.
+/// The whole map turned, as one transaction, and what to check. Each tile's key stays with its
+/// place, as for any edit; every atom is turned, hidden ones too.
 pub fn orient_map(
     map: &GridMap,
     orientation: Orientation,
     reorienter: &mut Reorienter,
-) -> Transaction {
+) -> (Transaction, Report) {
+    let mut report = Report::default();
     let grid = map.grid();
     let old = grid.size();
     let (width, height) = orientation.size(old.x, old.y);
@@ -726,10 +731,12 @@ pub fn orient_map(
         let from = grid
             .get(Coord3::new(x + 1, y + 1, c.z))
             .expect("inside the old map");
+        let prefabs = reorienter.atoms(&from.prefabs, orientation);
+        report.add(reorienter, c);
         Tile {
             key_suggestion: grid.get(c).and_then(|t| t.key_suggestion),
-            prefabs: reorienter.atoms(&from.prefabs, orientation),
+            prefabs,
         }
     });
-    Transaction::from_iter([Op::SetGrid(Box::new(new))])
+    (Transaction::from_iter([Op::SetGrid(Box::new(new))]), report)
 }

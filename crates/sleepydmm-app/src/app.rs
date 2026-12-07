@@ -18,6 +18,7 @@ use sleepydmm_core::layout::{Axis, PaneLayout, Splits};
 use sleepydmm_core::list_selection::{ListClick, ListSelection};
 use sleepydmm_core::map::{Coord3, MapError, format_prefab};
 use sleepydmm_core::map_size::{new_map, resize};
+use sleepydmm_core::orient::Orientation;
 use sleepydmm_core::scratchpad::{self, Autosave, Due};
 use sleepydmm_core::screenshot::Levels;
 use sleepydmm_core::search::{AtomQuery, Query};
@@ -34,8 +35,8 @@ use crate::filters::{self, Preset};
 use crate::inspector::Inspector;
 use crate::loading_screen::LoadingScreen;
 use crate::map_tab::{
-    EditInput, MapTab, MapView, ShotOptions, TabOutput, TileAction, doc_title, edit_error,
-    is_same_file,
+    EditInput, MapTab, MapView, ORIENT_HELP, ORIENTATIONS, ShotOptions, TabOutput, TileAction,
+    doc_title, edit_error, is_same_file,
 };
 use crate::mapmanip::{self, MapmanipWindow};
 use crate::panel_text::PanelText;
@@ -1140,12 +1141,30 @@ impl SleepyApp {
                 has(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))),
             )
         });
+        // Shift+R first: R also matches it.
+        let anticlockwise = pressed(Modifiers::SHIFT, Key::R);
         let actions = [
             (copy, TileAction::Copy),
             (cut, TileAction::Cut),
             (paste, TileAction::Paste),
             (pressed(Modifiers::NONE, Key::Delete), TileAction::Delete),
             (pressed(Modifiers::COMMAND, Key::D), TileAction::Deselect),
+            (
+                anticlockwise,
+                TileAction::Orient(Orientation::ANTICLOCKWISE),
+            ),
+            (
+                pressed(Modifiers::NONE, Key::R),
+                TileAction::Orient(Orientation::CLOCKWISE),
+            ),
+            (
+                pressed(Modifiers::NONE, Key::H),
+                TileAction::Orient(Orientation::FLIP_HORIZONTAL),
+            ),
+            (
+                pressed(Modifiers::NONE, Key::V),
+                TileAction::Orient(Orientation::FLIP_VERTICAL),
+            ),
         ];
         // These act at the mouse, so on the pane under it, which takes the focus.
         let under_mouse = self.workspace.panes().iter().position(|pane| {
@@ -1191,8 +1210,18 @@ impl SleepyApp {
     }
 
     /// Copy, cut, paste, delete or deselect in the focused view.
+    /// Rotates or flips the focused map as a whole.
+    fn orient_map(&mut self, orientation: Orientation) {
+        let (Some(tab), Some(env)) = (self.workspace.focused_mut(), self.env.as_mut()) else {
+            return;
+        };
+        if let Some(error) = MapTab::from(tab).orient_map(orientation, env) {
+            self.errors.push(error);
+        }
+    }
+
     fn tile_action(&mut self, ctx: &egui::Context, action: TileAction) {
-        let (Some(tab), Some(env)) = (self.workspace.focused_mut(), &self.env) else {
+        let (Some(tab), Some(env)) = (self.workspace.focused_mut(), self.env.as_mut()) else {
             return;
         };
         let edit = EditInput {
@@ -1557,6 +1586,17 @@ impl SleepyApp {
                         self.tile_action(&ctx, action);
                     }
                 }
+                ui.separator();
+                for (orientation, shortcut) in ORIENTATIONS {
+                    let button = egui::Button::new(orientation.name()).shortcut_text(shortcut);
+                    if ui
+                        .add_enabled(has_tab, button)
+                        .on_hover_text(ORIENT_HELP)
+                        .clicked()
+                    {
+                        self.tile_action(&ctx, TileAction::Orient(orientation));
+                    }
+                }
             });
             ui.menu_button("Map", |ui| {
                 let current = self.workspace.current();
@@ -1572,6 +1612,21 @@ impl SleepyApp {
                         size: [size.x, size.y, size.z],
                     });
                 }
+                let has_tab = self.workspace.current().is_some();
+                ui.add_enabled_ui(has_tab && self.env.is_some(), |ui| {
+                    ui.menu_button("Rotate or Flip Map", |ui| {
+                        let half = (Orientation::HALF_TURN, "");
+                        for (orientation, _) in ORIENTATIONS.into_iter().chain([half]) {
+                            if ui
+                                .button(orientation.name())
+                                .on_hover_text("The whole map, every atom (hidden ones too)")
+                                .clicked()
+                            {
+                                self.orient_map(orientation);
+                            }
+                        }
+                    });
+                });
                 ui.separator();
                 let current = self.workspace.current();
                 let file = current.and_then(|(_, doc)| doc.path());

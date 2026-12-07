@@ -118,7 +118,7 @@ impl Fixture {
     fn turn(&mut self, prefab: &Prefab, orientation: Orientation) -> (Prefab, Vec<String>) {
         let mut reorienter = self.reorienter();
         let turned = reorienter.atom(prefab, orientation);
-        let report = reorienter.take_report().check.into_keys().collect();
+        let report = reorienter.take_notes().into_keys().collect();
         (turned, report)
     }
 }
@@ -525,7 +525,7 @@ fn whole_maps_turn_and_undo() {
     .unwrap();
     let original = map.clone();
     let mut doc = Document::new(map);
-    let tx = orient_map(doc.map(), CW, &mut f.reorienter());
+    let (tx, _) = orient_map(doc.map(), CW, &mut f.reorienter());
     doc.apply("Rotate", tx).unwrap();
     // Now 2 × 3, the chair in the top right corner, facing east.
     assert_eq!(doc.map().size(), Coord3::new(2, 3, 1));
@@ -541,7 +541,7 @@ fn whole_maps_turn_and_undo() {
     assert_eq!(at(&doc, 1, 3), tile(&[]));
     // Three more turns bring it back.
     for _ in 0..3 {
-        let tx = orient_map(doc.map(), CW, &mut f.reorienter());
+        let (tx, _) = orient_map(doc.map(), CW, &mut f.reorienter());
         doc.apply("Rotate", tx).unwrap();
     }
     assert_eq!(doc.map().grid(), original.grid());
@@ -614,4 +614,60 @@ fn selections_turn_float_and_undo() {
     );
     assert!(turn(&mut tools, &mut doc, CW).is_none());
     assert_eq!(doc.map().grid(), original.grid());
+}
+
+#[test]
+fn without_a_selection_the_hovered_tile_turns_in_place() {
+    let mut f = fixture();
+    let mut map = GridMap::new(Coord3::new(3, 3, 1), tile(&[]));
+    let big = Prefab::from_path("/obj/big");
+    map.apply(Transaction::from_iter([sleepydmm_core::map::Op::SetTile {
+        coord: Coord3::new(2, 2, 1),
+        prefabs: tile(&[chair(1), big.clone()]),
+    }]))
+    .unwrap();
+    let original = map.clone();
+    let mut doc = Document::new(map);
+    let mut tools = ToolState::new(Tool::Add);
+    // Hidden atoms don't turn.
+    let mut visibility = Visibility::default();
+    visibility.set_hidden("/obj/big", true);
+    let at = Some(Coord3::new(2, 2, 1));
+    let mut reorienter = f.reorienter();
+    let (_, report) = tools
+        .orient(
+            &mut doc,
+            at,
+            CW,
+            &mut reorienter,
+            &visibility,
+            &TileDefaults::default(),
+        )
+        .unwrap()
+        .unwrap();
+    let turned = &doc.map().grid().get(Coord3::new(2, 2, 1)).unwrap().prefabs;
+    assert_eq!(*turned, tile(&[chair(4), big]));
+    assert!(report.is_empty());
+    doc.undo();
+    assert_eq!(doc.map().grid(), original.grid());
+    // Shown, the big atom is reported where it is.
+    let (_, report) = tools
+        .orient(
+            &mut doc,
+            at,
+            CW,
+            &mut reorienter,
+            &Visibility::default(),
+            &TileDefaults::default(),
+        )
+        .unwrap()
+        .unwrap();
+    let places: Vec<_> = report.check.into_iter().collect();
+    assert_eq!(
+        places,
+        [(
+            "/obj/big covers more than its tile".to_owned(),
+            vec![Coord3::new(2, 2, 1)]
+        )]
+    );
 }

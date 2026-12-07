@@ -806,7 +806,12 @@ rest are listed to fix by hand; it doesn't have to be perfect.
   selection does: tiles left get what the selection covered (or the default turf and area), and it
   floats on, remembering what it lands on. The pivot is the bounding box's centre (in half tiles),
   rounded down, and is kept while it floats, so turning back and forth puts it back exactly. A turn
-  that would leave the map is refused. One undo step each.
+  that would leave the map is refused. One undo step each. With no selection, `ToolState::orient`
+  turns the atoms of the hovered tile in place.
+- App: R and Shift+R turn clockwise and anticlockwise, H and V flip horizontally and vertically
+  (the selection, or the hovered tile). The same are in the Edit menu and the tile menu's "Rotate or
+  Flip"; Map > "Rotate or Flip Map" turns the whole map (and a half turn). What a turn noted shows
+  in the status bar ("N to check"), each message with its tiles, which Show cycles through.
 - Tested: the rules on a tiny codebase, selections and whole maps turning and undoing, and (Aurora)
   every map turned four times and mirrored twice comes back as the game reads it, making no types
   the code lacks (about 90 s for all 351 maps, six turns each).
@@ -1272,7 +1277,7 @@ See [Lighting](#lighting).
   meshes rebuilt when a chunk's light changes; lower z-levels lit too with Multi-Z
 - [x] The light of the tile under the mouse in the status bar
 
-### Stage 18 — rotating and mirroring
+### Stage 18 — rotating and mirroring (done)
 See [Orientation](#orientation).
 
 #### Stage 18a — core and CLI (done)
@@ -1282,10 +1287,10 @@ See [Orientation](#orientation).
 - [x] CLI `orient <file.dmm or dir> cw|ccw|180|flip-h|flip-v --dme D [--dry-run]`
 - [x] Aurora test: every map turned and mirrored back
 
-#### Stage 18b — app
-- [ ] Rotate clockwise and anticlockwise, flip horizontally and vertically: the selection (Edit
-  menu, the selection's tile menu, hotkeys), and the whole map (Map menu)
-- [ ] What to check after a turn, shown and listed (the status bar and a window, with jumps)
+#### Stage 18b — app (done)
+- [x] Rotate clockwise and anticlockwise, flip horizontally and vertically: the selection (Edit
+  menu, the selection's tile menu, hotkeys R, Shift+R, H, V), and the whole map (Map menu)
+- [x] What to check after a turn, shown and listed (the status bar's "N to check" menu, with jumps)
 
 ### Stage X — Unorganized TODO
 - [ ] Lighting in screenshots and the mapmanip preview

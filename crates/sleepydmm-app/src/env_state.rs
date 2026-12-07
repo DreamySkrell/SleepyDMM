@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{
     self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions,
 };
-use sleepydmm_core::env::{AccessIds, CodebaseConfig, Environment};
+use sleepydmm_core::env::{AccessIds, CodebaseConfig, Environment, Orient};
 use sleepydmm_core::map::Prefab;
+use sleepydmm_core::orient::Reorienter;
 use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::view::{Look, LookCache};
 
@@ -82,6 +83,22 @@ impl EnvState {
             let image = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
             self.textures[page].set_partial([x, y], image, TextureOptions::NEAREST);
         }
+    }
+
+    /// What turns atoms when the map is rotated or flipped, by the config's rules (dirs and
+    /// offsets alone without a config).
+    pub fn reorienter(&mut self) -> Reorienter<'_> {
+        static NO_RULES: Orient = Orient {
+            cables: Vec::new(),
+            mirror_pairs: Vec::new(),
+            mirror_dirs: Vec::new(),
+            tile_count_vars: Vec::new(),
+        };
+        let (rules, offsets) = match &self.config {
+            Some(config) => (&config.orient, &config.pixel_offsets[..]),
+            None => (&NO_RULES, &[][..]),
+        };
+        Reorienter::new(&self.env, rules, offsets, self.looks.sprites_mut().icons())
     }
 
     /// The texture of an atlas page. The page must have been synced.

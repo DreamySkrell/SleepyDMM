@@ -17,7 +17,9 @@ use sleepydmm_core::tile_edit::{
 };
 use sleepydmm_core::tools::{AtomRef, Tool, edit_atom};
 
-use super::{EditInput, ManipShown, MapTab, TabOutput, TileAction, edit_error};
+use super::{
+    EditInput, ManipShown, MapTab, ORIENT_HELP, ORIENTATIONS, TabOutput, TileAction, edit_error,
+};
 use crate::connect::Connect;
 use crate::decals;
 use crate::env_state::EnvState;
@@ -249,6 +251,16 @@ impl MapTab<'_> {
                 ui.close();
             }
         }
+        ui.menu_button("Rotate or Flip", |ui| {
+            for (orientation, shortcut) in ORIENTATIONS {
+                let button = egui::Button::new(orientation.name()).shortcut_text(shortcut);
+                if ui.add(button).on_hover_text(ORIENT_HELP).clicked() {
+                    let action = TileAction::Orient(orientation);
+                    output.merge(self.tile_action(action, Some(coord), edit, env));
+                    ui.close();
+                }
+            }
+        });
         ui.separator();
         self.select_menus(ui, env, coord, output);
         self.focus_buttons(ui, Some(coord));
