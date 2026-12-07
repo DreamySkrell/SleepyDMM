@@ -1126,7 +1126,7 @@ See [Smoothing](#smoothing).
   under the var; the variables panel shows it above the vars when the var's 🔑 is clicked, and on
   hover of the value (`access_view.rs`, `core::access`)
 
-### Stage 16 — mapmanip
+### Stage 16 — mapmanip (done)
 See [Mapmanip](#mapmanip). Example: `maps/away/scenarios/modular_freelancer_ship` (seven
 manipulations; storage insert points only appear once the main submaps are in).
 
@@ -1157,19 +1157,6 @@ manipulations; storage insert points only appear once the main submaps are in).
   submaps file and selects the submap there
 - [x] Runs happen on a worker thread, again when an open submaps file changes (unsaved edits
   included, once a stroke ends), so an edit shows up in the preview
-
-#### Stage 16c — editing submaps
-Not started; the marker base types and the edge helper go in `configs/aurora.toml` then.
-- [ ] On a map with a config, each insert marker shows the region it fills (size from the config,
-  placed by its `dir`)
-- [ ] In a submaps file, each extract marker shows its region, labelled with the marker's last path
-  part, `weight` and `singleton_id`. Overlapping regions are flagged
-
-#### Stage 16d — config editor (maybe)
-For mappers who don't want to touch JSON. Decide after 16b.
-- [ ] Edit the manipulation list in a form: add, remove and reorder entries; marker types picked
-  from the environment's marker subtypes; sizes; the submaps file; can repeat
-- [ ] Saving keeps the file's comments and layout (each comment stays above the entry after it)
 
 ### Stage X — Unorganized TODO
 - [ ] rotating or flipping/mirroring a selection
