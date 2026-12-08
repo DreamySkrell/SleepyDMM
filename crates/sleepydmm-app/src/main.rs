@@ -23,6 +23,7 @@ mod replace_base;
 mod search_panel;
 mod settings;
 mod shell;
+mod theme;
 mod tile_inspector;
 mod tree;
 mod unknown_types;
@@ -111,6 +112,7 @@ fn main() -> eyre::Result<()> {
         APP_NAME,
         options,
         Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(app::SleepyApp::new(
                 &cc.egui_ctx,
                 cc.storage,
