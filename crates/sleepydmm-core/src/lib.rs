@@ -31,6 +31,7 @@ pub mod selection;
 pub mod shapes;
 pub mod tile_edit;
 pub mod tools;
+pub mod unknown_types;
 pub mod var_edit;
 pub mod var_input;
 pub mod view;

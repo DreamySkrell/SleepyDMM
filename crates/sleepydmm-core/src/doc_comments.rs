@@ -4,7 +4,7 @@
 use sleepydmm_env::{DocComments, Environment};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, is_subtype};
 
-use crate::view::{AtomFilter, Point, Visibility, tile_rect};
+use crate::view::{AtomFilter, Point, Quad, Visibility, tile_rect};
 
 /// The text height used if the size var holds no number.
 const DEFAULT_SIZE: f32 = 16.0;
@@ -57,11 +57,7 @@ pub fn doc_comments(
                 continue;
             };
             for (index, prefab) in tile.prefabs.iter().enumerate() {
-                let is_comment = config
-                    .types
-                    .iter()
-                    .any(|path| is_subtype(&prefab.path, path));
-                if !is_comment
+                if !is_comment(config, &prefab.path)
                     || !visibility.is_visible(&prefab.path)
                     || atom_filter.hides(coord, index, &prefab.path)
                 {
@@ -84,6 +80,39 @@ pub fn doc_comments(
         }
     }
     found
+}
+
+/// True if atoms of type `path` are map comments.
+pub fn is_comment(config: &DocComments, path: &str) -> bool {
+    config.types.iter().any(|base| is_subtype(path, base))
+}
+
+/// `quads`, drawn from z-level `z` of `map`, without those of map comments: a level drawn below
+/// the one on show (multi-Z) leaves out its comments' sprites, as their text is written only on
+/// their own level. `None` if none of the quads is a comment's.
+pub fn without_comments(
+    map: &GridMap,
+    z: i32,
+    config: &DocComments,
+    quads: &[Quad],
+) -> Option<Vec<Quad>> {
+    let comment = |quad: &Quad| {
+        let [x, y] = quad.tile;
+        map.grid()
+            .get(Coord3::new(x, y, z))
+            .and_then(|tile| tile.prefabs.get(quad.index))
+            .is_some_and(|prefab| is_comment(config, &prefab.path))
+    };
+    if !quads.iter().any(comment) {
+        return None;
+    }
+    Some(
+        quads
+            .iter()
+            .filter(|quad| !comment(quad))
+            .copied()
+            .collect(),
+    )
 }
 
 fn string_var(env: &Environment, prefab: &Prefab, name: &str) -> String {

@@ -11,6 +11,7 @@
 mod var_inputs;
 
 use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
+use sleepydmm_core::env::Environment;
 use sleepydmm_core::inspect::{
     PrefabUse, TypePrefabs, VarLine, VarListing, VarRow, prefab_vars, type_prefabs, var_lines,
 };
@@ -19,7 +20,7 @@ use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
 use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery};
 use sleepydmm_core::tools::AtomRef;
 use sleepydmm_core::var_edit::{VarChange, change_var, edit_instance, edit_prefab, parse_var_text};
-use sleepydmm_core::var_input::{VarInput, text_of, text_value, var_input};
+use sleepydmm_core::var_input::{VarInput, text_of, text_value, turned, var_input};
 use sleepydmm_core::workspace::{DocId, Workspace};
 
 use std::path::PathBuf;
@@ -282,6 +283,20 @@ impl Inspector {
         self.mode = Mode::Prefab;
         self.editing = None;
         self.error = None;
+    }
+
+    /// Selects the prefab to place turned to `dir` (the status bar's dir control). Unlike an edit
+    /// in the variables panel, the map's copies of it stay as they are: the turned one is a prefab
+    /// of its own.
+    pub fn turn_selected(&mut self, env: &Environment, dir: i32) {
+        let Some(prefab) = &self.selected_prefab else {
+            return;
+        };
+        let new = turned(env, prefab, dir);
+        if new != *prefab {
+            self.add_extras([new.clone()]);
+            self.select_prefab(new);
+        }
     }
 
     /// Follows the picked atom through edits to its tile. If it is gone, or its map isn't the

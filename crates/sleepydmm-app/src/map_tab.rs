@@ -26,6 +26,7 @@ use eframe::egui::{
 use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::Plan;
 use sleepydmm_core::clipboard::Clipboard;
+use sleepydmm_core::doc_comments::without_comments;
 use sleepydmm_core::map::{Coord3, EditError, GridMap, Prefab};
 use sleepydmm_core::orient::{Orientation, Report, orient_map};
 use sleepydmm_core::screenshot::{self, Levels, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
@@ -33,6 +34,7 @@ use sleepydmm_core::search::Query;
 use sleepydmm_core::selection::Selection;
 use sleepydmm_core::shapes::Ellipse;
 use sleepydmm_core::tools::{AtomRef, Mark, Preview, Tool, ToolInput, ToolMods, ToolState};
+use sleepydmm_core::var_input::{dir_label, prefab_dir, step_dir};
 use sleepydmm_core::view::{
     self, AtomFilter, Camera, ChunkCache, ChunkId, Lighting, Point, Visibility, map_world_size,
     tile_at,
@@ -158,6 +160,8 @@ pub struct TabOutput {
     pub manip_source: Option<usize>,
     /// Stop the mapmanip preview (tile menu, status bar).
     pub stop_manip: bool,
+    /// Turn the prefab to place to this dir (status bar).
+    pub turn_prefab: Option<i32>,
 }
 
 impl TabOutput {
@@ -174,6 +178,7 @@ impl TabOutput {
         self.inspect = other.inspect.or(self.inspect.take());
         self.manip_source = other.manip_source.or(self.manip_source.take());
         self.stop_manip |= other.stop_manip;
+        self.turn_prefab = other.turn_prefab.or(self.turn_prefab.take());
     }
 }
 
@@ -220,6 +225,8 @@ pub struct MapView {
     wheel: f32,
     /// Wheel movement over the z-level arrows not yet turned into z-level steps.
     z_wheel: f32,
+    /// Wheel movement over the dir arrows not yet turned into turns.
+    dir_wheel: f32,
     /// The tile under the mouse.
     pub hovered: Option<(i32, i32)>,
     /// The tile last under the mouse: what copy, paste and delete act on when the mouse is
@@ -262,6 +269,9 @@ struct ChunkMeshes {
     version: u64,
     light: u64,
     meshes: Vec<Arc<Mesh>>,
+    /// The meshes without map comments, for when the chunk's level is drawn below the one on
+    /// show: `None` until then, `Some(None)` if the chunk has no comments.
+    below: Option<Option<Vec<Arc<Mesh>>>>,
 }
 
 /// The chunks and meshes of a mapmanip preview, drawn in place of the map's own.
@@ -289,6 +299,7 @@ impl MapView {
             needs_fit: true,
             wheel: 0.0,
             z_wheel: 0.0,
+            dir_wheel: 0.0,
             hovered: None,
             last_hovered: None,
             menu_tile: None,
@@ -633,20 +644,31 @@ impl MapTab<'_> {
     pub fn show(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
         // The map may have lost z-levels since.
         self.set_z(self.view.z);
-        let mut stop_manip = false;
+        // The prefab to place's dir, if its icon state shows several.
+        let dir = edit.prefab.and_then(|prefab| {
+            let count = env.dir_count(prefab);
+            (count > 1).then(|| (prefab_dir(&env.env, prefab), count))
+        });
+        let mut status = TabOutput::default();
         egui::Panel::bottom(("status", self.id)).show(ui, |ui| {
-            stop_manip = self.status_bar(ui, edit.manip.is_some());
+            status = self.status_bar(ui, edit.manip.is_some(), dir);
         });
         let mut output = egui::CentralPanel::no_frame()
             .show(ui, |ui| self.canvas(ui, env, edit))
             .inner;
-        output.stop_manip |= stop_manip;
+        output.merge(status);
         output
     }
 
-    /// Returns true if the mapmanip preview's Stop was clicked.
-    fn status_bar(&mut self, ui: &mut egui::Ui, manip: bool) -> bool {
-        let mut stop_manip = false;
+    /// `dir`: the prefab to place's dir, and how many its icon state shows, for the dir control.
+    /// Its output: the mapmanip preview's Stop, and a dir to turn the prefab to.
+    fn status_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        manip: bool,
+        dir: Option<(Option<i32>, u32)>,
+    ) -> TabOutput {
+        let mut output = TabOutput::default();
         ui.horizontal(|ui| {
             if manip {
                 ui.colored_label(MANIP_BORDER, "Mapmanip preview")
@@ -659,7 +681,7 @@ impl MapTab<'_> {
                     .on_hover_text("Stop the preview, to edit the map again")
                     .clicked()
                 {
-                    stop_manip = true;
+                    output.stop_manip = true;
                 }
                 ui.separator();
             }
@@ -709,45 +731,85 @@ impl MapTab<'_> {
                 ui.spinner();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.z_levels() == 1 {
-                    return;
+                if self.z_levels() > 1 {
+                    self.z_controls(ui);
                 }
-                let up = ui
-                    .add_enabled(self.view.z < self.z_levels(), egui::Button::new("⏶"))
-                    .on_hover_text("Next z-level (Ctrl+Up, or the wheel)");
-                let down = ui
-                    .add_enabled(self.view.z > 1, egui::Button::new("⏷"))
-                    .on_hover_text("Previous z-level (Ctrl+Down, or the wheel)");
-                let label = ui
-                    .monospace(format!("Z:{}", self.view.z))
-                    .on_hover_text("Current z-level (the wheel changes it)");
-                if up.clicked() {
-                    self.set_z(self.view.z + 1);
-                }
-                if down.clicked() {
-                    self.set_z(self.view.z - 1);
-                }
-                // The wheel over the arrows (or the label) steps through the z-levels, a notch a
-                // level. `hover_pos` rather than `hovered`, as a disabled button isn't hovered.
-                let over = ui
-                    .input(|i| i.pointer.hover_pos())
-                    .is_some_and(|pos| up.rect.union(down.rect).union(label.rect).contains(pos));
-                if over {
-                    self.view.z_wheel += wheel_points(ui);
-                    let steps = (self.view.z_wheel / POINTS_PER_NOTCH).trunc();
-                    if steps != 0.0 {
-                        self.view.z_wheel -= steps * POINTS_PER_NOTCH;
-                        let z = (self.view.z + steps as i32).clamp(1, self.z_levels());
-                        if z != self.view.z {
-                            self.set_z(z);
-                        }
+                if let Some((current, count)) = dir {
+                    if self.z_levels() > 1 {
+                        ui.separator();
                     }
+                    output.turn_prefab = self.dir_controls(ui, current, count);
                 } else {
-                    self.view.z_wheel = 0.0;
+                    self.view.dir_wheel = 0.0;
                 }
             });
         });
-        stop_manip
+        output
+    }
+
+    /// Arrows to step through the z-levels, and the one shown. Drawn right to left.
+    fn z_controls(&mut self, ui: &mut egui::Ui) {
+        let up = ui
+            .add_enabled(self.view.z < self.z_levels(), egui::Button::new("⏶"))
+            .on_hover_text("Next z-level (Ctrl+Up, or the wheel)");
+        let down = ui
+            .add_enabled(self.view.z > 1, egui::Button::new("⏷"))
+            .on_hover_text("Previous z-level (Ctrl+Down, or the wheel)");
+        let label = ui
+            .monospace(format!("Z:{}", self.view.z))
+            .on_hover_text("Current z-level (the wheel changes it)");
+        if up.clicked() {
+            self.set_z(self.view.z + 1);
+        }
+        if down.clicked() {
+            self.set_z(self.view.z - 1);
+        }
+        let over = up.rect.union(down.rect).union(label.rect);
+        let steps = wheel_steps(ui, over, &mut self.view.z_wheel);
+        if steps != 0 {
+            let z = (self.view.z + steps).clamp(1, self.z_levels());
+            if z != self.view.z {
+                self.set_z(z);
+            }
+        }
+    }
+
+    /// The dir of the prefab to place (`current`, of `count` its icon state shows): a button for
+    /// each cardinal, and the wheel turning it through all of them. Drawn right to left. Returns
+    /// the dir chosen.
+    fn dir_controls(&mut self, ui: &mut egui::Ui, current: Option<i32>, count: u32) -> Option<i32> {
+        let mut chosen = None;
+        // Right to left: shown as ← ↓ ↑ →.
+        let mut over = egui::Rect::NOTHING;
+        for (dir, arrow, name) in [
+            (4, "→", "east"),
+            (1, "↑", "north"),
+            (2, "↓", "south"),
+            (8, "←", "west"),
+        ] {
+            let button = egui::Button::new(arrow).selected(current == Some(dir));
+            let response = ui
+                .add(button)
+                .on_hover_text(format!("Turn the prefab to place {name} (or the wheel)"));
+            over = over.union(response.rect);
+            if response.clicked() {
+                chosen = Some(dir);
+            }
+        }
+        let text = current.map_or("?".to_owned(), dir_label);
+        let label = ui
+            .monospace(format!("Dir:{text}"))
+            .on_hover_text("The dir of the prefab to place (the wheel turns it clockwise)");
+        over = over.union(label.rect);
+        let steps = wheel_steps(ui, over, &mut self.view.dir_wheel);
+        if steps != 0 {
+            let mut dir = current;
+            for _ in 0..steps.unsigned_abs() {
+                dir = Some(step_dir(dir, count, steps > 0));
+            }
+            chosen = dir;
+        }
+        chosen.filter(|&dir| Some(dir) != current)
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
@@ -874,13 +936,14 @@ impl MapTab<'_> {
         let visible_rect = to_rect(visible);
 
         self.view.quads_drawn = 0;
+        let manip_map = edit.manip.as_ref().map(|manip| manip.map);
         if multi_z && self.view.z > 1 {
             for z in 1..self.view.z {
-                self.paint_level(&painter, env, z, visible);
+                self.paint_level(&painter, env, z, visible, true, manip_map);
             }
             painter.rect_filled(visible_rect, 0.0, MULTI_Z_SHADOW);
         }
-        self.paint_level(&painter, env, self.view.z, visible);
+        self.paint_level(&painter, env, self.view.z, visible, false, manip_map);
         self.paint_tiles(&painter, env, &decal_looks, visible);
         self.paint_comments(&painter);
         self.paint_focus(&painter);
@@ -1266,13 +1329,21 @@ impl MapTab<'_> {
         }
     }
 
+    /// Draws z-level `z`. One `below` the level on show (multi-Z) leaves out its map comments.
+    /// `manip_map`: the mapmanip preview's map, drawn in place of the map's own.
     fn paint_level(
         &mut self,
         painter: &egui::Painter,
         env: &EnvState,
         z: i32,
         visible: view::Rect,
+        below: bool,
+        manip_map: Option<&GridMap>,
     ) {
+        let comments = env.config.as_ref().and_then(|c| c.doc_comments.as_ref());
+        let below = comments
+            .filter(|_| below)
+            .map(|config| (manip_map.unwrap_or(self.doc.map()), config));
         let (chunks, meshes, lighting) = match &mut self.view.manip {
             Some(layer) => (&layer.chunks, &mut layer.meshes, None),
             None => (
@@ -1287,18 +1358,30 @@ impl MapTab<'_> {
                 version: 0,
                 light: 0,
                 meshes: Vec::new(),
+                below: None,
             });
+            let lit = lighting
+                .filter(|_| light != 0)
+                .map(|lighting| (lighting, z));
             if entry.version != chunk.version || entry.light != light {
-                let lit = lighting
-                    .filter(|_| light != 0)
-                    .map(|lighting| (lighting, z));
                 *entry = ChunkMeshes {
                     version: chunk.version,
                     light,
                     meshes: chunk_meshes(env, &chunk.quads, lit),
+                    below: None,
                 };
             }
-            for mesh in &entry.meshes {
+            let mut shown = &entry.meshes;
+            if let Some((map, config)) = below {
+                let without = entry.below.get_or_insert_with(|| {
+                    without_comments(map, z, config, &chunk.quads)
+                        .map(|quads| chunk_meshes(env, &quads, lit))
+                });
+                if let Some(without) = without {
+                    shown = without;
+                }
+            }
+            for mesh in shown {
                 painter.add(Shape::Mesh(mesh.clone()));
             }
             self.view.quads_drawn += chunk.quads.len();
@@ -1444,6 +1527,22 @@ fn quad_meshes(
         );
     }
     meshes.into_iter().map(Arc::new).collect()
+}
+
+/// Whole wheel notches turned with the mouse over `rect`, up positive, keeping the rest in
+/// `wheel`. `hover_pos` rather than `hovered`, as a disabled button isn't hovered.
+fn wheel_steps(ui: &egui::Ui, rect: Rect, wheel: &mut f32) -> i32 {
+    let over = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|pos| rect.contains(pos));
+    if !over {
+        *wheel = 0.0;
+        return 0;
+    }
+    *wheel += wheel_points(ui);
+    let steps = (*wheel / POINTS_PER_NOTCH).trunc();
+    *wheel -= steps * POINTS_PER_NOTCH;
+    steps as i32
 }
 
 fn read_mods(input: &egui::InputState) -> ToolMods {

@@ -544,7 +544,8 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
   in the view: `comment_text` draws them with `ab_glyph` in egui's own font (Ubuntu Light, from
   `epaint_default_fonts`, whose version follows egui's) at egui's sizes, and the colours, box and
   margin are constants in `doc_comments` that the view uses too. Half resolution halves them with
-  the rest.
+  the rest. Levels drawn below another (multi-Z, Stacked) leave out their comments' sprites, in
+  screenshots and in the view (whose chunk meshes keep a copy without them, made when needed).
 - Chunks (16×16 tiles) are built lazily, only near the view and within a time budget per frame; a
   dirty chunk keeps its old quads until rebuilt, so the view never flashes. Edits dirty the chunks
   of the tiles in `Changes`; a visibility change dirties all of them.
@@ -1256,7 +1257,19 @@ See [Smoothing](#smoothing).
   (pinned vars stay)
 - [x] Typing in a text box ends (taking what was typed) when the mouse comes onto the map or
   presses any button on it, so middle-drag, Space and the tool hotkeys go to the map
-- [ ] Bottom right dir panel with scroll wheel like zlevel up/down buttons
+- [x] Dir control in the status bar, left of the z-level arrows, while the prefab to place has an
+  icon state with several dirs: its dir, a button per cardinal (the current one highlighted), and
+  the wheel over them turning it clockwise or back through the state's dirs (`prefab_dir`,
+  `turned` in `core::var_input`). It selects the turned prefab (listed with the map's) and leaves
+  the map's copies alone, unlike a `dir` edit in the variables panel (Replace Prefab)
+- [x] Map comments' sprites aren't drawn on the levels below the one on show (multi-Z view,
+  multi-Z and Stacked screenshots), as their text is written only on their own level
+  (`doc_comments::without_comments`)
+- [x] Unknown types: a map with types the codebase doesn't have opens a window on load (also Map >
+  Unknown Types...) listing each with its count, to Remove (a turf or area gets the default one)
+  or Replace with a typed type of the same kind, keeping vars ("Selected" fills in the types
+  panel's type); each is an undo step, and the window closes when none are left
+  (`core::unknown_types`, `unknown_types.rs`)
 
 ### Stage 16 — mapmanip (done)
 See [Mapmanip](#mapmanip). Example: `maps/away/scenarios/modular_freelancer_ship` (seven

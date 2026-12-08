@@ -94,6 +94,22 @@ pub fn dir_label(dir: i32) -> String {
     format!("{arrow} {name} ({dir})")
 }
 
+/// The `dir` of `prefab`, its own or its type's, if it is a whole number.
+pub fn prefab_dir(env: &Environment, prefab: &Prefab) -> Option<i32> {
+    let number = env.instance_var(prefab, "dir").constant()?.to_float()?;
+    (number.fract() == 0.0).then_some(number as i32)
+}
+
+/// `prefab` turned to `dir`; turned to its type's dir, it loses the var.
+pub fn turned(env: &Environment, prefab: &Prefab, dir: i32) -> Prefab {
+    change_var(
+        env,
+        prefab,
+        "dir",
+        VarChange::Set(Constant::Float(dir as f32)),
+    )
+}
+
 /// The dir after (`forward`, clockwise) or before `current` among those of an icon state with
 /// `count` dirs. From a dir that isn't among them, the first or the last.
 pub fn step_dir(current: Option<i32>, count: u32, forward: bool) -> i32 {

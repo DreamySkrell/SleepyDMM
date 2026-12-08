@@ -16,7 +16,7 @@ use sleepydmm_core::tools::{AtomRef, Tool, ToolInput, ToolMods, ToolState};
 use sleepydmm_core::var_edit::{
     VarChange, change_var, edit_instance, edit_prefab, parse_var_text, sanitize_document,
 };
-use sleepydmm_core::var_input::LiveEdit;
+use sleepydmm_core::var_input::{LiveEdit, prefab_dir, turned};
 use sleepydmm_core::view::{AtomFilter, LookCache, Point, Visibility};
 
 const CODE: &str = r#"
@@ -957,4 +957,22 @@ fn comments_are_read_off_the_map() {
     let mut hidden = Visibility::new();
     hidden.toggle("/obj");
     assert!(find(&hidden).is_empty());
+}
+
+#[test]
+fn turning_a_prefab() {
+    let fixture = fixture();
+    let env = &fixture.env;
+    let lamp = Prefab::from_path("/obj/lamp");
+    // The type's dir: south, built in.
+    assert_eq!(prefab_dir(env, &lamp), Some(2));
+    let east = turned(env, &lamp, 4);
+    assert_eq!(prefab_dir(env, &east), Some(4));
+    assert_eq!(east.vars.get("dir"), Some(&Constant::Float(4.0)));
+    // Back to the type's dir: the var goes.
+    let south = turned(env, &east, 2);
+    assert_eq!(south, lamp);
+    let mut odd = lamp.clone();
+    odd.vars.insert("dir".to_owned(), Constant::Float(1.5));
+    assert_eq!(prefab_dir(env, &odd), None);
 }

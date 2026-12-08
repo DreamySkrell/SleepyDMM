@@ -46,6 +46,7 @@ use crate::settings::{MENU_MAPS, RECENT_ENVS, RECENT_MAPS, Settings, push_recent
 use crate::shell::{open_in_vscode, show_in_explorer};
 use crate::tile_inspector::TileInspector;
 use crate::tree::{ABSTRACT_HINT, EnvTree, TreeAction};
+use crate::unknown_types::UnknownTypesWindow;
 use crate::update::{self, UpdateCheck};
 
 /// Something loading on a background thread.
@@ -313,6 +314,8 @@ pub struct SleepyApp {
     /// A map being opened, and the region (corners) to show in it once it is shown.
     reveal: Option<(PathBuf, Coord3, Coord3)>,
     replace_base: Option<ReplaceBaseDialog>,
+    /// The Unknown Types windows, one per map.
+    unknown_types: Vec<UnknownTypesWindow>,
     /// The map size in the open pane menu.
     menu_size: Option<MenuSize>,
     screenshot: ShotOptions,
@@ -394,6 +397,7 @@ impl SleepyApp {
             mapmanip: MapmanipWindow::default(),
             reveal: None,
             replace_base: None,
+            unknown_types: Vec::new(),
             menu_size: None,
             screenshot: ShotOptions {
                 selection: settings.screenshot_selection,
@@ -520,6 +524,7 @@ impl SleepyApp {
         self.mapmanip = MapmanipWindow::default();
         self.reveal = None;
         self.replace_base = None;
+        self.unknown_types.clear();
         self.menu_size = None;
     }
 
@@ -1072,6 +1077,7 @@ impl SleepyApp {
                     for &pane in panes.iter().skip(1) {
                         self.show_map(pane, map);
                     }
+                    self.open_unknown_types(map, false);
                 }
                 Err(error) => self.errors.push(error),
             }
@@ -1287,6 +1293,9 @@ impl SleepyApp {
         if output.autodecals {
             self.decals.open();
         }
+        if let (Some(dir), Some(env)) = (output.turn_prefab, &self.env) {
+            self.inspector.turn_selected(&env.env, dir);
+        }
         if output.stop_manip {
             self.mapmanip.stop(&mut self.workspace);
         }
@@ -1418,6 +1427,38 @@ impl SleepyApp {
         } else {
             self.replace_base = Some(ReplaceBaseDialog::new(path));
         }
+    }
+
+    /// Opens the Unknown Types window of `map`, if it has any. `asked`: from the menu, so say so
+    /// if it has none.
+    fn open_unknown_types(&mut self, map: DocId, asked: bool) {
+        let Some(env) = &self.env else {
+            return;
+        };
+        if self.unknown_types.iter().any(|window| window.map() == map) {
+            return;
+        }
+        match UnknownTypesWindow::open(&self.workspace, &env.env, map) {
+            Some(window) => self.unknown_types.push(window),
+            None if asked => self
+                .errors
+                .push("The map has no types the codebase doesn't have.".to_owned()),
+            None => {}
+        }
+    }
+
+    fn unknown_types_windows(&mut self, ctx: &egui::Context) {
+        let Some(env) = &self.env else {
+            return;
+        };
+        let selected = self.selected_type.as_deref();
+        let mut errors = Vec::new();
+        self.unknown_types.retain_mut(|window| {
+            let (open, error) = window.show(ctx, &mut self.workspace, &env.env, selected);
+            errors.extend(error);
+            open
+        });
+        self.errors.extend(errors);
     }
 
     fn replace_base_window(&mut self, ctx: &egui::Context) {
@@ -1631,6 +1672,14 @@ impl SleepyApp {
                         }
                     });
                 });
+                if ui
+                    .add_enabled(has_tab && self.env.is_some(), egui::Button::new("Unknown Types..."))
+                    .on_hover_text("Remove or replace the types the map uses that the codebase doesn't have")
+                    .clicked()
+                    && let Some((view, _)) = self.workspace.current()
+                {
+                    self.open_unknown_types(view.doc, true);
+                }
                 ui.separator();
                 let current = self.workspace.current();
                 let file = current.and_then(|(_, doc)| doc.path());
@@ -3172,6 +3221,7 @@ impl eframe::App for SleepyApp {
         self.available_maps_window(&ctx);
         self.size_window(&ctx);
         self.replace_base_window(&ctx);
+        self.unknown_types_windows(&ctx);
         self.connect_windows(&ctx);
         self.unsaved_dialog(&ctx);
         self.autosave_scratchpad(&ctx);

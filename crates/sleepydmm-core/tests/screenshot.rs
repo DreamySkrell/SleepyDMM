@@ -542,3 +542,52 @@ fn comments_are_written_on_their_level() {
     );
     assert_eq!(gold_panels(&elsewhere, 96), Vec::<u32>::new());
 }
+
+#[test]
+fn comment_sprites_are_left_out_below_the_pictured_level() {
+    let fixture = fixture();
+    // The boxes are the comments; their text is written far right, off the pictures.
+    let config = DocComments {
+        types: vec!["/obj/box".to_owned()],
+        size_var: "text_pixel_size".to_owned(),
+        offset: [1000, 32],
+    };
+    let map = three_levels((3, 3));
+    let stacked = |comments: Option<DocComments>| {
+        picture(
+            &fixture,
+            &map,
+            Options {
+                z: 3,
+                levels: Levels::Stacked,
+                comments,
+                ..Options::default()
+            },
+        )
+    };
+    // Without the config, boxes are only boxes, darkened below.
+    let plain = stacked(None);
+    assert_eq!(plain.pixel(256, 64), DARKENED);
+    let shot = stacked(Some(config.clone()));
+    // Each panel draws its own level's comment sprite, and none from below.
+    assert_eq!(shot.pixel(0, 64), MAGENTA);
+    assert_eq!(shot.pixel(128, 64), BLACK);
+    assert_eq!(shot.pixel(160, 64), MAGENTA);
+    assert_eq!(shot.pixel(256, 64), BLACK);
+    assert_eq!(shot.pixel(288, 64), BLACK);
+    assert_eq!(shot.pixel(320, 64), MAGENTA);
+    // The same in a multi-Z picture of the current level.
+    let multi_z = picture(
+        &fixture,
+        &map,
+        Options {
+            z: 3,
+            multi_z: true,
+            comments: Some(config),
+            ..Options::default()
+        },
+    );
+    assert_eq!(multi_z.pixel(0, 64), BLACK);
+    assert_eq!(multi_z.pixel(32, 64), BLACK);
+    assert_eq!(multi_z.pixel(64, 64), MAGENTA);
+}

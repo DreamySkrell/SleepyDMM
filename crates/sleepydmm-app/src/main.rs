@@ -25,6 +25,7 @@ mod settings;
 mod shell;
 mod tile_inspector;
 mod tree;
+mod unknown_types;
 mod update;
 
 use std::path::PathBuf;

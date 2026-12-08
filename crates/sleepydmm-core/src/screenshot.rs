@@ -1,7 +1,8 @@
 //! Pictures of a map, drawn on the CPU at 1 pixel per sprite pixel on a black background.
 //!
 //! It draws what a view shows (type filters, atom filter, multi-Z) and the map comments of each
-//! panel's level ([`crate::doc_comments`]), but none of its other overlays. A
+//! panel's level ([`crate::doc_comments`]; the levels below leave out their comments' sprites),
+//! but none of its other overlays. A
 //! picture of some tiles is the map cut along them: the smallest rectangle holding them, black
 //! outside them. A picture of several z-levels ([`Levels`]) has one panel per level, from the
 //! first up to the one shown: in a row if the pictured rectangle is no wider than tall, otherwise
@@ -16,7 +17,7 @@ use sleepydmm_env::{DocComments, Environment};
 use sleepydmm_map::{Coord3, GridMap, is_subtype};
 
 use crate::comment_text::{self, Writing};
-use crate::doc_comments::doc_comments;
+use crate::doc_comments::{doc_comments, without_comments};
 use crate::selection::Selection;
 use crate::view::{
     AtomFilter, LookCache, Point, Quad, TILE_SIZE, Visibility, level_quads, tile_rect,
@@ -183,6 +184,14 @@ pub fn render(
             )
         })
         .collect();
+    // The same without map comments, for levels drawn below another; `None` where nothing differs.
+    let below: Vec<Option<Vec<Quad>>> = (lowest..=z)
+        .zip(&quads)
+        .map(|(level, quads)| {
+            shot.comments
+                .and_then(|config| without_comments(map, level, config, quads))
+        })
+        .collect();
 
     let font = shot.comments.map(|_| comment_text::font());
     let mut picture = Picture::filled(total_width as u32, total_height as u32, GAP_COLOR);
@@ -217,7 +226,12 @@ pub fn render(
                 if level == *panel.end() && level > *panel.start() {
                     band.darken(MULTI_Z_SHADOW_ALPHA);
                 }
-                for quad in &quads[(level - lowest) as usize] {
+                let at = (level - lowest) as usize;
+                let level_quads = match &below[at] {
+                    Some(below) if level < *panel.end() => below,
+                    _ => &quads[at],
+                };
+                for quad in level_quads {
                     band.draw(quad, origin, looks);
                 }
             }
