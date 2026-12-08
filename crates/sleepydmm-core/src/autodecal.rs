@@ -12,8 +12,16 @@
 //!
 //! Selections get no special treatment: whatever is outside them is an edge. Like
 //! [`bulk`](crate::bulk), this only builds a [`Transaction`].
+//!
+//! Door markings, an option, go on and around the selected doors: the hatch on the door's tile,
+//! an outline on each selected tile it opens onto, and outline segments on the half sides along
+//! the walls beside the door: on the outline's tile where the wall is beside it, else on the next
+//! tile along. Corner decals keep off doors, off the door side of outlines and off the quarters
+//! under segments.
 
-use sleepydmm_env::{AutoDecals, Environment, VarValue};
+use std::collections::{BTreeSet, HashMap};
+
+use sleepydmm_env::{AutoDecals, DoorMarkings, Environment, VarValue};
 use sleepydmm_map::{Constant, Coord3, GridMap, Prefab, Transaction, is_subtype};
 
 use crate::selection::Selection;
@@ -102,8 +110,11 @@ pub struct Options {
     pub pattern: Pattern,
     /// The types of the two colours, from [`colors`]; one-colour patterns use only the first.
     pub colors: [String; 2],
-    /// Remove the decals at or under the config's base from the tiles first.
+    /// Remove the decals at or under the config's base from the tiles first, and with door
+    /// markings, those under the marking types.
     pub replace: bool,
+    /// Door markings in this colour, from [`door_colors`]; `None` for none.
+    pub doors: Option<String>,
 }
 
 /// What a run does.
@@ -154,6 +165,34 @@ fn missing_subtype(env: &Environment, rules: &AutoDecals, color: &str) -> Option
     .find(|path| env.find(path).is_none())
 }
 
+/// The colours door markings come in: the names under the hatch that the outline and segment
+/// have too, sorted. Empty if the config has no door markings.
+pub fn door_colors(env: &Environment, rules: &AutoDecals) -> Vec<String> {
+    let Some(doors) = &rules.doors else {
+        return Vec::new();
+    };
+    let Some(hatch) = env.find(&doors.hatch) else {
+        return Vec::new();
+    };
+    let mut colors: Vec<String> = env
+        .children(hatch)
+        .iter()
+        .filter_map(|&child| env.path(child).rsplit_once('/').map(|(_, name)| name))
+        .filter(|name| missing_marking(env, doors, name).is_none())
+        .map(str::to_owned)
+        .collect();
+    colors.sort();
+    colors
+}
+
+/// The first marking type of `color` that the codebase lacks.
+fn missing_marking(env: &Environment, doors: &DoorMarkings, color: &str) -> Option<String> {
+    [&doors.hatch, &doors.outline, &doors.segment]
+        .into_iter()
+        .map(|base| format!("{base}/{color}"))
+        .find(|path| env.find(path).is_none())
+}
+
 /// Paints `options`'s pattern over the selected tiles. Existing decals the view hides are left
 /// alone, even when replacing.
 pub fn autodecal(
@@ -171,24 +210,51 @@ pub fn autodecal(
             return Err(MissingType(path));
         }
     }
+    let doors = match (&options.doors, &rules.doors) {
+        (Some(color), Some(doors)) => {
+            if let Some(path) = missing_marking(env, doors, color) {
+                return Err(MissingType(path));
+            }
+            Some((doors, color.as_str()))
+        }
+        (Some(_), None) => return Err(MissingType("door markings in its config".to_owned())),
+        _ => None,
+    };
+    let marks = match doors {
+        Some((doors, _)) => door_marks(map, env, doors, selection),
+        None => HashMap::new(),
+    };
+    let removable = |path: &str| {
+        is_subtype(path, &rules.base)
+            || doors.is_some_and(|(doors, _)| {
+                [&doors.hatch, &doors.outline, &doors.segment]
+                    .into_iter()
+                    .any(|base| is_subtype(path, base))
+            })
+    };
     let mut outcome = Outcome::default();
     for coord in selection.tiles() {
         let Some(tile) = map.grid().get(coord) else {
             continue;
         };
+        let mark = marks.get(&coord);
+        let kept = !mark.map_or(0, Marks::covered);
         let quarters = options.pattern.quarters(edge(selection, coord));
-        let new: Vec<Prefab> = quarters
+        let mut new: Vec<Prefab> = quarters
             .into_iter()
             .zip(&options.colors)
-            .flat_map(|(quarters, color)| decals(env, rules, color, quarters))
+            .flat_map(|(quarters, color)| decals(env, rules, color, quarters & kept))
             .collect();
+        if let (Some(mark), Some((doors, color))) = (mark, doors) {
+            new.extend(mark.decals(env, doors, color));
+        }
 
         let mut prefabs = Vec::with_capacity(tile.prefabs.len() + new.len());
         // New decals go where the old ones were, or after those that stay. Without any they go
         // first, so that whatever else is on the tile draws over them.
         let mut at = None;
         for (index, prefab) in tile.prefabs.iter().enumerate() {
-            if is_subtype(&prefab.path, &rules.base) {
+            if removable(&prefab.path) {
                 if options.replace {
                     let shown = visibility.is_visible(&prefab.path)
                         && !atom_filter.hides(coord, index, &prefab.path);
@@ -226,6 +292,27 @@ fn edge(selection: &Selection, coord: Coord3) -> u8 {
         .fold(0, |edge, &(quarter, ..)| edge | quarter)
 }
 
+/// A type's default `dir`.
+fn default_dir(env: &Environment, path: &str) -> i32 {
+    env.find(path)
+        .and_then(|id| match env.type_var(id, "dir") {
+            VarValue::Value(value) => value.to_int(),
+            _ => None,
+        })
+        .unwrap_or(sleepydmm_env::SOUTH)
+}
+
+/// A new prefab of `path`, with `dir` unless it's the type's default.
+fn with_dir(env: &Environment, path: &str, dir: u8) -> Prefab {
+    let mut prefab = Prefab::from_path(path);
+    if i32::from(dir) != default_dir(env, path) {
+        prefab
+            .vars
+            .insert("dir".to_owned(), Constant::Float(f32::from(dir)));
+    }
+    prefab
+}
+
 /// The decals of one colour that paint `quarters`.
 fn decals(env: &Environment, rules: &AutoDecals, color: &str, quarters: u8) -> Vec<Prefab> {
     let decal = |subtype: Option<&str>, dir: u8| {
@@ -233,20 +320,7 @@ fn decals(env: &Environment, rules: &AutoDecals, color: &str, quarters: u8) -> V
             Some(subtype) => format!("{color}/{subtype}"),
             None => color.to_owned(),
         };
-        let default = env
-            .find(&path)
-            .and_then(|id| match env.type_var(id, "dir") {
-                VarValue::Value(value) => value.to_int(),
-                _ => None,
-            })
-            .unwrap_or(sleepydmm_env::SOUTH);
-        let mut prefab = Prefab::from_path(&path);
-        if i32::from(dir) != default {
-            prefab
-                .vars
-                .insert("dir".to_owned(), Constant::Float(f32::from(dir)));
-        }
-        prefab
+        with_dir(env, &path, dir)
     };
     match quarters.count_ones() {
         0 => Vec::new(),
@@ -267,4 +341,166 @@ fn decals(env: &Environment, rules: &AutoDecals, color: &str, quarters: u8) -> V
             decal(None, SOUTH_WEST | SOUTH_EAST),
         ],
     }
+}
+
+const NORTH: u8 = 1;
+const SOUTH: u8 = 2;
+const EAST: u8 = 4;
+const WEST: u8 = 8;
+
+/// One step from `coord` towards `dir`, a cardinal one.
+fn step(coord: Coord3, dir: u8) -> Coord3 {
+    let (dx, dy) = match dir {
+        NORTH => (0, 1),
+        SOUTH => (0, -1),
+        EAST => (1, 0),
+        _ => (-1, 0),
+    };
+    Coord3::new(coord.x + dx, coord.y + dy, coord.z)
+}
+
+fn opposite(dir: u8) -> u8 {
+    match dir {
+        NORTH => SOUTH,
+        SOUTH => NORTH,
+        EAST => WEST,
+        _ => EAST,
+    }
+}
+
+/// The two directions across a cardinal one.
+fn across(dir: u8) -> [u8; 2] {
+    if dir == NORTH || dir == SOUTH {
+        [EAST, WEST]
+    } else {
+        [NORTH, SOUTH]
+    }
+}
+
+fn dir_name(dir: u8) -> &'static str {
+    match dir {
+        NORTH => "north",
+        SOUTH => "south",
+        EAST => "east",
+        _ => "west",
+    }
+}
+
+/// The quarter where a north or south direction meets an east or west one.
+fn quarter(a: u8, b: u8) -> u8 {
+    match (a | b) & (NORTH | SOUTH | EAST | WEST) {
+        5 => NORTH_EAST,
+        9 => NORTH_WEST,
+        6 => SOUTH_EAST,
+        _ => SOUTH_WEST,
+    }
+}
+
+/// The door markings of one tile.
+#[derive(Debug, Default)]
+struct Marks {
+    /// A door is here, with this `dir`, if it has one the config names.
+    door: Option<Option<u8>>,
+    /// The sides doors are on.
+    outlines: BTreeSet<u8>,
+    /// Half sides: the side, and the half of it.
+    segments: BTreeSet<(u8, u8)>,
+}
+
+impl Marks {
+    /// The quarters corner decals keep off.
+    fn covered(&self) -> u8 {
+        if self.door.is_some() {
+            return ALL;
+        }
+        let outlines = self
+            .outlines
+            .iter()
+            .flat_map(|&side| across(side).map(|half| quarter(side, half)));
+        let segments = self
+            .segments
+            .iter()
+            .map(|&(side, half)| quarter(side, half));
+        outlines.chain(segments).fold(0, |covered, q| covered | q)
+    }
+
+    fn decals(&self, env: &Environment, doors: &DoorMarkings, color: &str) -> Vec<Prefab> {
+        let dir = |dirs: &std::collections::BTreeMap<String, u8>, key: &str| {
+            dirs.get(key).copied().unwrap_or(SOUTH)
+        };
+        let hatch = self.door.flatten().map(|door| {
+            let path = format!("{}/{color}", doors.hatch);
+            with_dir(env, &path, dir(&doors.hatch_dirs, dir_name(door)))
+        });
+        let outline = format!("{}/{color}", doors.outline);
+        let outlines = self
+            .outlines
+            .iter()
+            .map(|&side| with_dir(env, &outline, side));
+        let segment = format!("{}/{color}", doors.segment);
+        let segments = self.segments.iter().map(|&(side, half)| {
+            let key = format!("{}_{}", dir_name(side), dir_name(half));
+            with_dir(env, &segment, dir(&doors.segment_dirs, &key))
+        });
+        hatch.into_iter().chain(outlines).chain(segments).collect()
+    }
+}
+
+/// Where the door markings of the selected doors go.
+fn door_marks(
+    map: &GridMap,
+    env: &Environment,
+    doors: &DoorMarkings,
+    selection: &Selection,
+) -> HashMap<Coord3, Marks> {
+    let mut marks: HashMap<Coord3, Marks> = HashMap::new();
+    // The selected doors, by their tiles, with their dirs if cardinal.
+    let found: HashMap<Coord3, Option<u8>> = selection
+        .tiles()
+        .filter_map(|coord| {
+            let tile = map.grid().get(coord)?;
+            let door = tile
+                .prefabs
+                .iter()
+                .find(|prefab| is_subtype(&prefab.path, &doors.door))?;
+            let dir = door
+                .vars
+                .get("dir")
+                .and_then(Constant::to_int)
+                .unwrap_or_else(|| default_dir(env, &door.path));
+            let dir = u8::try_from(dir)
+                .ok()
+                .filter(|dir| [NORTH, SOUTH, EAST, WEST].contains(dir));
+            Some((coord, dir))
+        })
+        .collect();
+    let open = |coord: Coord3| selection.contains(coord) && !found.contains_key(&coord);
+    for (&door, &dir) in &found {
+        marks.entry(door).or_default().door = Some(dir);
+        let Some(dir) = dir else {
+            continue;
+        };
+        // The door opens along its dir.
+        for way in [dir, opposite(dir)] {
+            let tile = step(door, way);
+            if !open(tile) {
+                continue;
+            }
+            let side = opposite(way);
+            marks.entry(tile).or_default().outlines.insert(side);
+            for beside in across(way) {
+                let next = step(tile, beside);
+                if !selection.contains(next) {
+                    // The wall is beside the outline.
+                    let half = (beside, side);
+                    marks.entry(tile).or_default().segments.insert(half);
+                } else if open(next) && !selection.contains(step(next, side)) {
+                    // The wall is beside the door, and next to the tile beside the outline.
+                    let half = (side, opposite(beside));
+                    marks.entry(next).or_default().segments.insert(half);
+                }
+            }
+        }
+    }
+    marks
 }

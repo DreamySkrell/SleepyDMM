@@ -773,6 +773,13 @@ the fewest decals (base type for one or a side, `diagonal` for opposite ones, `f
 - The types are in the codebase config (`[autodecals]`). A colour is a type under the base with
   both subtypes; the base's own `color` var isn't offered.
 - The preview draws the changed tiles anew over the map, so removed decals don't show through.
+- Door markings (an option, in one colour; `[autodecals.doors]`): the hatch on each selected
+  door's tile (its dir from the door's, by a config table, as the sprite lies across), an outline
+  on each selected non-door tile the door opens onto (dir: the side the door is on), and outline
+  segments on the half sides along the walls beside the door: on the outline's tile where the
+  outside is beside it, else on the next tile's side facing the door's wall. Corner decals keep
+  off door tiles, the door side of outlines and the quarters under segments. Replacing removes
+  old markings too, so a second run changes nothing.
 
 ### Orientation
 Rotating and mirroring (`sleepydmm_core::orient`), reusable by anything that needs to turn map
@@ -1158,6 +1165,7 @@ they get.
 - [x] A window (Tools menu, and the selection's tile menu): colours, replacing existing corner
   decals, one undo step
 - [x] Preview before Run
+- [x] Door markings option
 
 ### Stage 12 — small things (done)
 - [x] App icon: a square `assets/icon.png`, if there is one, becomes the window's, the loading
@@ -1248,6 +1256,7 @@ See [Smoothing](#smoothing).
   (pinned vars stay)
 - [x] Typing in a text box ends (taking what was typed) when the mouse comes onto the map or
   presses any button on it, so middle-drag, Space and the tool hotkeys go to the map
+- [ ] Bottom right dir panel with scroll wheel like zlevel up/down buttons
 
 ### Stage 16 — mapmanip (done)
 See [Mapmanip](#mapmanip). Example: `maps/away/scenarios/modular_freelancer_ship` (seven

@@ -439,6 +439,29 @@ pub struct AutoDecals {
     pub diagonal: String,
     /// The subpath of a colour's decal of three quarters.
     pub full: String,
+    /// Markings on and around doors, an option of a run.
+    #[serde(default)]
+    pub doors: Option<DoorMarkings>,
+}
+
+/// Autodecals' door markings. A colour is a name that all three decals have a type of right under
+/// them (`<hatch>/<colour>`...). The outline's `dir` is the side of its tile the door is on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorMarkings {
+    /// The doors, with subtypes.
+    pub door: String,
+    /// Goes on the door's tile.
+    pub hatch: String,
+    /// Goes on the tiles the door opens onto.
+    pub outline: String,
+    /// Half a side of a tile, along the walls beside the door.
+    pub segment: String,
+    /// The hatch's `dir` for a door's, by direction name (`north`...).
+    pub hatch_dirs: BTreeMap<String, u8>,
+    /// The segment's `dir` for each half side, as `<side>_<half>`: `north_west` is the west half of
+    /// the north side.
+    pub segment_dirs: BTreeMap<String, u8>,
 }
 
 /// Autopipe's rules. Pipes come in families (supply, scrubbers...), each with a type per shape and
@@ -734,6 +757,36 @@ impl CodebaseConfig {
                 .find(|s| s.is_empty() || s.starts_with('/'))
             {
                 return Err(error(format!("autodecals: {subpath:?} is not a subpath")));
+            }
+            if let Some(doors) = &decals.doors {
+                if let Some(path) = [&doors.door, &doors.hatch, &doors.outline, &doors.segment]
+                    .into_iter()
+                    .find(|p| !p.starts_with('/'))
+                {
+                    return Err(error(format!(
+                        "autodecals.doors: {path:?} is not a type path"
+                    )));
+                }
+                const SIDES: [&str; 4] = ["north", "south", "east", "west"];
+                if let Some(side) = SIDES.iter().find(|s| !doors.hatch_dirs.contains_key(**s)) {
+                    return Err(error(format!("autodecals.doors.hatch_dirs: no {side}")));
+                }
+                let halves = [
+                    "north_west",
+                    "north_east",
+                    "south_west",
+                    "south_east",
+                    "east_north",
+                    "east_south",
+                    "west_north",
+                    "west_south",
+                ];
+                if let Some(half) = halves
+                    .iter()
+                    .find(|h| !doors.segment_dirs.contains_key(**h))
+                {
+                    return Err(error(format!("autodecals.doors.segment_dirs: no {half}")));
+                }
             }
         }
         if let Some(smoothing) = &config.smoothing {

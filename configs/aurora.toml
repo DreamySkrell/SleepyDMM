@@ -154,6 +154,20 @@ base = "/obj/effect/floor_decal/corner"
 diagonal = "diagonal"
 full = "full"
 
+# Door markings, an option: the hatch on a door's tile, the outline on the tiles it opens onto
+# (dir: the side the door is on), and outline segments along the walls beside the door. Corner
+# decals keep off them. A colour is a name all three decals have a type of (".../red").
+[autodecals.doors]
+door = "/obj/structure/machinery/door"
+hatch = "/obj/effect/floor_decal/industrial/hatch_door"
+outline = "/obj/effect/floor_decal/industrial/outline_door"
+segment = "/obj/effect/floor_decal/industrial/outline_segment"
+# The hatch's dir by the door's: its sprite lies across the dir it's given.
+hatch_dirs = { north = 1, south = 1, east = 2, west = 2 }
+# The segment's dir for each half side of a tile, <side>_<half>: north_west is the west half of the
+# north side.
+segment_dirs = { north_west = 9, north_east = 1, east_north = 5, east_south = 4, south_east = 6, south_west = 2, west_south = 10, west_north = 8 }
+
 # Smoothing (View > Smooth Walls and Windows): these types (with subtypes) are drawn as the game
 # smooths them (code/__HELPERS/icon_smoothing.dm). What smooths with what comes from their
 # smoothing_flags, smoothing_hints and canSmoothWith, and how window corners meet walls from

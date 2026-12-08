@@ -35,9 +35,13 @@ pub struct DecalWindow {
     slot: usize,
     filter: String,
     replace: bool,
+    /// Door markings, and their colour.
+    doors: bool,
+    door_color: Option<String>,
     show_preview: bool,
     /// What can be picked; read from the codebase when first shown.
     choices: Option<Vec<String>>,
+    door_choices: Option<Vec<String>>,
     preview: Option<Preview>,
     /// What the last run did.
     report: Option<Outcome>,
@@ -68,8 +72,11 @@ impl Default for DecalWindow {
             slot: 0,
             filter: String::new(),
             replace: true,
+            doors: false,
+            door_color: None,
             show_preview: true,
             choices: None,
+            door_choices: None,
             preview: None,
             report: None,
         }
@@ -89,10 +96,15 @@ impl DecalWindow {
         } else {
             String::new()
         };
+        let doors = match self.doors {
+            true => Some(self.door_color.clone()?),
+            false => None,
+        };
         Some(Options {
             pattern: self.pattern,
             colors: [first, second],
             replace: self.replace,
+            doors,
         })
     }
 
@@ -179,8 +191,11 @@ impl DecalWindow {
                 ui.separator();
                 self.color_options(ui, env, &rules);
                 ui.separator();
+                self.door_options(ui, env, &rules);
                 ui.checkbox(&mut self.replace, "Replace existing corner decals")
-                    .on_hover_text("On every selected tile, whatever the pattern puts there");
+                    .on_hover_text(
+                        "On every selected tile, whatever the pattern puts there                          (and door markings, with those)",
+                    );
                 ui.checkbox(&mut self.show_preview, "Preview");
                 ui.separator();
                 let blocked = match &tab {
@@ -290,6 +305,42 @@ impl DecalWindow {
                 self.slot = 1;
             }
         }
+    }
+}
+
+impl DecalWindow {
+    /// The door markings checkbox and colour, if the config has door markings.
+    fn door_options(&mut self, ui: &mut egui::Ui, env: &mut EnvState, rules: &AutoDecals) {
+        let Some(doors) = &rules.doors else {
+            return;
+        };
+        let choices = self
+            .door_choices
+            .get_or_insert_with(|| autodecal::door_colors(&env.env, rules));
+        if choices.is_empty() {
+            return;
+        }
+        if self.door_color.is_none() {
+            let red = choices.iter().find(|color| *color == "red");
+            self.door_color = red.or(choices.first()).cloned();
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.doors, "Door markings").on_hover_text(
+                "Hatching on the selected doors, outlines in front of them and along the walls                  beside them; corner decals keep off them",
+            );
+            if let Some(color) = &self.door_color {
+                icon(ui, env, &format!("{}/{color}", doors.hatch));
+            }
+            let current = self.door_color.clone().unwrap_or_default();
+            egui::ComboBox::from_id_salt("door marking colour")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for color in choices.iter() {
+                        ui.selectable_value(&mut self.door_color, Some(color.clone()), color);
+                    }
+                });
+        });
+        ui.separator();
     }
 }
 
