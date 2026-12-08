@@ -1241,6 +1241,7 @@ impl SleepyApp {
             aim: self.aim_dir,
             ellipse: self.ellipse,
             prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),
+            picked: self.inspector.picked_on(tab.doc_id),
             clipboard: self.clipboard.as_ref(),
             focused: true,
             routes: Vec::new(),
@@ -1293,8 +1294,9 @@ impl SleepyApp {
         if output.autodecals {
             self.decals.open();
         }
-        if let (Some(dir), Some(env)) = (output.turn_prefab, &self.env) {
-            self.inspector.turn_selected(&env.env, dir);
+        if let (Some(dir), Some(env)) = (output.turn, &self.env) {
+            let error = self.inspector.turn(env, &mut self.workspace, dir);
+            self.errors.extend(error);
         }
         if output.stop_manip {
             self.mapmanip.stop(&mut self.workspace);
@@ -2588,6 +2590,7 @@ impl SleepyApp {
                 aim: self.aim_dir,
                 ellipse: self.ellipse,
                 prefab: env.env.placeable(self.inspector.selected_prefab.as_ref()),
+                picked: self.inspector.picked_on(tab.doc_id),
                 clipboard: self.clipboard.as_ref(),
                 focused,
                 routes: if focused {

@@ -11,7 +11,6 @@
 mod var_inputs;
 
 use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
-use sleepydmm_core::env::Environment;
 use sleepydmm_core::inspect::{
     PrefabUse, TypePrefabs, VarLine, VarListing, VarRow, prefab_vars, type_prefabs, var_lines,
 };
@@ -285,18 +284,38 @@ impl Inspector {
         self.error = None;
     }
 
-    /// Selects the prefab to place turned to `dir` (the status bar's dir control). Unlike an edit
-    /// in the variables panel, the map's copies of it stay as they are: the turned one is a prefab
-    /// of its own.
-    pub fn turn_selected(&mut self, env: &Environment, dir: i32) {
-        let Some(prefab) = &self.selected_prefab else {
-            return;
-        };
-        let new = turned(env, prefab, dir);
+    /// The atom picked on `map` whose vars are shown (instance mode), if there is one.
+    pub fn picked_on(&self, map: DocId) -> Option<&Prefab> {
+        match (&self.instance, self.mode) {
+            (Some((id, atom)), Mode::Instance) if *id == map => Some(&atom.prefab),
+            _ => None,
+        }
+    }
+
+    /// The status bar's dir control: turns the picked atom to `dir` (an undo step), or with none
+    /// picked, selects the prefab to place turned. Unlike a `dir` edit of a prefab in the
+    /// variables panel, that leaves the map's copies alone: the turned one is a prefab of its own.
+    /// Returns an error to report, if the edit failed.
+    pub fn turn(
+        &mut self,
+        env: &EnvState,
+        workspace: &mut Workspace<MapView>,
+        dir: i32,
+    ) -> Option<String> {
+        if let (Some((map, atom)), Mode::Instance) = (&self.instance, self.mode) {
+            let (map, prefab) = (*map, atom.prefab.clone());
+            let view = workspace.views_of(map).into_iter().next()?;
+            let mut tab = workspace.tab_mut(view).map(MapTab::from);
+            let change = VarChange::Set(Constant::Float(dir as f32));
+            return self.apply(env, tab.as_mut(), &prefab, "dir", change);
+        }
+        let prefab = self.selected_prefab.as_ref()?;
+        let new = turned(&env.env, prefab, dir);
         if new != *prefab {
             self.add_extras([new.clone()]);
             self.select_prefab(new);
         }
+        None
     }
 
     /// Follows the picked atom through edits to its tile. If it is gone, or its map isn't the

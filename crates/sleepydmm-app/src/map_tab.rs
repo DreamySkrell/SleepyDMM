@@ -117,6 +117,9 @@ pub struct EditInput<'a> {
     pub lighting: bool,
     /// The prefab Add, Fill and Replace place.
     pub prefab: Option<&'a Prefab>,
+    /// The atom picked on this map whose vars are shown (instance mode): the dir control turns
+    /// it rather than the prefab to place.
+    pub picked: Option<&'a Prefab>,
     /// The toolbar's Aim Dir toggle.
     pub aim: bool,
     /// What the Circle tool places.
@@ -160,8 +163,8 @@ pub struct TabOutput {
     pub manip_source: Option<usize>,
     /// Stop the mapmanip preview (tile menu, status bar).
     pub stop_manip: bool,
-    /// Turn the prefab to place to this dir (status bar).
-    pub turn_prefab: Option<i32>,
+    /// Turn the picked atom, or the prefab to place, to this dir (status bar).
+    pub turn: Option<i32>,
 }
 
 impl TabOutput {
@@ -178,7 +181,7 @@ impl TabOutput {
         self.inspect = other.inspect.or(self.inspect.take());
         self.manip_source = other.manip_source.or(self.manip_source.take());
         self.stop_manip |= other.stop_manip;
-        self.turn_prefab = other.turn_prefab.or(self.turn_prefab.take());
+        self.turn = other.turn.or(self.turn.take());
     }
 }
 
@@ -262,6 +265,16 @@ pub struct MapView {
     /// The map's lighting while View > Lighting is on, and the environment it is of
     /// ([`EnvState::id`]).
     lighting: Option<(u64, Lighting)>,
+}
+
+/// What the status bar's dir control shows.
+#[derive(Clone, Copy)]
+struct DirShown {
+    current: Option<i32>,
+    /// How many dirs the icon state has.
+    count: u32,
+    /// Of the picked atom, not the prefab to place.
+    picked: bool,
 }
 
 /// The meshes of a chunk, and the chunk and light versions they were built from.
@@ -644,10 +657,19 @@ impl MapTab<'_> {
     pub fn show(&mut self, ui: &mut egui::Ui, env: &mut EnvState, edit: &EditInput) -> TabOutput {
         // The map may have lost z-levels since.
         self.set_z(self.view.z);
-        // The prefab to place's dir, if its icon state shows several.
-        let dir = edit.prefab.and_then(|prefab| {
+        // The dir of the picked atom, else of the prefab to place, if its icon state shows
+        // several.
+        let target = match edit.picked {
+            Some(picked) => Some((picked, true)),
+            None => edit.prefab.map(|prefab| (prefab, false)),
+        };
+        let dir = target.and_then(|(prefab, picked)| {
             let count = env.dir_count(prefab);
-            (count > 1).then(|| (prefab_dir(&env.env, prefab), count))
+            (count > 1).then(|| DirShown {
+                current: prefab_dir(&env.env, prefab),
+                count,
+                picked,
+            })
         });
         let mut status = TabOutput::default();
         egui::Panel::bottom(("status", self.id)).show(ui, |ui| {
@@ -662,12 +684,7 @@ impl MapTab<'_> {
 
     /// `dir`: the prefab to place's dir, and how many its icon state shows, for the dir control.
     /// Its output: the mapmanip preview's Stop, and a dir to turn the prefab to.
-    fn status_bar(
-        &mut self,
-        ui: &mut egui::Ui,
-        manip: bool,
-        dir: Option<(Option<i32>, u32)>,
-    ) -> TabOutput {
+    fn status_bar(&mut self, ui: &mut egui::Ui, manip: bool, dir: Option<DirShown>) -> TabOutput {
         let mut output = TabOutput::default();
         ui.horizontal(|ui| {
             if manip {
@@ -734,11 +751,11 @@ impl MapTab<'_> {
                 if self.z_levels() > 1 {
                     self.z_controls(ui);
                 }
-                if let Some((current, count)) = dir {
+                if let Some(dir) = dir {
                     if self.z_levels() > 1 {
                         ui.separator();
                     }
-                    output.turn_prefab = self.dir_controls(ui, current, count);
+                    output.turn = self.dir_controls(ui, dir);
                 } else {
                     self.view.dir_wheel = 0.0;
                 }
@@ -774,10 +791,20 @@ impl MapTab<'_> {
         }
     }
 
-    /// The dir of the prefab to place (`current`, of `count` its icon state shows): a button for
-    /// each cardinal, and the wheel turning it through all of them. Drawn right to left. Returns
-    /// the dir chosen.
-    fn dir_controls(&mut self, ui: &mut egui::Ui, current: Option<i32>, count: u32) -> Option<i32> {
+    /// The dir of the picked atom or the prefab to place: a button for each cardinal, and the
+    /// wheel turning it through all its icon state's dirs. Drawn right to left. Returns the dir
+    /// chosen.
+    fn dir_controls(&mut self, ui: &mut egui::Ui, dir: DirShown) -> Option<i32> {
+        let DirShown {
+            current,
+            count,
+            picked,
+        } = dir;
+        let what = if picked {
+            "the picked atom"
+        } else {
+            "the prefab to place"
+        };
         let mut chosen = None;
         // Right to left: shown as ← ↓ ↑ →.
         let mut over = egui::Rect::NOTHING;
@@ -790,16 +817,16 @@ impl MapTab<'_> {
             let button = egui::Button::new(arrow).selected(current == Some(dir));
             let response = ui
                 .add(button)
-                .on_hover_text(format!("Turn the prefab to place {name} (or the wheel)"));
+                .on_hover_text(format!("Turn {what} {name} (or the wheel)"));
             over = over.union(response.rect);
             if response.clicked() {
                 chosen = Some(dir);
             }
         }
         let text = current.map_or("?".to_owned(), dir_label);
-        let label = ui
-            .monospace(format!("Dir:{text}"))
-            .on_hover_text("The dir of the prefab to place (the wheel turns it clockwise)");
+        let label = ui.monospace(format!("Dir:{text}")).on_hover_text(format!(
+            "The dir of {what} (the wheel turns it clockwise). Pick an atom to turn it"
+        ));
         over = over.union(label.rect);
         let steps = wheel_steps(ui, over, &mut self.view.dir_wheel);
         if steps != 0 {

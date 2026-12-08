@@ -1257,11 +1257,13 @@ See [Smoothing](#smoothing).
   (pinned vars stay)
 - [x] Typing in a text box ends (taking what was typed) when the mouse comes onto the map or
   presses any button on it, so middle-drag, Space and the tool hotkeys go to the map
-- [x] Dir control in the status bar, left of the z-level arrows, while the prefab to place has an
-  icon state with several dirs: its dir, a button per cardinal (the current one highlighted), and
-  the wheel over them turning it clockwise or back through the state's dirs (`prefab_dir`,
-  `turned` in `core::var_input`). It selects the turned prefab (listed with the map's) and leaves
-  the map's copies alone, unlike a `dir` edit in the variables panel (Replace Prefab)
+- [x] Dir control in the status bar, left of the z-level arrows: the dir of the atom picked on
+  the map (Pick or Move; instance mode), else of the prefab to place, while its icon state has
+  several dirs. A button per cardinal (the current one highlighted), and the wheel over them
+  turning it clockwise or back through the state's dirs (`prefab_dir`, `turned` in
+  `core::var_input`). A picked atom is turned in place, an undo step each; a prefab to place is
+  selected turned (listed with the map's), leaving the map's copies alone, unlike a `dir` edit of
+  a prefab in the variables panel (Replace Prefab)
 - [x] Map comments' sprites aren't drawn on the levels below the one on show (multi-Z view,
   multi-Z and Stacked screenshots), as their text is written only on their own level
   (`doc_comments::without_comments`)
