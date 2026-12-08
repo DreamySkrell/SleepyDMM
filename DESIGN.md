@@ -1170,7 +1170,7 @@ they get.
 
 ### Stage 12 — small things (done)
 - [x] App icon: a square `assets/icon.png`, if there is one, becomes the window's, the loading
-  screen's and the `.exe`'s (`build.rs`). The picture itself is still to be drawn
+  screen's and the `.exe`'s (`build.rs`). Drawn by `assets/make_icon.py`: three gold Zs on purple
 - [x] Loading screen: the icon and a quote from `assets/quotes.txt`, for at least two seconds. It
   takes the whole window, as the maps still open are about to close
 - [x] "Update available" in the menu bar: GitHub's latest release, asked at most once a day (one
