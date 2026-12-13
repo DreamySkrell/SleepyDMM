@@ -2680,11 +2680,18 @@ impl SleepyApp {
             match &self.inspector.selected_prefab {
                 Some(prefab) if env.is_some_and(|env| env.env.is_abstract(&prefab.path)) => {
                     ui.colored_label(ui.visuals().warn_fg_color, ABSTRACT_HINT);
-                    ui.monospace(&prefab.path);
+                    // Cut to the space left, shown whole on hover: a long one would widen the
+                    // central area past its space, under the right panel.
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&prefab.path).monospace()).truncate(),
+                    );
                 }
                 Some(prefab) => {
                     ui.weak("Placing:");
-                    ui.monospace(format_prefab(prefab));
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(format_prefab(prefab)).monospace())
+                            .truncate(),
+                    );
                 }
                 None => {
                     ui.weak("Select a type or prefab to place.");
@@ -3219,7 +3226,10 @@ impl eframe::App for SleepyApp {
             self.take_output(&ctx, output);
         }
 
-        egui::CentralPanel::default_margins().show(ui, |ui| self.central(ui));
+        // Fixed, like the side panels: anything too wide is cut off rather than widening the
+        // map panes under the right panel (the map is painted above the panels).
+        egui::CentralPanel::default_margins()
+            .show(ui, |ui| fixed_panel_contents(ui, |ui| self.central(ui)));
 
         self.available_maps_window(&ctx);
         self.size_window(&ctx);
