@@ -1272,6 +1272,8 @@ See [Smoothing](#smoothing).
   or Replace with a typed type of the same kind, keeping vars ("Selected" fills in the types
   panel's type); each is an undo step, and the window closes when none are left
   (`core::unknown_types`, `unknown_types.rs`)
+- [x] Prefabs list: each prefab on two lines, its type (and count) then its vars, smaller and
+  greyed out, as StrongDMM
 
 ### Stage 16 — mapmanip (done)
 See [Mapmanip](#mapmanip). Example: `maps/away/scenarios/modular_freelancer_ship` (seven

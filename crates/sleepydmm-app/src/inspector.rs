@@ -14,7 +14,7 @@ use eframe::egui::{self, Color32, Key, Rect, RichText, pos2, vec2};
 use sleepydmm_core::inspect::{
     PrefabUse, TypePrefabs, VarLine, VarListing, VarRow, prefab_vars, type_prefabs, var_lines,
 };
-use sleepydmm_core::map::{Constant, GridMap, Prefab, format_prefab};
+use sleepydmm_core::map::{Constant, GridMap, Prefab, format_prefab, format_value};
 use sleepydmm_core::prefabs::{delete_prefab, dir_variants, icon_state_variants};
 use sleepydmm_core::search::{AtomQuery, Query, TypeMatch, VarQuery};
 use sleepydmm_core::tools::AtomRef;
@@ -80,6 +80,24 @@ enum PrefabAction {
 }
 
 /// The right-click menu of a prefab, as StrongDMM's.
+/// A prefabs list line: `first` (the type), and below it the prefab's vars, smaller and greyed.
+fn prefab_text(ui: &egui::Ui, first: RichText, prefab: &Prefab) -> egui::WidgetText {
+    let mut job = egui::text::LayoutJob::default();
+    let style = ui.style();
+    let font = egui::FontSelection::Default;
+    first.append_to(&mut job, style, font.clone(), egui::Align::Center);
+    let vars: Vec<String> = prefab
+        .vars
+        .iter()
+        .map(|(name, value)| format!("{name} = {}", format_value(value)))
+        .collect();
+    RichText::new(format!("\n{}", vars.join("; ")))
+        .small()
+        .weak()
+        .append_to(&mut job, style, font, egui::Align::Center);
+    job.into()
+}
+
 fn prefab_menu(ui: &mut egui::Ui, prefab: &Prefab) -> Option<PrefabAction> {
     let mut action = None;
     let mut item = |ui: &mut egui::Ui, label: &str, hover: &str, chosen: PrefabAction| {
@@ -401,7 +419,16 @@ impl Inspector {
             lines.extend(found.elsewhere.iter().map(|p| PrefabLine::Used(p, false)));
         }
         let icon = ICON * scale;
-        let row_height = ui.spacing().interact_size.y.max(icon + 2.0);
+        // Two lines each: the type, then its vars (rows in `show_rows` are all one height).
+        let text_height = ui.text_style_height(&egui::TextStyle::Body)
+            + ui.text_style_height(&egui::TextStyle::Small)
+            + ui.spacing().button_padding.y * 2.0;
+        let row_height = ui
+            .spacing()
+            .interact_size
+            .y
+            .max(icon + 2.0)
+            .max(text_height);
         let mut action = None;
         egui::ScrollArea::both()
             .id_salt("prefabs")
@@ -419,7 +446,11 @@ impl Inspector {
                         }
                         PrefabLine::Staged(prefab) => (
                             *prefab,
-                            RichText::new(format!("[new] {}", format_prefab(prefab))).italics(),
+                            prefab_text(
+                                ui,
+                                RichText::new(format!("[new] {}", prefab.path)).italics(),
+                                prefab,
+                            ),
                             "A new prefab: edit its vars to make it".to_owned(),
                             true,
                         ),
@@ -437,11 +468,12 @@ impl Inspector {
                             } else {
                                 (0, "Not on any open map".to_owned())
                             };
-                            let mut text =
-                                RichText::new(format!("{}  ×{count}", format_prefab(&used.prefab)));
+                            let mut first =
+                                RichText::new(format!("{}  ×{count}", used.prefab.path));
                             if !here {
-                                text = text.weak();
+                                first = first.weak();
                             }
+                            let text = prefab_text(ui, first, &used.prefab);
                             let selected = self.staged.is_none()
                                 && self.selected_prefab.as_ref() == Some(&used.prefab);
                             (&used.prefab, text, hover, selected)
