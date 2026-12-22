@@ -3865,7 +3865,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "sleepydmm-app"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "eframe",
  "egui",
@@ -3882,7 +3882,7 @@ dependencies = [
 
 [[package]]
 name = "sleepydmm-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "clap",
  "eyre",
@@ -3894,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "sleepydmm-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ab_glyph",
  "epaint_default_fonts",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "sleepydmm-env"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "dmm-tools",
  "dreammaker",
@@ -3926,7 +3926,7 @@ dependencies = [
 
 [[package]]
 name = "sleepydmm-map"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "dmm-tools",
  "dreammaker",
@@ -3939,7 +3939,7 @@ dependencies = [
 
 [[package]]
 name = "sleepydmm-mapmanip"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "dmm-tools",
  "dreammaker",
