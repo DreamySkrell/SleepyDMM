@@ -38,8 +38,9 @@ pub struct Quad {
     pub uv: [f32; 4],
     /// Unpremultiplied RGBA tint.
     pub color: [u8; 4],
-    /// The atom's plane (lighting leaves those above its own unlit).
-    pub plane: i32,
+    /// The atom's draw order: chunks are painted together by it, and lighting leaves planes above
+    /// its own unlit.
+    pub order: DrawOrder,
     /// The atom drawn: its tile (x, y; the chunk has the z) and index in the tile's prefabs.
     pub tile: [i32; 2],
     pub index: usize,
@@ -159,13 +160,18 @@ impl ChunkCache {
         self.index(id).is_some_and(|index| self.slots[index].dirty)
     }
 
-    /// Every chunk of a z-level.
+    /// Every chunk of a z-level, rows from the top, as tiles are drawn.
     pub fn ids(&self, z: i32) -> impl Iterator<Item = ChunkId> + use<> {
         let (columns, rows) = (self.columns, self.rows);
-        (0..rows).flat_map(move |cy| (0..columns).map(move |cx| ChunkId { z, cx, cy }))
+        (0..rows)
+            .rev()
+            .flat_map(move |cy| (0..columns).map(move |cx| ChunkId { z, cx, cy }))
     }
 
     /// Built chunks of a z-level whose quads reach into `view` (world pixels).
+    ///
+    /// Sprites reach into neighbouring chunks, so chunks can't be painted whole, one after
+    /// another: paint the quads of all of them by [`Quad::order`], ties in the order given here.
     pub fn visible(&self, z: i32, view: Rect) -> impl Iterator<Item = (ChunkId, &Chunk)> + '_ {
         self.ids(z).filter_map(move |id| {
             let chunk = self.get(id)?;
@@ -312,14 +318,17 @@ impl ChunkCache {
     /// Uses the chunks as last built, so it matches what is on screen.
     pub fn atom_at(&self, z: i32, world: Point, atlas: &Atlas) -> Option<AtomHit> {
         let page_size = atlas.page_size() as f32;
-        // Chunks are painted in `ids` order, so later ones are on top.
-        let ids: Vec<ChunkId> = self.ids(z).collect();
-        for id in ids.into_iter().rev() {
+        // Chunks are painted together by draw order, ties in `ids` order (see `visible`).
+        let mut top: Option<Quad> = None;
+        for id in self.ids(z) {
             let Some(chunk) = self.get(id) else { continue };
             if !chunk.bounds.contains(world) {
                 continue;
             }
             for quad in chunk.quads.iter().rev() {
+                if top.is_some_and(|top| quad.order < top.order) {
+                    break;
+                }
                 if quad.color[3] == 0 || !quad.rect.contains(world) {
                     continue;
                 }
@@ -329,16 +338,17 @@ impl ChunkCache {
                 let pixels = atlas.pages()[quad.page].pixels();
                 let alpha = pixels[(y as usize * atlas.page_size() as usize + x as usize) * 4 + 3];
                 if alpha != 0 {
-                    return Some(AtomHit {
-                        coord: Coord3::new(quad.tile[0], quad.tile[1], z),
-                        index: quad.index,
-                        rect: quad.rect,
-                        quad: *quad,
-                    });
+                    top = Some(*quad);
+                    break;
                 }
             }
         }
-        None
+        top.map(|quad| AtomHit {
+            coord: Coord3::new(quad.tile[0], quad.tile[1], z),
+            index: quad.index,
+            rect: quad.rect,
+            quad,
+        })
     }
 }
 
@@ -358,7 +368,7 @@ pub fn place_quad(look: &Look, x: i32, y: i32, index: usize, size: Coord3) -> Op
         rect: Rect::from_min_size(min, Point::new(width, height)),
         uv: look.uv,
         color: look.color,
-        plane: look.order.plane,
+        order: look.order,
         tile: [x, y],
         index,
     })
@@ -406,7 +416,7 @@ pub fn build_chunk(
     }
 }
 
-/// The quads of a whole z-level, sorted over all of it (the map view sorts chunk by chunk).
+/// The quads of a whole z-level, sorted over all of it.
 pub fn level_quads(
     map: &GridMap,
     z: i32,

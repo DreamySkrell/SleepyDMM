@@ -495,7 +495,10 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 - Colour: `color` (`#rgb`, `#rrggbb`, DM's named colours; colour matrices are ignored) tints the
   sprite and `alpha` sets its opacity (always, also without `color`).
 - `sleepydmm-app` turns chunk quads into egui meshes using the texture atlas, cached per chunk
-  version, and adds them to a map layer transformed by `set_transform_layer`.
+  version, and adds them to a map layer transformed by `set_transform_layer`. Sprites reach into
+  neighbouring chunks, so chunks aren't painted one after another: a chunk has a mesh per draw
+  order (and atlas page), and those of all chunks in view are painted by draw order. Ties go chunk
+  by chunk, rows from the top.
 - The hovered atom (`AtomHit` carries its quad) is drawn again over itself, multiplied by a
   half-opaque green (Pick, Replace, Move) or red (Delete), inside its outline.
 - Ghost: `Preview::ghost` lists the tiles where Add or Fill would place the selected prefab (the
@@ -526,7 +529,7 @@ is reported as reordered. `diff_tiles` is the quick check of which shared tiles 
 - Screenshots (`screenshot`, from a pane's ⏷ menu) are composited on the CPU from the atlas, at
   32 pixels a tile whatever the zoom, on black: the view's z-level (and those below with multi-Z)
   as the type filters and the atom filter show it, without overlays or the focus's dimming. Draw
-  order is sorted over the whole level (the view sorts chunk by chunk). With "Screenshot Selection
+  order is sorted over the whole level. With "Screenshot Selection
   Only" (saved between runs) the picture is the map cut along the selected tiles: their bounding
   rectangle on their z-level, black outside them, so a sprite reaching in from a neighbour shows
   and one reaching out is cut. "Half Resolution Screenshot" averages the picture down to 16

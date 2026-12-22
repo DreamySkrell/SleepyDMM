@@ -428,6 +428,73 @@ fn atom_at_finds_the_topmost_opaque_pixel() {
     assert_eq!(atom_at(&visibility, &mut look, -5.0, 10.0), None);
 }
 
+/// Sprites reaching into the next chunk are drawn over its turfs, whichever side it is on.
+#[test]
+fn draw_order_holds_across_chunks() {
+    let mut atlas = sleepydmm_env::Atlas::new(256);
+    let slot = atlas.insert(32, 32, |_, row| row.fill(255)).unwrap();
+    let mut look = |_: &GridMap, _: Coord3, prefab: &Prefab| Look {
+        slot: Some(slot),
+        uv: slot.uv(atlas.page_size()),
+        offset: match prefab.path.as_str() {
+            "/obj/north" => [0, 22],
+            "/obj/south" => [0, -22],
+            "/obj/east" => [22, 0],
+            "/obj/west" => [-22, 0],
+            _ => [0, 0],
+        },
+        ..fake(prefab)
+    };
+    let size = Coord3::new(32, 32, 1);
+    // The obj, its tile next to a chunk border, and the tile it reaches into.
+    for (path, from, into) in [
+        ("/obj/north", (5, 16), (5, 17)),
+        ("/obj/south", (5, 17), (5, 16)),
+        ("/obj/east", (16, 5), (17, 5)),
+        ("/obj/west", (17, 5), (16, 5)),
+    ] {
+        let mut map = floor_map(size);
+        let from = Coord3::new(from.0, from.1, 1);
+        let mut tx = Transaction::new();
+        tx.set_tile(
+            from,
+            vec![
+                Prefab::from_path(path),
+                Prefab::from_path("/turf/floor"),
+                Prefab::from_path("/area/a"),
+            ],
+        );
+        map.apply(tx).unwrap();
+        let mut cache = ChunkCache::new(size);
+        let visibility = Visibility::new();
+        cache.update(&map, 1, everywhere(), &visibility, Duration::MAX, &mut look);
+
+        // The middle of where the sprite overlaps the other chunk's tile.
+        let sprite = cache
+            .visible(1, everywhere())
+            .flat_map(|(_, chunk)| &chunk.quads)
+            .find(|quad| quad.order.kind == 2)
+            .unwrap()
+            .rect;
+        let tile = tile_rect(into.0, into.1, size);
+        let point = Point::new(
+            (sprite.min.x.max(tile.min.x) + sprite.max.x.min(tile.max.x)) / 2.0,
+            (sprite.min.y.max(tile.min.y) + sprite.max.y.min(tile.max.y)) / 2.0,
+        );
+        let hit = cache.atom_at(1, point, &atlas).unwrap();
+        assert_eq!((hit.coord, hit.index), (from, 0), "{path}");
+
+        // Painted as `visible` says, it is on top there too.
+        let mut quads: Vec<Quad> = cache
+            .visible(1, everywhere())
+            .flat_map(|(_, chunk)| chunk.quads.iter().copied())
+            .collect();
+        quads.sort_by_key(|quad| quad.order);
+        let top = quads.iter().rfind(|quad| quad.rect.contains(point));
+        assert_eq!(top, Some(&hit.quad), "{path}");
+    }
+}
+
 #[test]
 fn ghost_quads_are_placed_as_atoms_are() {
     let size = Coord3::new(3, 3, 1);

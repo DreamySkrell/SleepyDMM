@@ -27,6 +27,7 @@ use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::Plan;
 use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::doc_comments::without_comments;
+use sleepydmm_core::env::DrawOrder;
 use sleepydmm_core::map::{Coord3, EditError, GridMap, Prefab};
 use sleepydmm_core::orient::{Orientation, Report, orient_map};
 use sleepydmm_core::screenshot::{self, Levels, MULTI_Z_SHADOW_ALPHA, Picture, Shot};
@@ -281,11 +282,14 @@ struct DirShown {
 struct ChunkMeshes {
     version: u64,
     light: u64,
-    meshes: Vec<Arc<Mesh>>,
+    meshes: OrderedMeshes,
     /// The meshes without map comments, for when the chunk's level is drawn below the one on
     /// show: `None` until then, `Some(None)` if the chunk has no comments.
-    below: Option<Option<Vec<Arc<Mesh>>>>,
+    below: Option<Option<OrderedMeshes>>,
 }
+
+/// Meshes in draw order, each of quads of one draw order, so chunks can be painted together.
+type OrderedMeshes = Vec<(DrawOrder, Arc<Mesh>)>;
 
 /// The chunks and meshes of a mapmanip preview, drawn in place of the map's own.
 struct ManipLayer {
@@ -1379,6 +1383,7 @@ impl MapTab<'_> {
                 self.view.lighting.as_ref().map(|(_, lighting)| lighting),
             ),
         };
+        let mut painted: OrderedMeshes = Vec::new();
         for (id, chunk) in chunks.visible(z, visible) {
             let light = lighting.map_or(0, |lighting| lighting.version(id));
             let entry = meshes.entry(id).or_insert(ChunkMeshes {
@@ -1408,11 +1413,13 @@ impl MapTab<'_> {
                     shown = without;
                 }
             }
-            for mesh in shown {
-                painter.add(Shape::Mesh(mesh.clone()));
-            }
+            painted.extend_from_slice(shown);
             self.view.quads_drawn += chunk.quads.len();
         }
+        // Sprites reach into neighbouring chunks, so draw order must hold across them. Stable:
+        // ties keep the chunks' order.
+        painted.sort_by_key(|(order, _)| *order);
+        painter.extend(painted.into_iter().map(|(_, mesh)| Shape::Mesh(mesh)));
     }
 
     fn handle_input(
@@ -1477,17 +1484,29 @@ impl MapTab<'_> {
     }
 }
 
-/// Meshes for a chunk's quads, in order; consecutive quads on the same atlas page share one.
+/// Meshes for a chunk's quads, in order; consecutive quads of the same draw order and atlas page
+/// share one.
 /// With `lit` (the lighting, and the z-level), each corner of a quad is multiplied by the light
 /// there, unless the quad's plane is drawn over the darkness.
 fn chunk_meshes(
     env: &EnvState,
     quads: &[view::Quad],
     lit: Option<(&Lighting, i32)>,
-) -> Vec<Arc<Mesh>> {
-    let Some((lighting, z)) = lit else {
-        return quad_meshes(env, quads, |color| color);
-    };
+) -> OrderedMeshes {
+    quads
+        .chunk_by(|a, b| a.order == b.order)
+        .flat_map(|run| {
+            let meshes = match lit {
+                Some((lighting, z)) => lit_meshes(env, run, lighting, z),
+                None => quad_meshes(env, run, |color| color),
+            };
+            meshes.into_iter().map(|mesh| (run[0].order, mesh))
+        })
+        .collect()
+}
+
+/// Meshes for quads on z-level `z`, lit.
+fn lit_meshes(env: &EnvState, quads: &[view::Quad], lighting: &Lighting, z: i32) -> Vec<Arc<Mesh>> {
     let mut meshes: Vec<Mesh> = Vec::new();
     let mut last_page = None;
     for quad in quads {
@@ -1504,7 +1523,7 @@ fn chunk_meshes(
             Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
             Color32::from_rgba_unmultiplied(r, g, b, a),
         );
-        if quad.plane >= lighting.plane() {
+        if quad.order.plane >= lighting.plane() {
             continue;
         }
         // add_rect_with_uv's vertices: left top, right top, left bottom, right bottom.
