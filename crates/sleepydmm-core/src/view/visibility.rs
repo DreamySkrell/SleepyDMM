@@ -28,6 +28,12 @@ impl Visibility {
         self.generation
     }
 
+    /// The rules by path, parents first: `true` hides, `false` shows again under a hidden parent.
+    /// Setting them in this order on a new `Visibility` gives the same one.
+    pub fn rules(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.rules.iter().map(|(path, &hidden)| (&**path, hidden))
+    }
+
     /// True if nothing is hidden.
     pub fn shows_all(&self) -> bool {
         !self.rules.values().any(|&hidden| hidden)

@@ -298,6 +298,8 @@ pub struct SleepyApp {
     selected_type: Option<String>,
     /// Copied tiles, shared by all maps.
     clipboard: Option<Clipboard>,
+    /// The text form of `clipboard`, to tell whether the system clipboard holds other tiles.
+    clipboard_text: String,
     tool: ToolChoice,
     pending_close: Option<PendingClose>,
     /// The user chose to exit without saving: don't ask again.
@@ -386,6 +388,7 @@ impl SleepyApp {
             top_right: TopRight::Prefabs,
             selected_type: None,
             clipboard: None,
+            clipboard_text: String::new(),
             tool: ToolChoice::new(Tool::Add),
             pending_close: None,
             exit_confirmed: false,
@@ -1186,7 +1189,7 @@ impl SleepyApp {
                 if let Some(pane) = under_mouse {
                     self.focus_pane(pane);
                 }
-                self.tile_action(ctx, action);
+                self.tile_action(ctx, action, None);
             }
         }
         // After the shortcuts with Ctrl and these keys (Ctrl+S, Ctrl+D), which would also match.
@@ -1219,7 +1222,6 @@ impl SleepyApp {
         }
     }
 
-    /// Copy, cut, paste, delete or deselect in the focused view.
     /// Rotates or flips the focused map as a whole.
     fn orient_map(&mut self, orientation: Orientation) {
         let (Some(tab), Some(env)) = (self.workspace.focused_mut(), self.env.as_mut()) else {
@@ -1230,7 +1232,45 @@ impl SleepyApp {
         }
     }
 
-    fn tile_action(&mut self, ctx: &egui::Context, action: TileAction) {
+    /// Takes over tiles on the system clipboard, copied from a chat or another SleepyDMM, say. If
+    /// it holds anything else, the tiles copied last stay. False if there is nothing to paste.
+    fn read_system_clipboard(&mut self) -> bool {
+        let text = arboard::Clipboard::new().and_then(|mut system| system.get_text());
+        if let Ok(text) = text
+            && text != self.clipboard_text
+        {
+            match Clipboard::from_text(&text) {
+                Ok(Some(tiles)) => {
+                    self.clipboard = Some(tiles);
+                    self.clipboard_text = text;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.errors.push(format!(
+                        "The clipboard holds damaged tiles: {error}. They may be cut short, or \
+                         changed by a chat's formatting: sending them as a file or in a code \
+                         block (```) avoids that."
+                    ));
+                    return false;
+                }
+            }
+        }
+        if self.clipboard.is_none() {
+            self.errors
+                .push("There are no tiles to paste: copy some first.".to_owned());
+        }
+        self.clipboard.is_some()
+    }
+
+    /// Copy, cut, paste, delete, deselect or turn in the focused view, at `at` or else the tile
+    /// last hovered.
+    fn tile_action(&mut self, ctx: &egui::Context, action: TileAction, at: Option<Coord3>) {
+        if action == TileAction::Paste
+            && self.workspace.current().is_some()
+            && !self.read_system_clipboard()
+        {
+            return;
+        }
         let (Some(tab), Some(env)) = (self.workspace.focused_mut(), self.env.as_mut()) else {
             return;
         };
@@ -1248,7 +1288,7 @@ impl SleepyApp {
             decals: &[],
             manip: None,
         };
-        let output = MapTab::from(tab).tile_action(action, None, &edit, env);
+        let output = MapTab::from(tab).tile_action(action, at, &edit, env);
         self.take_output(ctx, output);
     }
 
@@ -1270,8 +1310,12 @@ impl SleepyApp {
             }
         }
         if let Some(copied) = output.copied {
-            ctx.copy_text(copied.to_text());
+            self.clipboard_text = copied.to_text();
+            ctx.copy_text(self.clipboard_text.clone());
             self.clipboard = Some(copied);
+        }
+        if let Some(at) = output.paste {
+            self.tile_action(ctx, TileAction::Paste, Some(at));
         }
         if let Some(tool) = output.tool {
             self.tool.choose(tool);
@@ -1613,12 +1657,7 @@ impl SleepyApp {
                 let actions = [
                     ("Copy", "Ctrl+C", TileAction::Copy, has_tab),
                     ("Cut", "Ctrl+X", TileAction::Cut, has_tab),
-                    (
-                        "Paste",
-                        "Ctrl+V",
-                        TileAction::Paste,
-                        has_tab && self.clipboard.is_some(),
-                    ),
+                    ("Paste", "Ctrl+V", TileAction::Paste, has_tab),
                     ("Delete", "Delete", TileAction::Delete, has_tab),
                     ("Deselect", "Ctrl+D", TileAction::Deselect, has_tab),
                 ];
@@ -1630,7 +1669,7 @@ impl SleepyApp {
                         )
                         .clicked()
                     {
-                        self.tile_action(&ctx, action);
+                        self.tile_action(&ctx, action, None);
                     }
                 }
                 ui.separator();
@@ -1641,7 +1680,7 @@ impl SleepyApp {
                         .on_hover_text(ORIENT_HELP)
                         .clicked()
                     {
-                        self.tile_action(&ctx, TileAction::Orient(orientation));
+                        self.tile_action(&ctx, TileAction::Orient(orientation), None);
                     }
                 }
             });
@@ -2606,8 +2645,8 @@ impl SleepyApp {
                 manip: self.mapmanip.shown(tab.doc_id),
             };
             let output = MapTab::from(tab).show(ui, env, &edit);
-            // A pick is about the map it was made in.
-            if output.picked.is_some() {
+            // A pick or paste is about the map it was made in.
+            if output.picked.is_some() || output.paste.is_some() {
                 self.focus_pane(index);
             }
             let ctx = ui.ctx().clone();

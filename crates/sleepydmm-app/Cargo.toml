@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 sleepydmm-core.workspace = true
+arboard.workspace = true
 # Persistence: window and panel sizes, and our settings, kept between runs.
 eframe = { workspace = true, features = ["persistence"] }
 egui.workspace = true

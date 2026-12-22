@@ -3,13 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sleepydmm_core::Document;
 use sleepydmm_core::autoconnect::{PipeSkip, Scope, autopipe, autowire, cable_markers};
+use sleepydmm_core::clipboard::Clipboard;
 use sleepydmm_core::env::{Autowire, CodebaseConfig, Environment, IconCache, VarValue};
 use sleepydmm_core::map::{Constant, Coord3, GridMap, Prefab, Transaction, diff_maps};
 use sleepydmm_core::mapmanip;
 use sleepydmm_core::orient::{Orientation, Reorienter, orient_map};
+use sleepydmm_core::tile_edit::TileDefaults;
 use sleepydmm_core::var_edit::{sanitize, sanitized};
 use sleepydmm_core::view::{AtomFilter, Lighting, Visibility};
 
@@ -114,6 +117,58 @@ fn aurora_maps_are_already_sanitized() -> eyre::Result<()> {
 /// Runs autopipe and autowire over every Aurora map and reports what they would change: finished
 /// maps have no cable markers, but their real 4-way manifolds count as markers, so what changes
 /// are those that don't have all four sides connected. Running again must change nothing more.
+/// Every tile of every map, copied as text and pasted, is what it was.
+#[test]
+fn aurora_tiles_are_read_back_from_text() -> eyre::Result<()> {
+    let Some(aurora) = std::env::var_os("SLEEPYDMM_AURORA_DIR").map(PathBuf::from) else {
+        eprintln!("SLEEPYDMM_AURORA_DIR not set, skipping Aurora clipboard test");
+        return Ok(());
+    };
+    let maps = aurora_maps(&aurora);
+    // Half the cores, each taking the next map.
+    let threads = std::thread::available_parallelism()?.get().div_ceil(2);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    while let Some(path) = maps.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        check_text_form(path)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        workers.into_iter().try_for_each(|w| w.join().unwrap())
+    })
+}
+
+fn check_text_form(path: &Path) -> eyre::Result<()> {
+    let defaults = TileDefaults {
+        turf: Prefab::from_path("/turf/space"),
+        area: Prefab::from_path("/area/space"),
+    };
+    let map = GridMap::from_file(path)?;
+    let size = map.size();
+    let mut pasted = GridMap::new(size, vec![defaults.turf.clone(), defaults.area.clone()]);
+    for z in 1..=size.z {
+        let tiles: Vec<Coord3> = (1..=size.x)
+            .flat_map(|x| (1..=size.y).map(move |y| Coord3::new(x, y, z)))
+            .collect();
+        let text = Clipboard::copy(&map, &tiles, &Visibility::new())
+            .unwrap()
+            .to_text();
+        let read = Clipboard::from_text(&text)?.unwrap();
+        let paste = read.paste(&pasted, Coord3::new(1, 1, z), &defaults);
+        pasted.apply(paste.transaction)?;
+    }
+    for (coord, tile) in map.grid().iter() {
+        let read = &pasted.grid().get(coord).unwrap().prefabs;
+        assert_eq!(read, &tile.prefabs, "{} {coord}", path.display());
+    }
+    Ok(())
+}
+
 #[test]
 fn aurora_autoconnect() -> eyre::Result<()> {
     let Some(aurora) = std::env::var_os("SLEEPYDMM_AURORA_DIR").map(PathBuf::from) else {

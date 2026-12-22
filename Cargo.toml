@@ -19,6 +19,8 @@ sleepydmm-core = { path = "crates/sleepydmm-core" }
 sleepydmm-mapmanip = { path = "crates/sleepydmm-mapmanip" }
 
 ab_glyph = "0.2"
+# The system clipboard, as egui uses it.
+arboard = { version = "3.7", default-features = false }
 clap = { version = "4.6", features = ["derive"] }
 eframe = "0.38"
 # Monochrome emoji fonts: the symbols used as icons (tree arrows, z-level buttons) need them.

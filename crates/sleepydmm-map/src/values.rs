@@ -14,6 +14,8 @@ use std::fmt::Write;
 use dreammaker::Location;
 use dreammaker::constants::Constant;
 
+use crate::Prefab;
+
 /// A var value that could not be parsed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("invalid value `{text}`: {message}")]
@@ -41,6 +43,34 @@ pub fn parse_value(text: &str) -> Result<Constant, ParseValueError> {
         },
         _ => Err(error("expected exactly one value")),
     }
+}
+
+/// Parses the atoms of a tile on one line, as [`format_prefab`](crate::format_prefab) writes them:
+/// `/obj/a{name = "x"; dir = 4},/turf/b`.
+pub fn parse_prefabs(text: &str) -> Result<Vec<Prefab>, ParseValueError> {
+    let error = |message: &str| ParseValueError {
+        text: text.to_owned(),
+        message: message.to_owned(),
+    };
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    // In DM too these are paths with vars, so a list of them is a value.
+    let Constant::List(entries) = parse_value(&format!("list({text})"))? else {
+        return Err(error("expected types"));
+    };
+    entries
+        .iter()
+        .map(|entry| match entry {
+            (Constant::Prefab(pop), None) => Ok(Prefab {
+                path: pop.path.iter().flat_map(|part| ["/", part]).collect(),
+                vars: (pop.vars.iter())
+                    .map(|(name, value)| (name.to_string(), value.clone()))
+                    .collect(),
+            }),
+            _ => Err(error("expected only types")),
+        })
+        .collect()
 }
 
 /// Formats a var value so that SpacemanDMM reads it back as the same value.
@@ -240,6 +270,29 @@ mod tests {
             "foo",
         ] {
             assert!(parse_value(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parse_prefabs_reads_what_format_prefab_writes() {
+        let text = r#"/obj/a{name = "say \"hi\"; {ok}, (1)"; dir = 4; l = list("a" = 1, 2); t = /obj/b},/obj/a,/turf/b"#;
+        let prefabs = parse_prefabs(text).unwrap();
+        assert_eq!(prefabs.len(), 3);
+        assert_eq!(prefabs[0].path, "/obj/a");
+        assert_eq!(prefabs[0].vars["dir"], Constant::Float(4.0));
+        let written: Vec<String> = prefabs.iter().map(crate::format_prefab).collect();
+        assert_eq!(parse_prefabs(&written.join(",")).unwrap(), prefabs);
+
+        assert_eq!(parse_prefabs("").unwrap(), []);
+        for bad in [
+            "5",
+            "/obj/a{",
+            "/obj/a,/tu),(",
+            "/obj/a = 1",
+            "hello there",
+            r#"/obj/a{name = "say "hi""}"#,
+        ] {
+            assert!(parse_prefabs(bad).is_err(), "{bad}");
         }
     }
 

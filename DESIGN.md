@@ -259,8 +259,15 @@ with the features that use them.
   a menu). Copy keeps the visible atoms and what was visible; paste puts the block's bottom-left
   tile at the hovered tile, replaces atoms of the types visible at copy time, keeps the others,
   clips at the map edge, then selects the pasted tiles with the Select tool. One clipboard is
-  shared by all tabs. Copying also puts a text form of the tiles on the system clipboard: egui only
-  reports Ctrl+V when the system clipboard has something on it, and it is useful text anyway.
+  shared by all tabs.
+- Sharing tiles: copying also puts a text form of the tiles on the system clipboard, one line per
+  tile (`(dx,dy) = (/obj/a{name = "x"},/turf/b)`), after a `hidden: /area, not /area/x` line if
+  types were hidden. Pasting looks there first, so tiles sent over chat, or copied in another
+  SleepyDMM, can be pasted; other lines around them are skipped. If it holds no tiles (other text,
+  an image), the tiles copied or pasted last are used, so copying something else elsewhere doesn't
+  lose them. Damaged tiles (cut short, or `\"` eaten by a chat's formatting) are an error rather
+  than pasting older tiles. The atoms are read with SpacemanDMM's constant evaluator
+  (`sleepydmm_map::parse_prefabs`), as DM has the same syntax for paths with vars.
 - Move tool: drags one atom from tile to tile, placed as Add places it (a turf or area replaces
   the one it lands on). With Shift held it nudges `pixel_x`/`pixel_y` by the mouse movement in world pixels
   instead, from where Shift went down. It picks the atom.
@@ -1343,8 +1350,11 @@ See [Orientation](#orientation).
   menu, the selection's tile menu, hotkeys R, Shift+R, H, V), and the whole map (Map menu)
 - [x] What to check after a turn, shown and listed (the status bar's "N to check" menu, with jumps)
 
+### Stage 19 — small things
+- [x] Paste tiles from the system clipboard, to share them over chat (Ctrl+V, Edit menu, tile
+  menu); without tiles there, the ones copied last
+
 ### Stage X — Unorganized TODO
-- [ ] Paste from clipboard
 - [ ] Select all tiles in area (or area with all of its subtypes)
 - [ ] in-game like rendering of tables
 - [ ] Lighting in screenshots and the mapmanip preview

@@ -145,6 +145,8 @@ pub struct TabOutput {
     pub error: Option<String>,
     /// Tiles copied or cut, for the clipboard.
     pub copied: Option<Clipboard>,
+    /// Paste here (tile menu).
+    pub paste: Option<Coord3>,
     /// The tool to switch to (Select, after pasting).
     pub tool: Option<Tool>,
     /// A search to run (tile menu).
@@ -173,6 +175,7 @@ impl TabOutput {
         self.picked = other.picked.or(self.picked.take());
         self.error = other.error.or(self.error.take());
         self.copied = other.copied.or(self.copied.take());
+        self.paste = other.paste.or(self.paste.take());
         self.tool = other.tool.or(self.tool.take());
         self.search = other.search.or(self.search.take());
         self.replace_base = other.replace_base.or(self.replace_base.take());

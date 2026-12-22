@@ -232,22 +232,22 @@ impl MapTab<'_> {
         }
         ui.separator();
         let actions = [
-            ("Copy", "Ctrl+C", TileAction::Copy, true),
-            (
-                "Paste",
-                "Ctrl+V",
-                TileAction::Paste,
-                edit.clipboard.is_some(),
-            ),
-            ("Cut", "Ctrl+X", TileAction::Cut, true),
-            ("Delete", "Delete", TileAction::Delete, true),
+            ("Copy", "Ctrl+C", TileAction::Copy),
+            ("Paste", "Ctrl+V", TileAction::Paste),
+            ("Cut", "Ctrl+X", TileAction::Cut),
+            ("Delete", "Delete", TileAction::Delete),
         ];
-        for (label, shortcut, action, enabled) in actions {
+        for (label, shortcut, action) in actions {
             if ui
-                .add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut))
+                .add(egui::Button::new(label).shortcut_text(shortcut))
                 .clicked()
             {
-                output.merge(self.tile_action(action, Some(coord), edit, env));
+                if action == TileAction::Paste {
+                    // The app looks at the system clipboard first.
+                    output.paste = Some(coord);
+                } else {
+                    output.merge(self.tile_action(action, Some(coord), edit, env));
+                }
                 ui.close();
             }
         }
