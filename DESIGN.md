@@ -1344,6 +1344,9 @@ See [Orientation](#orientation).
 - [x] What to check after a turn, shown and listed (the status bar's "N to check" menu, with jumps)
 
 ### Stage X — Unorganized TODO
+- [ ] Paste from clipboard
+- [ ] Select all tiles in area (or area with all of its subtypes)
+- [ ] in-game like rendering of tables
 - [ ] Lighting in screenshots and the mapmanip preview
 - [ ] Select-in-selection (vague: e.g. select a rectangle, right-click an atom, and select only the
   tiles in the selection holding that atom)
